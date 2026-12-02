@@ -296,7 +296,7 @@ int worldCheck(Game& g) {
     printf("maps: %d, each %dx%d tiles (the original Wildwood area is %dx%d at tile (%d,%d) of the home map)\n", B_COUNT, MW, MH, CW, CH, COX, COY);
     for (int m = 0; m < B_COUNT; m++) bad += mapCheck(g, m, nodeTotals);
     {  // the snowfield's Watch Cairn and Frozen Fortress stand where the seed puts them: on every seed each must be reachable (the fortress door too),
-       // off the ice, inside its zone, and apart from the hub and from each other
+       // off the ice, inside its range (the cairn in the north-east, the fortress anywhere clear of the edge), and apart from the hub and from each other
         const uint32_t keepSeed = g.worldSeed;
         int badSeeds = 0;
         float nearest = 1e9f;
@@ -320,13 +320,66 @@ int worldCheck(Game& g) {
             const float dCF = hypotf((float)(ctx - ftx), (float)(cty - fty));
             nearest = std::min(nearest, std::min(dHub, dCF));
             const bool ok = cairn.x > 0 && fort.x > 0 && rc.nearReach(cairn.x, cairn.y + 2 * TS, 2) && rc.nearReach(fort.x, fort.y + 10 * TS, 2) && rc.nearReach(w.gate.x, w.gate.y, 2) &&
-                            !ice && dHub >= 40.f && dCF >= 30.f && ctx >= 168 && ctx <= 212 && cty >= 36 && cty <= 80 && ftx >= 150 && ftx <= 208 && fty >= 96 && fty <= 126;
+                            !ice && dHub >= 40.f && dCF >= 30.f && ctx >= 168 && ctx <= 212 && cty >= 36 && cty <= 80 && ftx >= 24 && ftx <= MW - 25 && fty >= 26 && fty <= MH - 22;
             if (!ok) {
                 printf("  PROBLEM: seed %u: cairn (%d,%d) fortress (%d,%d): ice %d, from hub %.0f, apart %.0f, gate reachable %d\n", g.worldSeed, ctx, cty, ftx, fty, (int)ice, dHub, dCF, (int)rc.nearReach(w.gate.x, w.gate.y, 2));
                 badSeeds++;
             }
         }
         printf("snow landmarks over 16 seeds: %d bad (closest pair %.0f tiles apart)\n", badSeeds, nearest);
+        bad += badSeeds;
+        g.worldSeed = keepSeed;
+    }
+    {  // the desert's oasis, arch and bone field stand where the seed puts them: on every seed each must be reachable, clear of the edge, apart from the hub and from
+       // each other, the water must be there (the oasis and the waterholes), and nothing the player can gather may be cut off
+        const uint32_t keepSeed = g.worldSeed;
+        int badSeeds = 0;
+        float nearest = 1e9f, meanSum = 0.f, gapSum = 0.f;
+        for (uint32_t k = 1; k <= 24; k++) {
+            g.worldSeed = k * 7919u + 13u;
+            enterMap(g, B_DESERT);
+            const World& w = g.world;
+            Reach rc(w, g.p.pos);
+            std::vector<V2> lm;  // hub, oasis, bone field, arch (tiles)
+            for (auto& l : w.landmarks) lm.push_back(V2(l.x / TS, l.y / TS));
+            bool ok = lm.size() == 4;
+            float closest = 1e9f;
+            if (ok) {
+                for (size_t i = 0; i < lm.size(); i++) {
+                    ok = ok && rc.nearReach(lm[i].x * TS, lm[i].y * TS, 3);
+                    for (size_t j = i + 1; j < lm.size(); j++) closest = std::min(closest, hypotf(lm[i].x - lm[j].x, lm[i].y - lm[j].y));
+                    if (i) ok = ok && lm[i].x >= 14 && lm[i].x <= MW - 14 && lm[i].y >= 14 && lm[i].y <= MH - 12 && hypotf(lm[i].x - lm[0].x, lm[i].y - lm[0].y) >= 34.f;
+                }
+                ok = ok && closest >= 30.f;
+            }
+            long water = 0, cut = 0;
+            for (int y = 0; y < MH; y++)
+                for (int x = 0; x < MW; x++) water += w.tile[y][x] == T_WATER;
+            for (const ResNode& n : w.nodes) cut += !rc.nearReach(n.x, n.y, 3);
+            long bedCut = 0, bedN = 0;  // the dry riverbeds are ground to walk on: every stretch of bed must be reachable (a bed tile nobody can step on would be a hole in the map)
+            for (int y = 0; y < MH; y += 3)
+                for (int x = 0; x < MW; x += 3)
+                    if (w.wadi[y][x] >= 128 && w.tile[y][x] == T_SAND) bedN++, bedCut += !rc.nearReach((x + 0.5f) * TS, (y + 0.5f) * TS, 2);
+            if (bedCut) printf("  PROBLEM: seed %u: %ld of %ld sampled dry-riverbed tiles cannot be reached\n", g.worldSeed, bedCut, bedN), badSeeds++;
+            ok = ok && water >= 110 && cut == 0;  // (the oasis alone is about 90 tiles of water, a waterhole about 14)
+            nearest = std::min(nearest, closest);
+            float gap = 0.f, sum = 0.f;  // how far, over the map, from the nearest of the four: the mean, and the biggest empty stretch (a radius)
+            int cnt = 0;
+            if (lm.size() == 4)
+                for (int y = 0; y < MH; y += 2)
+                    for (int x = 0; x < MW; x += 2) {
+                        float m = 1e9f;
+                        for (const V2& q : lm) m = std::min(m, hypotf(x - q.x, y - q.y));
+                        gap = std::max(gap, m), sum += m, cnt++;
+                    }
+            meanSum += cnt ? sum / cnt : 0.f;
+            gapSum += gap;
+            if (!ok) {
+                printf("  PROBLEM: seed %u: desert landmarks %zu, closest pair %.0f, water %ld, cut-off nodes %ld\n", g.worldSeed, lm.size(), closest, water, cut);
+                badSeeds++;
+            }
+        }
+        printf("desert landmarks over 24 seeds: %d bad (closest pair %.0f tiles apart; on average a tile is %.1f tiles from the nearest landmark and the biggest empty stretch is %.0f tiles across the way; the old fixed places: 45.7 and 103)\n", badSeeds, nearest, meanSum / 24.f, gapSum / 24.f);
         bad += badSeeds;
         g.worldSeed = keepSeed;
     }

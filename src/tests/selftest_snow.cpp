@@ -402,6 +402,9 @@ void testSnowLife(SelfTest& t) {
         for (const Prop& pr : g.world.props) {
             const shadowdef::PropShadow* d = shadowdef::propShadow(pr.kind);
             if (d && (d->shape == shadowdef::SH_TRUNK || d->shape == shadowdef::SH_OAK) && pr.x > 80.f && pr.y > 80.f) {
+                bool lone = true;  // (a tree with nothing else within 48 px: the layout is not the point of this test)
+                for (const Prop& o : g.world.props) lone = lone && (&o == &pr || (o.x - pr.x) * (o.x - pr.x) + (o.y - pr.y) * (o.y - pr.y) > 48.f * 48.f);
+                if (!lone) continue;
                 tree = &pr;
                 break;
             }
@@ -519,11 +522,20 @@ void testBushes(SelfTest& t) {
         check(false, "hares can be spawned beside a shrub");
     // cover against the eyes: an animal 120 px off sees a hunter standing still in a bush less well than one in the open
     g.animals.clear();
-    Animal* deer = g.spawnAnimal(A_DEER, bp + V2(120.f, 0.f), 0, 0);
+    V2 dd(120.f, 0.f);  // (the side the deer stands on: one where no tree or rock stands between it and the bush, so that the bush is all there is to the cover)
+    for (V2 c : {V2(120.f, 0.f), V2(-120.f, 0.f), V2(0.f, 120.f), V2(0.f, -120.f), V2(100.f, 70.f), V2(-100.f, 70.f), V2(100.f, -70.f), V2(-100.f, -70.f)})
+        if (g.world.coverBetween(bp + c, bp) == 0 && g.world.coverBetween(bp + c, bp - c.norm() * 40.f) == 0) {
+            dd = c;
+            break;
+        }
+    Animal* deer = g.spawnAnimal(A_DEER, bp + dd, 0, 0);
     if (deer) {
         g.p.sprinting = false;
         g.p.walking = false;
-        const float inBush = g.sightFactor(*deer, bp, true), inOpen = g.sightFactor(*deer, bp + V2(-40.f, 0.f), true);
+        const float wind0 = g.wind;
+        g.wind = 0.f;  // (no scent on the air: it would hide the cover whichever way the wind blows in this layout)
+        const float inBush = g.sightFactor(*deer, bp, true), inOpen = g.sightFactor(*deer, bp - dd.norm() * 40.f, true);
+        g.wind = wind0;
         check(inBush < inOpen, "an animal sees a hunter in a bush less well than one standing in the open");
     }
     g.animals.clear();

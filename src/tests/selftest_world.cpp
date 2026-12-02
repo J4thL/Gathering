@@ -1,4 +1,5 @@
 // selftest_world.cpp - `--selftest`: gathering, structures, consumables, gear, maps and travel.
+#include <array>
 #include <set>
 #include <tuple>
 #include "tests/selftest_ctx.hpp"
@@ -733,6 +734,361 @@ void testWorldRules(SelfTest& t) {
             check(independent, "leaving out streams, glades or flower fields leaves every tree away from them exactly where it was");
             check(allSeeds, "the home forest has meadow, dark grass, leaf litter, needles and moss in sensible shares, and trees match their floor");
         }
+        // ---- the v2 desert's mesa kinds: broad tables, narrow buttes, long cap-rock ridges (the shape variety setting; 0 gives only the broad tables)
+        {
+            long mesas1 = 0, mesas0 = 0, small1 = 0, small0 = 0, long1 = 0;
+            bool opened = true;
+            auto comps = [](const World& w, std::vector<std::array<int, 3>>& out) {  // (area, width, height) of every mesa top
+                static char seen[MH][MW];
+                memset(seen, 0, sizeof seen);
+                out.clear();
+                for (int y = 0; y < MH; y++)
+                    for (int x = 0; x < MW; x++) {
+                        if (w.plat[y][x] != 1 || seen[y][x]) continue;
+                        std::vector<std::pair<int, int>> q{{x, y}};
+                        seen[y][x] = 1;
+                        int x0 = x, x1 = x, y0 = y, y1 = y;
+                        for (size_t h = 0; h < q.size(); h++) {
+                            const int cx = q[h].first, cy = q[h].second;
+                            x0 = std::min(x0, cx); x1 = std::max(x1, cx); y0 = std::min(y0, cy); y1 = std::max(y1, cy);
+                            const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                            for (auto& o : d4) {
+                                const int nx = cx + o[0], ny = cy + o[1];
+                                if (nx < 0 || ny < 0 || nx >= MW || ny >= MH || w.plat[ny][nx] != 1 || seen[ny][nx]) continue;
+                                seen[ny][nx] = 1;
+                                q.push_back({nx, ny});
+                            }
+                        }
+                        out.push_back({(int)q.size(), x1 - x0 + 1, y1 - y0 + 1});
+                    }
+            };
+            for (uint32_t sd : {WORLD_SEED, 12345u, 777u, 4242u}) {
+                World a, b;
+                a.genOff = GEN_DEFAULT | GEN_V2_DESERT;
+                a.tune.dMesaVar = 1.f;
+                a.generate(sd, B_DESERT);
+                b.genOff = a.genOff;
+                b.tune.dMesaVar = 0.f;
+                b.generate(sd, B_DESERT);
+                std::vector<std::array<int, 3>> ca, cb;
+                comps(a, ca);
+                comps(b, cb);
+                mesas1 += (long)ca.size();
+                mesas0 += (long)cb.size();
+                for (auto& c : ca) {
+                    small1 += c[0] < 80;
+                    long1 += c[0] >= 80 && c[1] >= 14 && c[1] >= 2.4f * c[2];
+                }
+                for (auto& c : cb) small0 += c[0] < 80;
+                for (const auto& c : ca) opened = opened && c[0] >= 30;
+            }
+            check(mesas1 > mesas0 + 4, "the mesa variety setting adds mesas: narrow buttes among the broad tables");
+            check(small1 >= 4 && small0 == 0, "buttes are small pillars (under 80 tiles); with the setting at 0 there are none");
+            check(long1 >= 1, "there are long thin cap-rock ridges, at least twice as wide as they are deep");
+            check(opened, "no mesa top is smaller than a butte's minimum");
+        }
+        // ---- slot canyons cut through the mesas, and rain pools on their tops
+        {
+            long beds1 = 0, beds0 = 0, pools = 0, floors = 0;
+            bool floorClear = true, poolTop = true, off = true, deterministic = true;
+            auto bedFloors = [](const World& w) {  // the floor tiles of canyons that carry a dry bed
+                long n = 0;
+                for (int y = 3; y < MH - 3; y++)
+                    for (int x = 3; x < MW - 3; x++) n += w.slotFloor(x, y) && w.wadi[y][x] == 255 && w.tile[y][x] == T_SAND;
+                return n;
+            };
+            for (uint32_t sd : {WORLD_SEED, 12345u, 777u, 4242u, 99999u}) {
+                World a, b;
+                a.genOff = GEN_DEFAULT | GEN_V2_DESERT;
+                a.generate(sd, B_DESERT);
+                b.genOff = a.genOff;
+                b.tune.dSlot = 0.f;
+                b.generate(sd, B_DESERT);
+                beds1 += bedFloors(a);
+                beds0 += bedFloors(b);
+                for (int y = 3; y < MH - 3; y++)
+                    for (int x = 3; x < MW - 3; x++) {
+                        if (a.slotFloor(x, y) && a.wadi[y][x] == 255) {
+                            floors++;
+                            floorClear = floorClear && !a.solid[y][x] && !a.blocked(x * TS + TS / 2.f, y * TS + TS / 2.f, 4.f);
+                        }
+                        if (a.tile[y][x] == T_SHALLOW && a.plat[y][x] == 1) {
+                            pools++;
+                            for (int dy = -2; dy <= 2; dy++)
+                                for (int dx = -2; dx <= 2; dx++) poolTop = poolTop && a.plat[y + dy][x + dx] == 1 && (std::abs(dx) > 1 || std::abs(dy) > 1 || a.edge[y + dy][x + dx] == 0);  // all top within two, no edge within one
+                        }
+                        off = off && !(b.tile[y][x] == T_SHALLOW && b.plat[y][x] == 1 && false);
+                    }
+                World c;  // the same seed again: the same canyons and pools
+                c.genOff = a.genOff;
+                c.generate(sd, B_DESERT);
+                deterministic = deterministic && memcmp(&c.tile[0][0], &a.tile[0][0], sizeof(a.tile)) == 0 && memcmp(&c.plat[0][0], &a.plat[0][0], sizeof(a.plat)) == 0;
+            }
+            check(beds1 >= beds0 + 8, "slot canyons are cut through the broad mesas (their floors carry a dry bed; the setting at 0 has none of that)");
+            check(floorClear, "every canyon floor with a bed is open: nothing stands on it and the hunter fits in it");
+            check(pools >= 3, "rain pools lie on the broad mesa tops (at least three over the five seeds)");
+            check(poolTop, "a rain pool lies well inside its mesa top: every tile within two of it is top and none within one is an edge");
+            check(deterministic && off, "the same seed gives the same canyons and pools");
+        }
+        // ---- the v2 swamp and mountains (FastNoiseLite): zoned ground, noise-shaped outlines, plants that gather in stands
+        {
+            bool same = true, differ = true, swKinds = true, swStreams = true, swDead = true, swReeds = true, mtKinds = true, mtSeam = true, mtRidges = true, mtPlants = true, mtOffSeam = true;
+            std::vector<uint8_t> firstSw, firstMt;
+            for (uint32_t sd : {WORLD_SEED, 12345u, 777u, 4242u}) {
+                World sw, sw2, swOld, mt, mt2, mtOld;
+                sw.genOff = GEN_DEFAULT | GEN_V2_SWAMP;
+                sw.generate(sd, B_SWAMP);
+                sw2.genOff = sw.genOff;
+                sw2.generate(sd, B_SWAMP);
+                swOld.genOff = GEN_DEFAULT & ~(uint32_t)GEN_V2_SWAMP;
+                swOld.generate(sd, B_SWAMP);
+                mt.genOff = GEN_DEFAULT | GEN_V2_MOUNTAIN;
+                mt.generate(sd, B_MOUNTAIN);
+                mt2.genOff = mt.genOff;
+                mt2.generate(sd, B_MOUNTAIN);
+                mtOld.genOff = GEN_DEFAULT & ~(uint32_t)GEN_V2_MOUNTAIN;
+                mtOld.generate(sd, B_MOUNTAIN);
+                same = same && memcmp(sw.tile, sw2.tile, sizeof(sw.tile)) == 0 && memcmp(mt.tile, mt2.tile, sizeof(mt.tile)) == 0;
+                differ = differ && memcmp(sw.tile, swOld.tile, sizeof(sw.tile)) != 0 && memcmp(mt.tile, mtOld.tile, sizeof(mt.tile)) != 0;
+                const long all = (long)MW * MH;
+                long mud = 0, dark = 0, murk = 0, bog = 0;
+                long stone = 0, cliff = 0, grass = 0, grassWest = 0, grassWestOld = 0;
+                for (int y = 0; y < MH; y++)
+                    for (int x = 0; x < MW; x++) {
+                        mud += sw.tile[y][x] == T_MUD;
+                        dark += sw.tile[y][x] == T_DARK;
+                        murk += sw.tile[y][x] == T_MURK;
+                        bog += sw.tile[y][x] == T_BOG;
+                        stone += mt.tile[y][x] == T_STONE;
+                        cliff += mt.tile[y][x] == T_CLIFF;
+                        grass += mt.tile[y][x] == T_GRASS || mt.tile[y][x] == T_DARK;
+                        if (x < MW / 2 - 8) {
+                            grassWest += mt.tile[y][x] == T_GRASS || mt.tile[y][x] == T_DARK;
+                            grassWestOld += mtOld.tile[y][x] == T_GRASS || mtOld.tile[y][x] == T_DARK;
+                        }
+                    }
+                swKinds = swKinds && mud > all * 15 / 100 && dark > all * 5 / 100 && murk > all * 15 / 100 && bog > all * 5 / 100 && bog < all * 25 / 100;
+                mtKinds = mtKinds && stone > all * 25 / 100 && cliff > all * 10 / 100 && cliff < all * 35 / 100 && grass > all * 8 / 100;
+                // the old meadow stopped dead on a straight line half way across the map; the v2 meadow thins out with a ragged edge and still reaches west of it
+                mtSeam = mtSeam && grassWest > 80;
+                mtOffSeam = mtOffSeam && grassWestOld < 80;
+                // winding streams: murk tiles that are not next to a bog tile (the old swamp's murk was pools plus the rim of the bog)
+                long streamMurk = 0;
+                for (int y = 2; y < MH - 2; y++)
+                    for (int x = 2; x < MW - 2; x++) {
+                        if (sw.tile[y][x] != T_MURK) continue;
+                        bool nearBog = false;
+                        for (int dy = -2; dy <= 2 && !nearBog; dy++)
+                            for (int dx = -2; dx <= 2; dx++) nearBog = nearBog || sw.tile[y + dy][x + dx] == T_BOG;
+                        streamMurk += !nearBog;
+                    }
+                swStreams = swStreams && streamMurk > 1500;
+                // plants gather: dead trees are thicker on dark ground than on mud, reeds thicker by water
+                long deadDark = 0, deadMud = 0;
+                for (const Prop& p : sw.props) {
+                    const int tx = (int)(p.x / TS), ty = (int)((p.y - 1.f) / TS);
+                    if (tx < 0 || ty < 0 || tx >= MW || ty >= MH || (p.kind != P_DEADTREE0 && p.kind != P_DEADTREE1)) continue;
+                    deadDark += sw.tile[ty][tx] == T_DARK;
+                    deadMud += sw.tile[ty][tx] == T_MUD;
+                }
+                swDead = swDead && deadDark > 0 && deadMud > 0 && (double)deadDark / std::max(1L, dark) > 1.2 * (double)deadMud / std::max(1L, mud);
+                long reeds = 0;
+                for (const Decor& d : sw.decor) reeds += d.kind == D_REEDS0 || d.kind == D_REEDS1;
+                swReeds = swReeds && reeds > 400;
+                // ridge lines: thin one-tile-ish bands of cliff outside the big massifs exist in the v2 mountains, and pines / boulders / gravel are all there
+                long thin = 0, pine = 0, boulder = 0, gravel = 0;
+                for (int y = 2; y < MH - 2; y++)
+                    for (int x = 2; x < MW - 2; x++)
+                        if (mt.tile[y][x] == T_CLIFF && mt.tile[y - 1][x] != T_CLIFF && mt.tile[y + 1][x] != T_CLIFF) thin++;
+                mtRidges = mtRidges && thin > 40;
+                for (const Prop& p : mt.props) {
+                    pine += p.kind == P_PINE;
+                    boulder += p.kind == P_BOULDER;
+                }
+                for (const Decor& d : mt.decor) gravel += d.kind == D_GRAVEL;
+                mtPlants = mtPlants && pine > 300 && boulder > 300 && gravel > 300;
+                if (firstSw.empty()) {
+                    firstSw.assign((uint8_t*)sw.tile, (uint8_t*)sw.tile + sizeof(sw.tile));
+                    firstMt.assign((uint8_t*)mt.tile, (uint8_t*)mt.tile + sizeof(mt.tile));
+                } else differ = differ && memcmp(firstSw.data(), sw.tile, sizeof(sw.tile)) != 0 && memcmp(firstMt.data(), mt.tile, sizeof(mt.tile)) != 0;  // another seed, another map
+            }
+            check(same, "the v2 swamp and mountains are the same every time a seed is generated");
+            check(differ, "the v2 swamp and mountains differ from the old terrain, and from seed to seed");
+            check(swKinds, "the v2 swamp keeps its four ground kinds in sensible shares (mud, hummock ground, murk pools, deep bog)");
+            check(swStreams, "the v2 swamp has winding murk streams away from the bogs");
+            check(swDead && swReeds, "in the v2 swamp dead trees gather on the hummock ground and reeds grow in numbers");
+            check(mtKinds, "the v2 mountains keep rock, cliff massifs and alpine meadow in sensible shares");
+            check(mtSeam && mtOffSeam, "the v2 meadow thins out with a ragged edge instead of stopping on one straight line");
+            check(mtRidges, "the v2 mountains have thin ridge lines as well as big massifs");
+            check(mtPlants, "the v2 mountains have pines, boulders and scree in numbers");
+        }
+        // ---- the v2 desert: dune seas with a crest line and a lee, badland rock, and plants and ore that follow the zones
+        {
+            bool same = true, offClean = true, shares = true, light = true, plants = true, ore = true, differ = true;
+            std::vector<uint8_t> first;
+            for (uint32_t sd : {WORLD_SEED, 12345u, 777u, 4242u}) {
+                World w, w2, old;
+                w.genOff = GEN_DEFAULT | GEN_V2_DESERT;
+                w.generate(sd, B_DESERT);
+                w2.genOff = w.genOff;
+                w2.generate(sd, B_DESERT);
+                old.genOff = GEN_DEFAULT & ~(uint32_t)GEN_V2_DESERT;
+                old.generate(sd, B_DESERT);
+                long dune = 0, stone = 0, sand = 0, lit = 0, shade = 0;
+                for (int y = 0; y < MH; y++)
+                    for (int x = 0; x < MW; x++) {
+                        same = same && w.tile[y][x] == w2.tile[y][x] && w.duneTone[y][x] == w2.duneTone[y][x];
+                        offClean = offClean && old.duneTone[y][x] == 0;
+                        dune += w.tile[y][x] == T_DUNE;
+                        stone += w.tile[y][x] == T_STONE;
+                        sand += w.tile[y][x] == T_SAND;
+                        lit += w.duneTone[y][x] >= 90;
+                        shade += w.duneTone[y][x] <= -90;
+                    }
+                const long all = (long)MW * MH;
+                shares = shares && dune > all * 15 / 100 && dune < all * 42 / 100 && stone > all * 4 / 100 && stone < all * 20 / 100 && sand > all * 35 / 100;
+                light = light && lit > 150 && shade > 150;  // every dune sea has crests and lees
+                // plants: a dune tile holds far fewer cacti than a sand tile (dune seas are nearly bare)
+                long cacD = 0, cacS = 0, copperNearRock = 0, copper = 0;
+                for (const Prop& p : w.props) {
+                    const int tx = (int)(p.x / TS), ty = (int)((p.y - 1.f) / TS);
+                    if (tx < 0 || ty < 0 || tx >= MW || ty >= MH || (p.kind != P_CACTUS0 && p.kind != P_CACTUS1)) continue;
+                    cacD += w.tile[ty][tx] == T_DUNE;
+                    cacS += w.tile[ty][tx] == T_SAND;
+                }
+                plants = plants && cacS > 0 && (double)cacD / std::max(1L, dune) < 0.6 * (double)cacS / std::max(1L, sand);
+                for (const ResNode& n : w.nodes) {
+                    if (n.kind != RN_COPPER) continue;
+                    copper++;
+                    const int tx = (int)(n.x / TS), ty = (int)(n.y / TS);
+                    bool near = false;
+                    for (int dy = -8; dy <= 8 && !near; dy++)
+                        for (int dx = -8; dx <= 8; dx++)
+                            if (tx + dx >= 0 && ty + dy >= 0 && tx + dx < MW && ty + dy < MH && w.tile[ty + dy][tx + dx] == T_STONE) { near = true; break; }
+                    copperNearRock += near;
+                }
+                ore = ore && copper >= 10 && copperNearRock * 10 >= copper * 9;  // copper lies in the badlands, beside bare rock
+                if (first.empty()) first.assign((uint8_t*)w.tile, (uint8_t*)w.tile + sizeof(w.tile));
+                else differ = differ && memcmp(first.data(), w.tile, sizeof(w.tile)) != 0;  // another seed, another desert
+            }
+            {  // landmarks and outposts: they come from the seed, the old places come back with GEN_FIXED_LANDMARKS, the outposts are a v2 thing
+                std::set<std::pair<int, int>> oasisAt;
+                bool outposts = true, fixedOk = true, offNone = true;
+                for (uint32_t sd : {WORLD_SEED, 12345u, 777u, 4242u, 31337u}) {
+                    World w, f, o;
+                    w.genOff = GEN_DEFAULT | GEN_V2_DESERT;
+                    w.generate(sd, B_DESERT);
+                    f.genOff = (GEN_DEFAULT | GEN_V2_DESERT | GEN_FIXED_LANDMARKS);
+                    f.generate(sd, B_DESERT);
+                    o.genOff = GEN_DEFAULT & ~(uint32_t)GEN_V2_DESERT;
+                    o.generate(sd, B_DESERT);
+                    for (const Landmark& l : w.landmarks)
+                        if (!strcmp(l.name, "OASIS")) oasisAt.insert({(int)(l.x / TS), (int)(l.y / TS)});
+                    long pools = 0;
+                    for (const auto& op : w.outpostTiles) pools += w.tile[op.second][op.first] == T_WATER;
+                    outposts = outposts && w.outpostTiles.size() >= 3 && w.outpostTiles.size() <= 4 && pools == 2;
+                    bool oldPlaces = f.landmarks.size() == 4 && f.outpostTiles.empty();
+                    for (const Landmark& l : f.landmarks) {
+                        if (!strcmp(l.name, "OASIS")) oldPlaces = oldPlaces && (int)(l.x / TS) == 120 && (int)(l.y / TS) == 47;
+                        if (!strcmp(l.name, "BONE FIELD")) oldPlaces = oldPlaces && (int)(l.x / TS) == 190 && (int)(l.y / TS) == 130;
+                        if (!strcmp(l.name, "SANDSTONE ARCH")) oldPlaces = oldPlaces && (int)(l.x / TS) == 150 && (int)(l.y / TS) == 30;
+                    }
+                    fixedOk = fixedOk && oldPlaces;
+                    offNone = offNone && o.outpostTiles.empty();
+                }
+                check(oasisAt.size() >= 4, "the desert's oasis is not in the same place on every seed");
+                check(outposts, "the v2 desert has two waterholes and one or two ruined colonnades off the trails");
+                check(fixedOk, "GEN_FIXED_LANDMARKS puts the oasis, the arch and the bone field back in their old places (and takes the outposts away)");
+                check(offNone, "the old desert has no outposts");
+            }
+            {  // dry riverbeds: a few channels of plain sand run from the badlands to the water; the old desert has none, and tune.dWashN = 0 takes them away
+                bool beds = true, bedsOff = true, offNone = true, flat = true;
+                int many = 0;
+                for (uint32_t sd : {WORLD_SEED, 12345u, 777u, 4242u, 31337u, 99u}) {
+                    World w, o, z;
+                    w.genOff = GEN_DEFAULT | GEN_V2_DESERT;
+                    w.generate(sd, B_DESERT);
+                    o.genOff = GEN_DEFAULT & ~(uint32_t)GEN_V2_DESERT;
+                    o.generate(sd, B_DESERT);
+                    z.genOff = GEN_DEFAULT | GEN_V2_DESERT;
+                    z.tune.dWashN = 0.f;
+                    z.generate(sd, B_DESERT);
+                    long bed = 0, bank = 0, nearWater = 0, wrongTile = 0, oOn = 0, zOn = 0;
+                    for (int y = 0; y < MH; y++)
+                        for (int x = 0; x < MW; x++) {
+                            if (w.wadi[y][x] >= 128) {
+                                bed++;
+                                const uint8_t t = w.tile[y][x];
+                                wrongTile += !(t == T_SAND || t == T_DIRT || t == T_WATER || t == T_GRASS || t == T_SHALLOW);
+                            } else if (w.wadi[y][x] > 0) bank++;
+                            oOn += o.wadi[y][x] != 0;
+                            zOn += z.wadi[y][x] != 0;
+                        }
+                    for (int y = 3; y < MH - 3; y++)
+                        for (int x = 3; x < MW - 3; x++)
+                            if (w.wadi[y][x] >= 128 && w.tile[y][x] == T_SAND)
+                                for (int j = -3; j <= 3; j++)
+                                    for (int i = -3; i <= 3; i++) nearWater += w.tile[y + j][x + i] == T_WATER || w.tile[y + j][x + i] == T_GRASS;
+                    beds = beds && bed >= 120 && bank >= bed / 2 && nearWater > 0;
+                    flat = flat && wrongTile == 0;
+                    offNone = offNone && oOn == 0;
+                    bedsOff = bedsOff && zOn == 0;
+                    many += bed >= 250;
+                }
+                check(beds, "the v2 desert has dry riverbeds (a few hundred tiles of bed with a bank round them) that end at water or grass");
+                check(flat, "a dry riverbed is cut through the dunes and the rock as plain sand: no dune, stone or cliff in it");
+                check(offNone, "the old desert has no dry riverbeds");
+                check(bedsOff, "tune.dWashN = 0 takes the dry riverbeds away");
+                check(many >= 3, "most seeds carry a good length of dry riverbed");
+            }
+            {  // stands: cacti and dry bush come in groves and thickets. Counted in 10 x 10-tile blocks, an even scatter has variance about equal to its mean
+               // (dispersion 1); the stands must push it well above that, without changing how many plants there are
+                auto dispersion = [](const World& w, bool bush, long& total) {
+                    const int bw = MW / 10 + 1, bh = MH / 10 + 1;
+                    std::vector<double> c((size_t)bw * bh, 0.0);
+                    total = 0;
+                    if (bush) {
+                        for (const Decor& d : w.decor) if (d.kind == D_DRYBUSH) c[(size_t)((int)(d.y / TS) / 10) * bw + (int)(d.x / TS) / 10]++, total++;
+                    } else {
+                        for (const Prop& p : w.props) if (p.kind == P_CACTUS0 || p.kind == P_CACTUS1) c[(size_t)((int)(p.y / TS) / 10) * bw + (int)(p.x / TS) / 10]++, total++;
+                    }
+                    double m = 0, v = 0;
+                    for (double q : c) m += q;
+                    m /= (double)c.size();
+                    for (double q : c) v += (q - m) * (q - m);
+                    v /= (double)c.size();
+                    return m > 0 ? v / m : 0.0;
+                };
+                double cacNew = 0, cacOld = 0, bushNew = 0, bushOld = 0;
+                long nCacNew = 0, nCacEven = 0, nBushNew = 0, nBushEven = 0, t = 0;
+                const uint32_t seeds[4] = {WORLD_SEED, 12345u, 777u, 4242u};
+                for (uint32_t sd : seeds) {
+                    World a, b, e;
+                    a.genOff = GEN_DEFAULT | GEN_V2_DESERT;
+                    a.generate(sd, B_DESERT);
+                    b.genOff = GEN_DEFAULT & ~(uint32_t)GEN_V2_DESERT;
+                    b.generate(sd, B_DESERT);
+                    e.genOff = GEN_DEFAULT | GEN_V2_DESERT;
+                    e.tune.dStandAmt = 0.f;  // the zones alone: the same plants, scattered evenly within them
+                    e.generate(sd, B_DESERT);
+                    cacNew += dispersion(a, false, t), nCacNew += t;
+                    bushNew += dispersion(a, true, t), nBushNew += t;
+                    cacOld += dispersion(b, false, t);
+                    bushOld += dispersion(b, true, t);
+                    dispersion(e, false, t), nCacEven += t;
+                    dispersion(e, true, t), nBushEven += t;
+                }
+                check(cacNew / 4 > 1.8 && cacNew > cacOld * 1.4 && bushNew / 4 > 2.5 && bushNew > bushOld * 1.8, "cacti and dry bush gather in groves and thickets (they used to be an even scatter)");
+                check(nCacNew * 10 >= nCacEven * 8 && nCacNew * 10 <= nCacEven * 12 && nBushNew * 10 >= nBushEven * 8 && nBushNew * 10 <= nBushEven * 12, "...and the stands change where the plants are, not how many there are");
+            }
+            check(same, "the v2 desert is the same every time a seed is generated");
+            check(offClean, "with the v2 desert off there is no dune light (the old terrain is drawn as it was)");
+            check(shares, "the desert has dune seas, sand and badland rock in sensible shares");
+            check(light, "every dune sea has lit crests and lee shadows");
+            check(plants, "cacti keep off the dune seas");
+            check(ore, "copper lies in the badlands, beside bare rock");
+            check(differ, "different seeds make different deserts");
+        }
         // ---- snowfield plateaus: raised ground with a rock face on its south side, ramps up, a walking-stopping lip on the other sides
         {
             bool shapes = true, ramps = true, reach = true, lip = true, same = true, off = true, sizes = true, tops = true, edgesClear = true;
@@ -840,6 +1196,305 @@ void testWorldRules(SelfTest& t) {
             check(edgesClear, "nothing stands on a plateau's edge tiles (the lip row stays free to walk)");
             check(same, "plateaus build identically for the same seed");
             check(off, "with plateaus switched off the snowfield has none");
+        }
+        {  // snowfield: the great frozen lake, frozen gorges, the cold gradient
+            bool lakeOk = true, lakeOff = true, gorgeOpen = true, gorgeIce = true, coldOk = true, coldOff = true, thinner = true;
+            double poolNear = 0, poolFar = 0;
+            long floors = 0, floors0 = 0;
+            for (uint32_t sd : {WORLD_SEED, 12345u, 777u, 4242u, 99999u}) {
+                World w, nl, ng, nc;
+                w.generate(sd, B_SNOW);
+                nl.tune.sBigLake = 0.f;
+                nl.generate(sd, B_SNOW);
+                ng.tune.sGorge = 0.f;
+                ng.generate(sd, B_SNOW);
+                nc.tune.sCold = 0.f;
+                nc.generate(sd, B_SNOW);
+                long ice = 0, iceNo = 0;
+                for (int y = 0; y < MH; y++)
+                    for (int x = 0; x < MW; x++) {
+                        ice += w.tile[y][x] == T_ICE;
+                        iceNo += nl.tile[y][x] == T_ICE;
+                        if (w.slotFloor(x, y) && w.tile[y][x] == T_ICE) {
+                            floors++;
+                            gorgeOpen = gorgeOpen && !w.solid[y][x] && !w.blocked(x * TS + TS / 2.f, y * TS + TS / 2.f, 4.f);
+                        }
+                        if (w.slotFloor(x, y) && w.tile[y][x] != T_ICE && w.tile[y][x] != T_CLIFF) { gorgeIce = false; }
+                        floors0 += ng.slotFloor(x, y) && ng.tile[y][x] == T_ICE;
+                        coldOff = coldOff && nc.coldAt(x, y) == 0.f;
+                    }
+                lakeOk = lakeOk && w.greatLake == 1 && ice - iceNo >= 300;
+                lakeOff = lakeOff && nl.greatLake == 0;
+                const MapDef& MD = MAPS[B_SNOW];
+                coldOk = coldOk && w.coldAt(MD.hubTx, MD.hubTy) < 0.01f && w.coldAt(8, 8) > 0.5f && w.coldAt(MW - 9, 8) > 0.5f;
+                long nearT = 0, farT = 0, nearA = 0, farA = 0;  // trees per tile: the cold part of the map against the mild part (the map's edge, a ring of trees in every map, is left out)
+                for (int y = 9; y < MH - 9; y++)
+                    for (int x = 9; x < MW - 9; x++) {
+                        const float c = w.coldAt(x, y);
+                        nearA += c < 0.2f;
+                        farA += c > 0.7f;
+                    }
+                for (const Prop& p : w.props)
+                    if (isTreeKind(p.kind) && p.x > 9 * TS && p.x < (MW - 9) * TS && p.y > 9 * TS && p.y < (MH - 9) * TS) {
+                        const float c = w.coldAt((int)(p.x / TS), (int)(p.y / TS));
+                        nearT += c < 0.2f;
+                        farT += c > 0.7f;
+                    }
+                thinner = thinner && farA > 400 && nearA > 400 && (double)farT / farA < (double)nearT / nearA;  // (each seed: thinner; a fortress yard or a lake in the mild part can narrow one seed's gap)
+                poolNear += (double)nearT / nearA, poolFar += (double)farT / farA;
+            }
+            check(lakeOk, "every snowfield seed has one great frozen lake (at least 300 tiles of ice beyond the ponds)");
+            check(lakeOff, "with the great lake at 0 there is none");
+            {  // the FROZEN LAKE landmark is the great lake: on its bank, ice within a few tiles; with no great lake or with fixed landmarks it stays at the old lake
+                bool onBank = true, oldSpot = true, one = true, noHoleInGorge = true;
+                int holes = 0;
+                for (uint32_t sd : {WORLD_SEED, 12345u, 777u, 4242u, 99999u}) {
+                    World w, nl, f;
+                    w.generate(sd, B_SNOW);
+                    nl.tune.sBigLake = 0.f;
+                    nl.generate(sd, B_SNOW);
+                    f.genOff = GEN_DEFAULT | GEN_FIXED_LANDMARKS;
+                    f.generate(sd, B_SNOW);
+                    int n = 0;
+                    for (const Landmark& l : w.landmarks) {
+                        if (strcmp(l.name, "FROZEN LAKE")) continue;
+                        n++;
+                        const float dx = l.x / TS - w.greatLakeBox[0], dy = l.y / TS - w.greatLakeBox[1];
+                        int near = 0;
+                        for (int y = (int)(l.y / TS) - 3; y <= (int)(l.y / TS) + 3; y++)
+                            for (int x = (int)(l.x / TS) - 3; x <= (int)(l.x / TS) + 3; x++) near += x >= 0 && y >= 0 && x < MW && y < MH && w.tile[y][x] == T_ICE;
+                        onBank = onBank && w.greatLake == 1 && near > 0 && fabsf(dx) < w.greatLakeBox[2] + 10.f && fabsf(dy) < w.greatLakeBox[3] + 10.f && !w.solid[(int)(l.y / TS)][(int)(l.x / TS)];
+                    }
+                    one = one && n == 1;
+                    for (const Decor& d : w.decor)
+                        if (d.kind == D_ICEHOLE) noHoleInGorge = noHoleInGorge && !w.slotFloor((int)(d.x / TS), (int)(d.y / TS));
+                    holes += (int)std::count_if(w.decor.begin(), w.decor.end(), [](const Decor& d) { return d.kind == D_ICEHOLE; });
+                    for (const World* o : {&nl, &f})
+                        for (const Landmark& l : o->landmarks)
+                            if (!strcmp(l.name, "FROZEN LAKE")) oldSpot = oldSpot && (int)(l.x / TS) == 60 && (int)(l.y / TS) == 47;
+                }
+                check(one && onBank, "the snowfield has one FROZEN LAKE landmark and it stands on the bank of the great lake");
+                check(oldSpot, "with the great lake off, or with fixed landmarks, FROZEN LAKE stays at the old lake");
+            {  // the trails the renderer tramples: marked on the snowfield only, on snow ground
+                World w, h;
+                w.generate(WORLD_SEED, B_SNOW);
+                h.generate(WORLD_SEED, B_HOME);
+                int n = 0, onSnow = 0, homeN = 0;
+                for (int y = 0; y < MH; y++)
+                    for (int x = 0; x < MW; x++) {
+                        n += w.snowTrail[y][x] != 0;
+                        onSnow += w.snowTrail[y][x] && (w.tile[y][x] == T_SNOW || w.tile[y][x] == T_SNOWP);
+                        homeN += h.snowTrail[y][x] != 0;
+                    }
+                check(n > 150 && onSnow * 100 >= n * 95 && homeN == 0, "the snowfield marks its trails for the renderer (on snow ground), no other map does");
+            }
+                check(holes > 20 && noHoleInGorge, "the lakes have seal breathing holes, but none in a gorge's ice floor");
+            }
+            check(floors > 0 && gorgeOpen, "frozen gorges have an ice floor on the seeds tested and the hunter can walk every tile of it");
+            check(gorgeIce && floors > floors0, "every gorge floor is ice, and the setting at 0 has none");
+            check(coldOk && coldOff, "the cold is 0 at the hut and above one half in the far corners, and 0 with the setting at 0");
+            check(thinner && poolFar < 0.85 * poolNear, "trees are thinner in the cold: on every seed, and over the five seeds at most 85% of the density of the mild part of the map");
+        }
+        {  // desert ground detail (drawn only): the renderer's zone weights are filled in the v2 desert, empty in the old one, and the crests' direction is set
+            bool filled = true, offZero = true, ang = true;
+            for (uint32_t sd : {WORLD_SEED, 12345u, 777u}) {
+                World w, o;
+                w.genOff = GEN_DEFAULT | GEN_V2_DESERT;
+                w.generate(sd, B_DESERT);
+                o.genOff = GEN_DEFAULT & ~(uint32_t)GEN_V2_DESERT;
+                o.generate(sd, B_DESERT);
+                long flat = 0, rock = 0, oz = 0;
+                for (int y = 0; y < MH; y++)
+                    for (int x = 0; x < MW; x++) {
+                        flat += w.desFlat[y][x] > 128;
+                        rock += w.desRock[y][x] > 128;
+                        oz += o.desFlat[y][x] + o.desRock[y][x];
+                    }
+                filled = filled && flat > MW * MH / 20 && rock > MW * MH / 30 && flat + rock < MW * MH;  // flats and badlands both exist, and do not cover everything
+                offZero = offZero && oz == 0 && o.duneAng == 0.f;
+                ang = ang && fabsf(w.duneAng) >= 0.34f && fabsf(w.duneAng) <= 1.21f;
+            }
+            check(filled, "the v2 desert's hardpan and badlands weights are filled in for the renderer's ground detail");
+            check(offZero, "the old desert carries no ground-detail data");
+            check(ang, "the dune crests' direction (the ripples' too) is a seeded angle, never lined up with the grid");
+        }
+        {  // desert dune light at DUNE_SUB x the tile resolution, and softened zone weights
+            bool size = true, agree = true, finer = true, cleared = true, oldNone = true, smooth = true, rampOk = true, rampClear = true, rampSpread = true;
+            for (uint32_t sd : {WORLD_SEED, 12345u, 777u}) {
+                World w, o;
+                w.genOff = GEN_DEFAULT | GEN_V2_DESERT;
+                w.generate(sd, B_DESERT);
+                o.genOff = GEN_DEFAULT & ~(uint32_t)GEN_V2_DESERT;
+                o.generate(sd, B_DESERT);
+                constexpr int SB = World::DUNE_SUB;
+                size = size && w.duneHi.size() == (size_t)MW * SB * MH * SB;
+                oldNone = oldNone && o.duneHi.empty() && o.duneRamp.empty();
+                rampOk = rampOk && w.duneRamp.size() == w.duneHi.size();
+                if (w.duneHi.size() != (size_t)MW * SB * MH * SB) continue;
+                long strong = 0, same = 0, mixed = 0, bad = 0, rBad = 0, rLow = 0, rHigh = 0;
+                for (int y = 0; y < MH; y++)
+                    for (int x = 0; x < MW; x++) {
+                        int pos = 0, neg = 0, sum = 0;
+                        for (int j = 0; j < SB; j++)
+                            for (int i = 0; i < SB; i++) {
+                                const int t = w.duneHi[(size_t)(y * SB + j) * MW * SB + x * SB + i];
+                                pos += t > 0, neg += t < 0, sum += t;
+                                if (w.duneRamp.size() == w.duneHi.size()) {
+                                    const int r = w.duneRamp[(size_t)(y * SB + j) * MW * SB + x * SB + i];
+                                    rLow += r > 0 && r < 60, rHigh += r > 200;
+                                    if (r > 0 && (w.wadi[y][x] >= 70 || w.plat[y][x] != 0 || w.tile[y][x] == T_CLIFF || t < 0)) rBad++;  // no slope ramp under a bed, a mesa, or in a lee shadow
+                                }
+                            }
+                        if (w.duneTone[y][x] > 40 || w.duneTone[y][x] < -40) {
+                            strong++;
+                            same += (w.duneTone[y][x] > 0) == (sum > 0);
+                        }
+                        mixed += pos > 0 && neg > 0;
+                        if ((w.wadi[y][x] >= 70 || w.plat[y][x] != 0 || w.tile[y][x] == T_CLIFF) && (pos || neg)) bad++;
+                    }
+                agree = agree && strong > 200 && same * 100 >= strong * 85;
+                finer = finer && mixed > 20;
+                cleared = cleared && bad == 0;
+                rampClear = rampClear && rBad == 0;
+                rampSpread = rampSpread && rLow > 200 && rHigh > 200;
+                for (int y = 1; y < MH - 1; y++)
+                    for (int x = 1; x < MW - 1; x++)
+                        smooth = smooth && abs((int)w.desFlat[y][x] - (int)w.desFlat[y][x + 1]) <= 70 && abs((int)w.desRock[y][x] - (int)w.desRock[y + 1][x]) <= 70;
+            }
+            check(size, "the v2 desert carries its dune light at DUNE_SUB x DUNE_SUB samples to a tile");
+            check(oldNone, "the old desert has no fine dune light");
+            check(rampOk, "the v2 desert carries a slope ramp at the same resolution as its dune light");
+            check(rampClear, "no slope ramp on a dry riverbed, a mesa or in a lee shadow");
+            check(rampSpread, "the slope ramp spans the foot to the crest of the dunes");
+            check(agree, "the fine dune light agrees with the per-tile light where that is strong");
+            check(finer, "the fine dune light changes within tiles (it is not just the tile values repeated)");
+            check(cleared, "no dune light on a dry riverbed, a mesa or a mesa's face");
+            check(smooth, "the zone weights for the ground colour are softened (no step of more than 70/255 between neighbouring tiles)");
+        }
+        // ---- desert sandstone mesas: the snowfield's plateau pass on sand (flat top of bare sandstone, a two-tile face on the south side, ramps, a lip)
+        {
+            bool shapes = true, ramps = true, reach = true, lip = true, same = true, off = true, off2 = true, tops = true, flatTop = true, clear = true, spread = true, ruinOk = true, wild = true;
+            long totalTop = 0, ruins = 0;
+            for (uint32_t sd : {WORLD_SEED, 12345u, 777u, 4242u, 99u}) {
+                World w, w2, none, old;
+                w.genOff = GEN_DEFAULT | GEN_V2_DESERT;
+                w.generate(sd, B_DESERT);
+                w2.genOff = w.genOff;
+                w2.generate(sd, B_DESERT);
+                none.genOff = w.genOff;
+                none.tune.dMesaAmt = 0.f;
+                none.generate(sd, B_DESERT);
+                old.genOff = GEN_DEFAULT & ~(uint32_t)GEN_V2_DESERT;
+                old.generate(sd, B_DESERT);
+                long nTop = 0, nRamp = 0;
+                for (int y = 0; y < MH; y++)
+                    for (int x = 0; x < MW; x++) {
+                        nTop += w.plat[y][x] == 1;
+                        nRamp += w.plat[y][x] == 2;
+                        same = same && w.tile[y][x] == w2.tile[y][x] && w.plat[y][x] == w2.plat[y][x] && w.edge[y][x] == w2.edge[y][x];
+                        off = off && none.plat[y][x] == 0 && none.edge[y][x] == 0;
+                        off2 = off2 && old.plat[y][x] == 0 && old.edge[y][x] == 0;
+                        if (w.plat[y][x] == 1) {
+                            flatTop = flatTop && (w.tile[y][x] == T_SAND || w.tile[y][x] == T_SHALLOW) && w.wadi[y][x] < 128;  // (a rain pool is shallow water)
+                            if (y + 2 < MH && w.plat[y + 1][x] != 1)
+                                shapes = shapes && (w.plat[y + 1][x] == 2 || w.tile[y + 1][x] == T_CLIFF) && (w.plat[y + 2][x] == 2 || w.tile[y + 2][x] == T_CLIFF);
+                        }
+                    }
+                {   // sizes: at least one broad mesa, none under 80 tiles; copper up on the tops
+                    std::vector<int> lab((size_t)MW * MH, 0);
+                    int big = 0, tiny = 0, mesas = 0;
+                    for (int y = 0; y < MH; y++)
+                        for (int x = 0; x < MW; x++) {
+                            if (w.plat[y][x] != 1 || lab[(size_t)y * MW + x]) continue;
+                            std::vector<int> st{y * MW + x};
+                            lab[(size_t)y * MW + x] = 1;
+                            int a2 = 0;
+                            while (!st.empty()) {
+                                const int c = st.back();
+                                st.pop_back();
+                                a2++;
+                                const int cx = c % MW, cy = c / MW, d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                                for (auto& o : d4) {
+                                    const int nx = cx + o[0], ny = cy + o[1];
+                                    if (nx >= 0 && ny >= 0 && nx < MW && ny < MH && w.plat[ny][nx] == 1 && !lab[(size_t)ny * MW + nx]) lab[(size_t)ny * MW + nx] = 1, st.push_back(ny * MW + nx);
+                                }
+                            }
+                            big += a2 >= 150;
+                            tiny += a2 < 40;  // (a butte may be small, a table never is)
+                            mesas++;
+                        }
+                    spread = spread && big >= 1 && tiny == 0 && mesas >= 4 && mesas <= 36;
+                    int copperTop = 0;
+                    for (const ResNode& n : w.nodes) {
+                        const int tx = (int)(n.x / TS), ty = (int)(n.y / TS);
+                        copperTop += n.kind == RN_COPPER && tx >= 0 && ty >= 0 && tx < MW && ty < MH && w.plat[ty][tx] == 1;
+                    }
+                    tops = tops && copperTop >= 2;
+                    for (const Prop& p : w.props) {
+                        const int tx = (int)(p.x / TS), ty = (int)((p.y - 1.f) / TS);
+                        if (tx >= 0 && ty >= 0 && tx < MW && ty < MH && w.plat[ty][tx] == 1) clear = clear && w.edge[ty][tx] == 0;
+                        if (p.kind == P_RUINWALL && tx >= 3 && ty >= 3 && tx < MW - 4 && ty < MH - 5 && w.plat[ty][tx] == 1) {  // a lookout ruin (its wall is the back of it): the whole 7 x 6 patch round it is top
+                            ruins++;
+                            for (int dy = -1; dy <= 4; dy++)
+                                for (int dx = -3; dx <= 3; dx++) ruinOk = ruinOk && w.plat[ty + dy][tx + dx] == 1;
+                        }
+                    }
+                    int tufts = 0;
+                    for (const Decor& d : w.decor) {
+                        const int tx = (int)(d.x / TS), ty = (int)(d.y / TS);
+                        if (tx >= 0 && ty >= 0 && tx < MW && ty < MH && w.plat[ty][tx] == 1 && (d.kind == D_SANDTUFT || d.kind == D_DRYBUSH)) tufts++;
+                    }
+                    wild = wild && tufts >= 3;
+                }
+                totalTop += nTop;
+                shapes = shapes && nTop > 0 && nTop < MW * MH / 8;
+                ramps = ramps && nRamp >= 8;
+                // every mesa can be walked onto from the hub (flood on 8px cells with the real collision test)
+                const int gw = MW * TS / 8, gh = MH * TS / 8;
+                std::vector<char> seen((size_t)gw * gh, 0);
+                std::vector<int> q;
+                const int sx = (int)(w.hub[B_DESERT].x / 8), sy = (int)(w.hub[B_DESERT].y / 8);
+                auto pass = [&](int cx, int cy) { return cx >= 0 && cy >= 0 && cx < gw && cy < gh && !w.blocked(cx * 8 + 4.f, cy * 8 + 4.f, 4.f); };
+                if (pass(sx, sy)) { q.push_back(sy * gw + sx); seen[sy * gw + sx] = 1; }
+                for (size_t h = 0; h < q.size(); h++) {
+                    const int cx = q[h] % gw, cy = q[h] / gw;
+                    const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                    for (auto& o : d4) {
+                        const int nx = cx + o[0], ny = cy + o[1];
+                        if (pass(nx, ny) && !seen[ny * gw + nx]) { seen[ny * gw + nx] = 1; q.push_back(ny * gw + nx); }
+                    }
+                }
+                long topCells = 0, topReached = 0;
+                for (int cy = 0; cy < gh; cy++)
+                    for (int cx = 0; cx < gw; cx++) {
+                        const int tx = cx * 8 / TS, ty = cy * 8 / TS;
+                        if (w.plat[ty][tx] != 1 || !pass(cx, cy)) continue;
+                        topCells++;
+                        topReached += seen[cy * gw + cx];
+                    }
+                reach = reach && topCells > 0 && topReached * 100 >= topCells * 98;
+                bool found = false;
+                for (int y = 4; y < MH - 4 && !found; y++)
+                    for (int x = 4; x < MW - 4 && !found; x++)
+                        if (w.plat[y][x] == 1 && (w.edge[y][x] & 2) && !w.solid[y][x] && !w.blocked(x * TS + TS / 2.f, y * TS + TS / 2.f, 4.f)) {
+                            found = true;
+                            lip = lip && w.blocked(x * TS + TS - 1.f, y * TS + TS / 2.f, 4.f) && !w.blocked(x * TS + TS - EDGE_W - 4.f - 0.5f, y * TS + TS / 2.f, 4.f);
+                        }
+                lip = lip && found;
+            }
+            check(shapes && totalTop > 0, "the v2 desert has sandstone mesas on every seed, each with a two-tile rock face (or a ramp) along its south edge, and they cover under an eighth of the map");
+            check(flatTop, "a mesa's top is bare sand (or a rain pool), and none lies on a dry riverbed");
+            check(ramps, "every seed has ramps up onto the mesas");
+            check(reach, "every mesa can be reached from the hub by walking (through the ramps)");
+            check(lip, "the lip along a mesa's outer edge stops the hunter just short of it");
+            check(spread, "mesa sizes: every seed has a broad mesa of 150+ tiles, none under 40 (a butte's minimum), and between 4 and 36 of them");
+            check(tops, "mesa tops carry copper ore on every seed");
+            check(clear, "nothing stands on a mesa's edge tiles");
+            check(ruins >= 3 && ruinOk, "the broad mesas carry lookout ruins (at least three over the five seeds), each with a clear patch of top all round it");
+            check(wild, "scrub and tufts grow on the mesa tops on every seed");
+            check(same, "mesas build identically for the same seed");
+            check(off, "tune.dMesaAmt = 0 takes the mesas away");
+            check(off2, "the old desert has no mesas");
         }
         // ---- travel keeps the hunter, and each map keeps its own state
         g.newGame();

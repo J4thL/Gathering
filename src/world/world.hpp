@@ -217,7 +217,7 @@ struct Glade {
 // switches that leave a layer out of the home forest (tests and tuning: every layer must leave the others where they are)
 enum GenOff : uint32_t { GEN_NO_STREAMS = 1, GEN_NO_GLADES = 2, GEN_NO_SMOOTH = 4, GEN_NO_FIELDS = 8,
                          GEN_V2 = 16, GEN_V2_SNOW = 32, GEN_V2_PLATEAU = 64,
-                         GEN_FIXED_LANDMARKS = 128 };  // the last is an off-switch: the snowfield's Watch Cairn and Frozen Fortress stand where they always stood, for every seed  // GEN_V2 / GEN_V2_SNOW are the odd ones out: opt-ins, not off-switches (the home forest's and the snowfields' FastNoiseLite terrain)
+                         GEN_FIXED_LANDMARKS = 128, GEN_V2_DESERT = 256, GEN_V2_SWAMP = 512, GEN_V2_MOUNTAIN = 1024 };  // GEN_FIXED_LANDMARKS is an off-switch: the snowfield's Watch Cairn and Frozen Fortress and the desert's oasis, arch and bone field stand where they always stood, for every seed (and the desert gets no outposts)  // GEN_V2 / GEN_V2_SNOW / GEN_V2_DESERT are the odd ones out: opt-ins (the last on by default), not off-switches (the FastNoiseLite terrain of the home forest, the snowfields and the desert)
 // New worlds get the FastNoiseLite terrain (GEN_V2: the home forest). Build with -DFOREST_V2_DEFAULT=0 to generate every seed's forest exactly as it was before.
 #ifndef FOREST_V2_DEFAULT
 #define FOREST_V2_DEFAULT 1
@@ -230,8 +230,21 @@ enum GenOff : uint32_t { GEN_NO_STREAMS = 1, GEN_NO_GLADES = 2, GEN_NO_SMOOTH = 
 #ifndef PLATEAU_DEFAULT
 #define PLATEAU_DEFAULT 1
 #endif
+// And -DDESERT_V2_DEFAULT=0 for the desert (GEN_V2_DESERT): zoned dune seas with crest lines, badland rock, zone-driven plants.
+#ifndef DESERT_V2_DEFAULT
+#define DESERT_V2_DEFAULT 1
+#endif
+// And -DSWAMP_V2_DEFAULT=0 / -DMOUNTAIN_V2_DEFAULT=0 for the swamp (GEN_V2_SWAMP: lagoons and winding channels, hummock forest, zone-driven plants) and the mountains
+// (GEN_V2_MOUNTAIN: warped meadow / scree / crag zones, noise-shaped massifs and ridge lines, pine, boulder and scree stands).
+#ifndef SWAMP_V2_DEFAULT
+#define SWAMP_V2_DEFAULT 1
+#endif
+#ifndef MOUNTAIN_V2_DEFAULT
+#define MOUNTAIN_V2_DEFAULT 1
+#endif
 constexpr uint32_t GEN_DEFAULT = (FOREST_V2_DEFAULT ? (uint32_t)GEN_V2 : 0u) | (SNOW_V2_DEFAULT ? (uint32_t)GEN_V2_SNOW : 0u) |
-                                 (SNOW_V2_DEFAULT && PLATEAU_DEFAULT ? (uint32_t)GEN_V2_PLATEAU : 0u);
+                                 (SNOW_V2_DEFAULT && PLATEAU_DEFAULT ? (uint32_t)GEN_V2_PLATEAU : 0u) | (DESERT_V2_DEFAULT ? (uint32_t)GEN_V2_DESERT : 0u) |
+                                 (SWAMP_V2_DEFAULT ? (uint32_t)GEN_V2_SWAMP : 0u) | (MOUNTAIN_V2_DEFAULT ? (uint32_t)GEN_V2_MOUNTAIN : 0u);
 constexpr float EDGE_W = 3.f;  // the lip of a plateau stops walking in a strip this many pixels wide along its outer edge (World::edge)
 // A wide open meadow carpeted with flowers in drifting colours (worldgen.hpp): bigger than a glade, and in open country, not in the forest.
 struct FlowerField {
@@ -260,6 +273,34 @@ struct WorldTune {
     float sPlatZone = 0.30f;                       // how strongly the zones steer the plateaus: 0 = an even scatter, higher = massifs in the rocky outcrops, open ground elsewhere
     float sPlatBig = 0.20f;                        // the shape field's frequency in the rocky outcrops, as a fraction of the normal (lower = bigger massifs there)
     int sPlatMin = 36;                             // the smallest plateau worth making, in tiles
+    float sPlatVar = 1.f;                          // snow plateau shape variety: 0 = only the broad tables (the first shapes), 1 = tables, narrow spires in the open and long ridge bands in the rocky country
+    float sGorge = 1.f;                            // frozen gorges cut through the broad plateaus (0 = none, 1 = most of the broad ones get one or two); the floor is ice
+    float sBigLake = 1.f;                          // one big frozen lake per seed in the open country (0 = none; the factor scales its size)
+    float sCold = 1.f;                             // the cold gradient away from the fisher's hut: 0 = none; up = fewer trees, more ponds and a bluer ground the further out
+    // desert, v2 terrain (GEN_V2_DESERT)
+    float dZoneFreq = 0.022f, dZoneWarp = 12.f;     // the zone fields (dune sea / hardpan flats / badlands): frequency (lower = bigger zones), how far they are bent (tiles)
+    float dDuneZ = 0.52f;                          // the cut on the dune-sea field: lower = more of the map is dunes
+    float dDuneWarp = 10.f, dDuneSpace = 13.f;     // how far the crest lines meander (tiles), the distance from one crest to the next (tiles)
+    float dDuneCover = 0.f;                        // -0.2 .. 0.2: more (+) or less (-) of each dune belt is dune
+    float dStandFreq = 0.085f, dStandAmt = 1.f;    // the desert's stands (cactus groves, brush thickets, rock gardens, tuft clumps): frequency of their cells (lower = bigger stands), how strongly the plants gather in them (0 = an even scatter)
+    float desertTint = 1.f;                        // the desert's ground colour drift (drawn only): bleached pans on the flats, rust in the badlands, gold on the dune seas; 0 = off
+    float desertGround = 1.f;                      // ground detail of the desert (game_render_world.cpp, drawn only): wind ripples, cracked hardpan on the flats, pebbles; 0 = off
+    float dSlot = 1.f;                             // slot canyons cut through the broad mesas and ridges (0 = none, 1 = most of the broad ones get one or two)
+    float dMesaVar = 1.f;                          // mesa shape variety: 0 = only the broad table mesas (the first shapes), 1 = tables, narrow buttes and long cap-rock ridges by region
+    float dMesaAmt = 1.f, dMesaCut = 0.63f;        // sandstone mesas (the plateau pass on sand): how many (0 = none), the cut on their shape field (higher = fewer); their size and outlines follow sPlatFreq / sPlatWarp / sPlatMin
+    float dWashN = 5.f;                            // how many dry riverbeds (washes) run down from the badlands to the water (0 = none)
+    float dRockCut = 0.76f;                        // the rock field's cut outside the badlands (inside them it is lower): higher = fewer outcrops
+    // swamp, v2 terrain (GEN_V2_SWAMP)
+    float wZoneFreq = 0.03f, wZoneWarp = 10.f;     // the zone fields (open mire / hummock forest / lagoons): frequency (lower = bigger zones), how far they are bent (tiles)
+    float wBogCut = 0.64f;                         // the cut on the lagoon field: higher = fewer, smaller deep bogs
+    float wChanAmt = 1.f, wChanW = 0.05f;          // winding murk channels: how many (0 = none), how wide (in noise units)
+    float wStandFreq = 0.09f, wStandAmt = 1.f;     // the swamp's stands (dead-wood, reed beds, fungus patches, bubbling mud): frequency of their cells, how strongly the plants gather in them (0 = an even scatter)
+    // mountains, v2 terrain (GEN_V2_MOUNTAIN)
+    float mZoneFreq = 0.03f, mZoneWarp = 10.f;     // the zone fields (alpine meadow / scree / high crags): frequency (lower = bigger zones), how far they are bent (tiles)
+    float mMassifCut = 0.66f;                      // the cut on the massif field: higher = fewer cliff masses
+    float mRidgeW = 0.035f, mRidgeWarp = 8.f;      // ridge lines: half-width (in noise units), how far they wander (tiles)
+    float mStandFreq = 0.085f, mStandAmt = 1.f;    // the mountain's stands (pine groves, boulder fields, scree, flower meadows): frequency of their cells, how strongly the plants gather in them (0 = an even scatter)
+    float desertDetail = 1.f;                      // dune light and shade (game_render_world.cpp, drawn only): strength of the lit crests and the lee shadows, 0 = off
     float snowDetail = 1.f;                        // snowfield ground detail (game_render_world.cpp, drawn only, never part of the terrain): strength of the world-space drifts and ripples, 0 = off
 };
 struct World {
@@ -267,7 +308,27 @@ struct World {
     uint8_t tile[MH][MW];
     uint8_t biome[MH][MW];
     bool solid[MH][MW];
+    uint8_t snowTrail[MH][MW];  // the snowfield's trails (1 = a trail tile), kept for the renderer: trampled snow and a berm along its sides
     uint8_t snowForest[MH][MW], snowSlope[MH][MW];  // the snowfield's forest and drifted-slope zone weights (0..255), kept for the renderer: the ground detail and the wind streaks fade in the forest and are strongest on the slopes
+    uint8_t wadi[MH][MW];     // the desert's dry riverbeds (GEN_V2_DESERT): 255 on a bed's centre line, falling to 0 four tiles out; >= 128 is the bed itself (sand, drawn as cracked mud), the rest its banks, which plants favour
+    uint8_t desFlat[MH][MW], desRock[MH][MW];  // the v2 desert's hardpan-flat and badlands weights per tile (0..255), for the renderer's ground detail
+    float duneAng = 0.f;                       // the direction the dune crests are laid in (radians): the renderer's wind ripples run the same way
+    // the dune light again, DUNE_SUB x DUNE_SUB samples to a tile (row-major, (MW*DUNE_SUB) wide), so that the renderer's lit slopes and lee shadows follow the crests
+    // instead of the tile grid; duneTone[][] is the same field at each tile's centre. Empty outside the v2 desert.
+    static constexpr int DUNE_SUB = 4;
+    std::vector<int8_t> duneHi;
+    std::vector<uint8_t> duneRamp;  // and, at the same resolution, how far up its windward slope each dune sample lies: 0 = not dune (or the lee), 1..255 = foot .. crest
+    int8_t duneTone[MH][MW];
+    void clearTone(int x, int y) {  // no dune light on this tile (a riverbed, a mesa): both resolutions
+        duneTone[y][x] = 0;
+        if (duneHi.empty()) return;
+        for (int j = 0; j < DUNE_SUB; j++)
+            for (int i = 0; i < DUNE_SUB; i++) {
+                const size_t k = (size_t)(y * DUNE_SUB + j) * MW * DUNE_SUB + x * DUNE_SUB + i;
+                duneHi[k] = 0;
+                if (!duneRamp.empty()) duneRamp[k] = 0;
+            }
+    }  // the desert's dune light (GEN_V2_DESERT): +1..100 = a lit slope towards a crest, -1..-100 = the lee shadow behind it, 0 = flat; read only by the renderer
     uint8_t plat[MH][MW];  // snow plateaus (worldgen.hpp, 5c): 1 = raised ground, 2 = a ramp up to it, 0 = everything else
     uint8_t edge[MH][MW];  // the lip of a plateau: bit 0..3 = a strip EDGE_W pixels wide along the north / east / south / west side of the tile that stops walking (blocked)
     bool occ[MH][MW];  // tall things that stop light: buildings, huts, caves, boulders, cliffs (buildOccluders, worldgen.hpp)
@@ -275,6 +336,8 @@ struct World {
     std::vector<Glade> glades;  // the home forest's clearings (empty on every other map)
     std::vector<FlowerField> fields;  // the home forest's flower fields (empty on every other map)
     uint32_t genOff = GEN_DEFAULT;  // GenOff bits for the next generate()
+    std::vector<std::pair<int, int>> outpostTiles;  // the desert's off-trail waterholes and ruined colonnades (GEN_V2_DESERT), as tiles: nothing reads them but the checks
+    uint32_t genCount = 0;          // how many times generate() has run: the renderer's baked ground detail is only good for the generation it was baked from
     std::vector<float> homeDens;  // the home map's forest density field, MW x MH (filled by generate; the tests read it)
     std::vector<Decor> decor;  // sorted by y
     std::vector<ResNode> nodes;  // sorted by y
@@ -284,6 +347,8 @@ struct World {
     V2 village, hut, door, keeper, fire, spawn, questGiver;
     V2 hub[B_COUNT];  // the trail-head / main landmark of each biome
     uint32_t seed = 7;
+    int greatLake = 0;                      // the snowfield's great frozen lake: made (1) or not (0), and where (tile centre, radii in tiles)
+    float greatLakeBox[4] = {0, 0, 0, 0};
     int mapId = B_HOME;  // which map is active (a Biome id: B_HOME is the original map; MAP_INT0 + building = a building interior)
     // ---- building interiors (interiors.hpp): a small room generated into the same arrays
     struct Npc {
@@ -331,6 +396,31 @@ struct World {
         ty = ty < 0 ? 0 : (ty >= MH ? MH - 1 : ty);
         return biome[ty][tx];
     }
+    // desert mesas: a wall of rock beside the ground, a mesa's top or the rock face under one
+    bool mesaWallAt(int x, int y) const {
+        if (x < 0 || y < 0 || x >= MW || y >= MH) return false;
+        if (plat[y][x] == 1) return true;
+        return tile[y][x] == T_CLIFF && ((y >= 1 && plat[y - 1][x] == 1) || (y >= 2 && plat[y - 2][x] == 1));
+    }
+    // a floor between two mesa walls: plain ground with a wall within three tiles on both sides along its row (a corridor at most four wide); dl / dr = the tiles to them
+    bool slotRaw(int x, int y, int* dl = nullptr, int* dr = nullptr) const {
+        if (x < 0 || y < 0 || x >= MW || y >= MH || plat[y][x] != 0 || tile[y][x] == T_CLIFF) return false;
+        int l = 0, r = 0;
+        for (int k = 1; k <= 3 && !l; k++) {
+            if (mesaWallAt(x - k, y)) l = k;
+            else if (x - k < 0 || plat[y][x - k] != 0 || tile[y][x - k] == T_CLIFF) return false;
+        }
+        for (int k = 1; k <= 3 && !r; k++) {
+            if (mesaWallAt(x + k, y)) r = k;
+            else if (x + k >= MW || plat[y][x + k] != 0 || tile[y][x + k] == T_CLIFF) return false;
+        }
+        if (!l || !r || l + r - 1 > 4) return false;
+        if (dl) *dl = l;
+        if (dr) *dr = r;
+        return true;
+    }
+    bool slotFloor(int x, int y, int* dl = nullptr, int* dr = nullptr) const { return slotRaw(x, y, dl, dr) && (slotRaw(x, y - 1) || slotRaw(x, y + 1)); }
+    float coldAt(int x, int y) const;  // 0 .. 1, the snowfield's cold: 0 at the fisher's hut, rising with the distance from it (worldgen.hpp)
     bool solidTile(int tx, int ty) const {
         if (tx < 0 || ty < 0 || tx >= MW || ty >= MH) return true;
         return solid[ty][tx] || tileSolid(tile[ty][tx]);
@@ -378,6 +468,8 @@ struct World {
     }
 
     void generate(uint32_t sd, int map = B_HOME) {
+        genCount++;
+        outpostTiles.clear();
         seed = sd;
         mapId = map;
         props.clear();
@@ -398,8 +490,16 @@ struct World {
         memset(occ, 0, sizeof(occ));
         memset(plat, 0, sizeof(plat));
         memset(edge, 0, sizeof(edge));
+        memset(snowTrail, 0, sizeof(snowTrail));
         memset(snowForest, 0, sizeof(snowForest));
         memset(snowSlope, 0, sizeof(snowSlope));
+        memset(duneTone, 0, sizeof(duneTone));
+        memset(wadi, 0, sizeof(wadi));
+        duneHi.clear();
+        duneRamp.clear();
+        memset(desFlat, 0, sizeof(desFlat));
+        memset(desRock, 0, sizeof(desRock));
+        duneAng = 0.f;
         memset(biome, 0, sizeof(biome));
         for (int y = 0; y < MH; y++)
             for (int x = 0; x < MW; x++) tile[y][x] = T_GRASS;
@@ -451,7 +551,7 @@ struct World {
         const uint32_t S = seed + (uint32_t)mapId * 31u + 6301u;
         for (int ty = 1; ty < MH - 1; ty++)
             for (int tx = 1; tx < MW - 1; tx++) {
-                if (tile[ty][tx] != T_ICE || (hash2(tx, ty, S) & 0xFFFF) >= (uint32_t)(0.022f * 65536.f)) continue;
+                if (tile[ty][tx] != T_ICE || slotFloor(tx, ty) || (hash2(tx, ty, S) & 0xFFFF) >= (uint32_t)(0.022f * 65536.f)) continue;  // (a gorge's ice floor has none)
                 bool inner = true;
                 for (int dy = -1; dy <= 1 && inner; dy++)
                     for (int dx = -1; dx <= 1; dx++)

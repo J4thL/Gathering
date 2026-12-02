@@ -77,6 +77,17 @@ void testWeather(SelfTest& t);  // the weather schedule, the weather state machi
 void testBushes(SelfTest& t);    // bush reactions: rustle, snow shed, flushed hares, cover
 void testIceSpikes(SelfTest& t);  // ice spikes: placement, break, come back small and grow
 void testSnowLife(SelfTest& t);  // the seal, its breathing holes and the dive, blizzards and the snowfields' hunters
+void testDesertRoutines(SelfTest& t);  // the desert's daily routines: shade beds, the fennec by night, sandstorms
+void testCoyotePacks(SelfTest& t);  // coyote packs: spawning, the pack chase, a fallen leader, the dusk call
+void testRoadrunnerHunt(SelfTest& t);  // the roadrunner's prey: lizards and rattlesnakes
+void testAmbushOnlyRattler(SelfTest& t);  // the hit-and-run ambush is the rattlesnake's alone
+void testBiteEffects(SelfTest& t);  // what a wild animal's bite does besides the damage: venom, bleeding, stun, hold, weakness
+void testRoles(SelfTest& t);  // enemy roles: the lynx's hit and run, bat swarms, spider broods, the frost mage's mending
+void testMoreRoles(SelfTest& t);  // enemy roles, part two: spider spit, the knight's shield, the mage's blink, dormant golems and skeletons
+void testEagle(SelfTest& t);  // the golden eagle: circling, diving, climbing away
+void testCrawlerAnimations(SelfTest& t);  // the crawlers' animation sets: pictures, banks, clips, what the state plays
+void testAnimalFeedback(SelfTest& t);  // animal sounds, bite marks and the hit-pause
+void testDesertAmbush(SelfTest& t);  // the rattlesnake's ambush: coiled, a rattled warning, one strike, then it backs off
 
 // Puts a campfire / chest down the way a player does: the cursor over a free tile within reach, then a click (Game::placeStructureAtCursor).
 inline bool placeAtCursor(Game& g, int kind) {

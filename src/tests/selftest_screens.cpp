@@ -395,7 +395,7 @@ void testScreensAndSaves(SelfTest& t) {
     }
     {   // settings: rebinding swaps, reserved keys are refused, and settings are saved and loaded
         g.newGame();
-        g.cfg = Settings();
+        g.cfg = Settings(), g.cfg.hiRes = LS > 1;  // (a reset to the defaults must keep this run's own resolution: the test settings file is shared, and hi-res leaked into later runs)
         g.rebind = K_MAP;
         g.rebindKey(SDL_SCANCODE_J);
         check(g.cfg.key[K_MAP] == SDL_SCANCODE_J && g.rebind < 0, "a control takes the key pressed");
@@ -410,10 +410,10 @@ void testScreensAndSaves(SelfTest& t) {
         g.cfg.sfx = 3;
         g.cfg.amb = 0;
         g.saveSettings();
-        g.cfg = Settings();
+        g.cfg = Settings(), g.cfg.hiRes = LS > 1;  // (a reset to the defaults must keep this run's own resolution: the test settings file is shared, and hi-res leaked into later runs)
         g.loadSettings();
         check(g.cfg.sfx == 3 && g.cfg.amb == 0 && g.cfg.key[K_HEAL] == SDL_SCANCODE_J && g.cfg.key[K_MAP] == SDL_SCANCODE_Q, "settings are saved and loaded");
-        g.cfg = Settings();
+        g.cfg = Settings(), g.cfg.hiRes = LS > 1;  // (a reset to the defaults must keep this run's own resolution: the test settings file is shared, and hi-res leaked into later runs)
         g.saveSettings();
         g.loadSettings();
         // the gate list on the map opens a read-only view that returns to the map
