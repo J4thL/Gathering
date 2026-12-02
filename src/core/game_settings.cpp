@@ -14,7 +14,7 @@ void Game::saveSettings() {
     std::ofstream f(settingsPath(), std::ios::trunc);
     if (!f) return;
     f << "sfx " << cfg.sfx << "\namb " << cfg.amb << "\nmuted " << (audio.muted ? 1 : 0) << "\nhires2 " << (cfg.hiRes ? 1 : 0) << "\nwindow " << winW << ' ' << winH << "\nfullscreen " << (fullscreen ? 1 : 0) << "\n";
-    f << "shake " << cfg.shake << "\nshowfps " << (cfg.showFps ? 1 : 0) << "\n";
+    f << "shake " << cfg.shake << "\nshowfps " << (cfg.showFps ? 1 : 0) << "\npostfx " << (cfg.postFx ? 1 : 0) << "\nfineparticles " << (cfg.fineParticles ? 1 : 0) << "\n";
     for (int i = 0; i < K_COUNT; i++) f << "key " << i << ' ' << (int)cfg.key[i] << "\n";
 }
 
@@ -59,6 +59,8 @@ void Game::loadSettings() {
         else if (k == "hires2" && ss >> a) cfg.hiRes = a != 0;
         else if (k == "shake" && ss >> a) cfg.shake = (int)std::max(0LL, std::min(10LL, a));
         else if (k == "showfps" && ss >> a) cfg.showFps = a != 0;
+        else if (k == "postfx" && ss >> a) cfg.postFx = a != 0;
+        else if (k == "fineparticles" && ss >> a) cfg.fineParticles = a != 0;
         else if (k == "key" && ss >> a >> b && a >= 0 && a < K_COUNT && !keyReserved((SDL_Scancode)b) && b > 0 && b < SDL_NUM_SCANCODES) cfg.key[a] = (SDL_Scancode)b;
     }
     // a hand-edited file must not bind one key to two actions
@@ -167,13 +169,25 @@ void Game::drawSettings() {
             audio.play(S_CLICK, 0.5f);
         }
         text(X + 152, cy + 44, "A FRAME COUNTER IN THE CORNER", C_DIM, 1, false);
-        text(X + 10, cy + 64, "SCREEN SHAKE", C_TEXT);
+        if (button(X + 10, cy + 60, 134, 14, cfg.postFx ? "GLOW + BLUR: ON" : "GLOW + BLUR: OFF", true, cfg.postFx ? HEX(0x4a5a2e) : HEX(0x3f3220))) {
+            cfg.postFx = !cfg.postFx;
+            saveSettings();
+            audio.play(S_CLICK, 0.5f);
+        }
+        text(X + 152, cy + 64, "BRIGHT LIGHTS GLOW, EDGES SOFTEN", C_DIM, 1, false);
+        if (button(X + 10, cy + 78, 134, 14, cfg.fineParticles ? "FINE SPECKS: ON" : "FINE SPECKS: OFF", LS > 1, cfg.fineParticles ? HEX(0x4a5a2e) : HEX(0x3f3220))) {
+            cfg.fineParticles = !cfg.fineParticles;
+            saveSettings();
+            audio.play(S_CLICK, 0.5f);
+        }
+        text(X + 152, cy + 82, LS > 1 ? "TINIER SPARKS AND DUST (HI-RES)" : "NEEDS HI-RES ON", C_DIM, 1, false);
+        text(X + 10, cy + 102, "SCREEN SHAKE", C_TEXT);
         int v = cfg.shake + 1;
-        sliderBar(X + 110, cy + 67, 150, v, 11, cfgDrag[2]);
+        sliderBar(X + 110, cy + 105, 150, v, 11, cfgDrag[2]);
         cfg.shake = v - 1;
-        text(X + 270, cy + 64, S(cfg.shake), C_GOLD);
-        text(X + 10, cy + 80, cfg.shake == 0 ? "NO SHAKE WHEN YOU ARE HIT OR A BOSS ROARS." : "HOW MUCH THE SCREEN SHAKES ON HITS AND BOSS BLOWS (0 = NONE).", C_DIM, 1, false);
-        text(X + 10, cy + 96, "WINDOW: " + S(winW) + " X " + S(winH) + " - THE SIZE IS REMEMBERED", C_DIM, 1, false);
+        text(X + 270, cy + 102, S(cfg.shake), C_GOLD);
+        text(X + 10, cy + 117, cfg.shake == 0 ? "NO SHAKE WHEN YOU ARE HIT OR A BOSS ROARS." : "HOW MUCH THE SCREEN SHAKES ON HITS AND BOSS BLOWS (0 = NONE).", C_DIM, 1, false);
+        text(X + 10, cy + 132, "WINDOW: " + S(winW) + " X " + S(winH) + " - THE SIZE IS REMEMBERED", C_DIM, 1, false);
     } else {  // ---- controls
         text(X + 10, cy - 2, "CLICK A KEY, THEN PRESS THE NEW ONE", C_GOLD);
         const int cw = (W - 20) / 2, per = (K_COUNT + 1) / 2;

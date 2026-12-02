@@ -20,6 +20,7 @@ bool Game::useConsumable(int c) {
         }
         amount = (int)lroundf(amount * qs * (1.f + skillBonus(SK_SURVIVAL)));
         p.hp = std::min(p.maxhp, p.hp + amount);
+        fxSparkle(p.pos, HEX(0x7fe08a), 10, 18);  // green sparkles rise
         ftext(p.pos + V2(0, -24), "+" + S(amount) + " HP", C_GREEN, 1.1f);
         return true;
     };
@@ -39,12 +40,14 @@ bool Game::useConsumable(int c) {
                 return false;
             }
             p.warmT = 180.f;
+            fxEmbers(p.pos, 12);
             ftext(p.pos + V2(0, -24), "WARM!", C_ORANGE, 1.2f);
             break;
         case C_CACTUSWATER:
             p.stamina = 100.f;
             p.exhausted = false;
             p.coolT = 120.f;
+            fxDrops(p.pos + V2(0, -6), HEX(0x7ec8f0), 14);
             ftext(p.pos + V2(0, -24), "REFRESHED!", C_BLUE, 1.2f);
             break;
         case C_POULTICE: if (!heal(60)) return false; break;
@@ -69,6 +72,7 @@ bool Game::useConsumable(int c) {
             p.stamina = 100.f;
             p.exhausted = false;
             p.swiftT = 90.f;
+            fxRing(p.pos, HEX(0x8be07a), 18, 24), fxSparkle(p.pos, HEX(0xd8f08a), 12, 24);
             ftext(p.pos + V2(0, -24), "INVIGORATED!", C_GREEN, 1.2f);
             break;
         case C_NIGHTSIGHT:
@@ -78,6 +82,7 @@ bool Game::useConsumable(int c) {
                 return false;
             }
             p.nightT = 300.f;
+            fxSparkle(p.pos + V2(0, -12), HEX(0x9fd4ff), 12, 18);
             ftext(p.pos + V2(0, -24), "NIGHTSIGHT!", C_BLUE, 1.2f);
             break;
         case C_OMELET:
@@ -93,11 +98,13 @@ bool Game::useConsumable(int c) {
         case C_CHOWDER:
             if (!heal(100)) return false;
             p.warmT = std::max(p.warmT, 120.f);
+            fxEmbers(p.pos, 12);
             ftext(p.pos + V2(0, -34), "WARM!", C_ORANGE, 1.2f);
             break;
         case C_PIE:
             if (!heal(50)) return false;
             p.swiftT = 60.f;
+            fxSparkle(p.pos, HEX(0xb6f07a), 8, 16);
             ftext(p.pos + V2(0, -34), "SPRY!", C_GREEN, 1.2f);
             break;
         case C_VEGSTEW:
@@ -108,11 +115,13 @@ bool Game::useConsumable(int c) {
         case C_RATATOUILLE:
             if (!heal(90)) return false;
             p.swiftT = 90.f;
+            fxSparkle(p.pos, HEX(0xb6f07a), 8, 16);
             ftext(p.pos + V2(0, -34), "SPRY!", C_GREEN, 1.2f);
             break;
         case C_BEETSOUP:
             if (!heal(120)) return false;
             p.warmT = std::max(p.warmT, 180.f);
+            fxEmbers(p.pos, 12);
             ftext(p.pos + V2(0, -34), "WARM!", C_ORANGE, 1.2f);
             break;
         default: return false;
@@ -276,6 +285,7 @@ void Game::sellItem(int id, int q, int n) {
     p.coins += gain;
     sold += gain;
     audio.play(S_COIN);
+    fxSparkle(p.pos, C_GOLD, 8, 16);
     ftext(p.pos + V2(0, -24), "+" + S(gain) + " COINS", C_GOLD, 1.0f);
     noteSold(gain);
     questEvent(Q_EARN, 0, gain);
@@ -299,6 +309,7 @@ void Game::questEvent(int type, int id, int n) {
     questProg = std::min(quest.goal, questProg + n);
     if (questReady()) {
         msg("QUEST DONE: " + quest.title + " - SEE THE ELDER", C_GREEN);
+        fxRing(p.pos, C_GOLD, 20, 26), fxSparkle(p.pos, C_GOLD, 14, 30);
         ftext(p.pos + V2(0, -30), "QUEST DONE!", C_GREEN, 1.6f);
         audio.play(S_PICKUP);
     }

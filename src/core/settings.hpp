@@ -30,6 +30,8 @@ struct Settings {
     int sfx = 10, amb = 10;  // volume steps 0..10
     int shake = 10;          // screen shake strength 0..10 (10 = the normal amount)
     bool showFps = false;    // the frame counter in the corner
+    bool postFx = true;      // bloom and soft screen edges (game_post.cpp)
+    bool fineParticles = false;  // with hi-res on: particles and small effect shapes drawn at real-pixel size (half the usual size), for a finer look
     bool hiRes = true;       // hi-res sprites and text (EPX2 smoothing): read at start-up, so a change applies after a restart
     SDL_Scancode key[K_COUNT];
     Settings() { resetKeys(); }

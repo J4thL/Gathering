@@ -1,6 +1,6 @@
 // desert_rocks.hpp - the desert's own rock art (from Desert_rock_sprites.zip), drawn instead of the forest pictures in the desert.
 // Letters: a-d = outline to light top, e = highlight on the middle of the lit faces. The sets have 4 pictures; a 5th look repeats the 1st.
-// The decor rocks (single rock, slab, stack, spire) are scenery only (not minable) and use a cooler grey palette so nobody mistakes them for a rock to mine.
+// The decor rocks (single rock, slab, stack, spire) are scenery only (not minable) and use a duskier, violet-brown sandstone palette (darker and cooler than the minable rocks, never grey) so nobody mistakes them for a rock to mine.
 #pragma once
 
 static const char* const DROCK_TINY_1[10] = {
@@ -431,7 +431,7 @@ static const RockArt DROCK_DECOR[DROCK_DECOR_N] = {{21, 13, DROCK_DECOR_1}, {26,
 // minable desert rocks: muted tan-brown (not the orange of the copper and iron veins), with a lighter core on the lit faces
 static const u32 DROCK_PAL[5] = {HEX(0x4e3628), HEX(0x745238), HEX(0xa07650), HEX(0xbe925c), HEX(0xd8b074)};
 // decor rocks: a cool weathered grey-taupe, clearly different from the minable ones
-static const u32 DROCK_DECOR_PAL[5] = {HEX(0x383236), HEX(0x5e5658), HEX(0x867c78), HEX(0xa69a92), HEX(0xc0b4aa)};
+static const u32 DROCK_DECOR_PAL[5] = {HEX(0x3a2830), HEX(0x62463e), HEX(0x8c6850), HEX(0xad8868), HEX(0xc8a584)};
 inline Img mkPalArt(const RockArt& a, const u32* pal) {
     Img im(a.w, a.h);
     for (int y = 0; y < a.h; y++)

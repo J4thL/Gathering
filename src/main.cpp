@@ -1206,6 +1206,84 @@ void delveShots(Game& g, const std::string& dir);
 void attachParentConsole();  // win_console.cpp
 #endif
 
+// ---- frame check (flag: --framecheck): one frame of the home village by day and by night, read back from the canvas and from the window. It fails if the picture does
+// not fill the canvas (hi-res drawing at quarter size was exactly that: three black quarters) or the window. tools/check_hires.sh runs it for both resolutions and two
+// window sizes.
+static int frameCheck(Game& g) {
+    int bad = 0;
+    auto ck = [&](bool ok, const std::string& what) {
+        printf("  [%s] %s\n", ok ? "ok" : "FAIL", what.c_str());
+        if (!ok) bad++;
+    };
+    printf("frame check: hi-res %s (LS %d)\n", LS > 1 ? "on" : "off", LS);
+    g.newGame();
+    g.state = ST_PLAY;
+    g.helpT = 0;
+    g.animals.clear();
+    int cw = 0, ch = 0;
+    SDL_QueryTexture(g.canvas, nullptr, nullptr, &cw, &ch);
+    ck(cw == LW * LS && ch == LH * LS, "the canvas is LS x the logical size");
+    // the share of pixels in a rectangle that are not (nearly) black
+    auto litShare = [](const std::vector<uint32_t>& px, int stride, int x0, int y0, int x1, int y1) {
+        long n = 0, lit = 0;
+        for (int y = y0; y < y1; y++)
+            for (int x = x0; x < x1; x++, n++) {
+                const uint32_t c = px[(size_t)y * stride + x];
+                if (((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255) > 24) lit++;
+            }
+        return n ? (double)lit / (double)n : 0.0;
+    };
+    struct T { const char* n; float tod; };
+    for (const T& t : {T{"day", 0.25f}, T{"night", 0.72f}}) {
+        g.dayT = (t.tod - 0.05f) * DAY_LEN;
+        g.p.pos = V2(g.world.fire.x + 60.f, g.world.fire.y + 30.f);
+        g.setCam(0, true);
+        g.updateLight(0.016f);
+        g.render();
+        g.present();  // like the real loop: the next frame starts after a present
+        g.render();
+        std::vector<uint32_t> px((size_t)cw * ch);
+        SDL_SetRenderTarget(g.ren, g.canvas);
+        SDL_RenderReadPixels(g.ren, nullptr, SDL_PIXELFORMAT_ARGB8888, px.data(), cw * 4);
+        const char* qn[4] = {"top left", "top right", "bottom left", "bottom right"};
+        for (int q = 0; q < 4; q++) {
+            const int x0 = (q % 2) * cw / 2, y0 = (q / 2) * ch / 2;
+            const double s = litShare(px, cw, x0, y0, x0 + cw / 2, y0 + ch / 2);
+            ck(s > 0.5, std::string(t.n) + ": the " + qn[q] + " of the canvas is drawn (" + std::to_string((int)(s * 100)) + "% lit)");
+        }
+        // and the window: the canvas scaled on to it must fill the picture area too
+        g.blitCanvas();
+        int ww = 0, wh = 0;
+        SDL_GetRendererOutputSize(g.ren, &ww, &wh);
+        std::vector<uint32_t> wp((size_t)ww * wh);
+        SDL_RenderReadPixels(g.ren, nullptr, SDL_PIXELFORMAT_ARGB8888, wp.data(), ww * 4);
+        const int px0 = (int)g.offX, py0 = (int)g.offY, pw = (int)(LW * g.presScale), ph = (int)(LH * g.presScale);
+        const double w1 = litShare(wp, ww, px0 + pw / 8, py0 + ph / 8, px0 + pw * 7 / 8, py0 + ph * 7 / 8);
+        ck(w1 > 0.6, std::string(t.n) + ": the picture fills the window (" + std::to_string(ww) + "x" + std::to_string(wh) + ", " + std::to_string((int)(w1 * 100)) + "% lit)");
+    }
+    {  // a window that is not a whole multiple of the canvas: with hi-res on this takes the sharp scaling path (a whole-number nearest enlargement, then a smooth scale)
+        SDL_SetWindowSize(g.win, 1234, 694);
+        g.render();
+        g.blitCanvas();
+        int ww = 0, wh = 0;
+        SDL_GetRendererOutputSize(g.ren, &ww, &wh);
+        std::vector<uint32_t> wp((size_t)ww * wh);
+        SDL_RenderReadPixels(g.ren, nullptr, SDL_PIXELFORMAT_ARGB8888, wp.data(), ww * 4);
+        const int px0 = (int)g.offX, py0 = (int)g.offY, pw = (int)(LW * g.presScale), ph = (int)(LH * g.presScale);
+        const double w1 = litShare(wp, ww, px0 + pw / 8, py0 + ph / 8, px0 + pw * 7 / 8, py0 + ph * 7 / 8);
+        if (const char* dump = getenv("WILDWOOD_FRAMECHECK_DUMP")) {  // (to look at the result: the window as a picture)
+            SDL_Surface* sf = SDL_CreateRGBSurfaceWithFormat(0, ww, wh, 32, SDL_PIXELFORMAT_ARGB8888);
+            memcpy(sf->pixels, wp.data(), (size_t)ww * wh * 4);
+            SDL_SaveBMP(sf, (std::string(dump) + "/window_odd_ls" + std::to_string(LS) + ".bmp").c_str());
+            SDL_FreeSurface(sf);
+        }
+        ck(ww > 0 && w1 > 0.6, "an odd-sized window (" + std::to_string(ww) + "x" + std::to_string(wh) + ") is filled too (" + std::to_string((int)(w1 * 100)) + "% lit)");
+        if (LS > 1) ck(g.sharpTex != nullptr && g.sharpK >= 2, "hi-res in an odd-sized window used the sharp scaling (x" + std::to_string(g.sharpK) + ")");
+    }
+    printf("frame check: %s (%d failed)\n", bad ? "FAILED" : "ok", bad);
+    return bad;
+}
+
 int main(int argc, char** argv) {
 #ifdef _WIN32
     if (argc > 1) attachParentConsole();  // test and tool runs print into the terminal they were started from
@@ -1213,7 +1291,7 @@ int main(int argc, char** argv) {
     bool headless = false;
     std::string printsDir, smithDir, delveDir, forestDir, shots, tourDir, townDir, spriteDir, dumpFile, wildDir, exportDir;
     bool wtest = false, stest = false;
-    bool wcheck = false, dtest = false, htest = false, btest = false, soak = false;
+    bool wcheck = false, dtest = false, htest = false, btest = false, soak = false, fcheck = false;
     // flags that take a folder / file: without one the old code silently opened the interactive game (and never returned in a script)
     auto takes = [&](int& i, const char* flag, std::string& dst) {
         if (strcmp(argv[i], flag)) return false;
@@ -1236,9 +1314,10 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--homestead")) htest = true;
         else if (!strcmp(argv[i], "--boss")) btest = true;
         else if (!strcmp(argv[i], "--soak")) soak = true;
+        else if (!strcmp(argv[i], "--framecheck")) fcheck = true;
     }
     // The test suites and tool modes save, load and delete save files: they get their own folder, never the player's real save.
-    const bool toolRun = headless || wtest || stest || wcheck || dtest || htest || btest || soak || !shots.empty() || !tourDir.empty() || !townDir.empty() || !smithDir.empty() ||
+    const bool toolRun = headless || wtest || stest || wcheck || dtest || htest || btest || soak || fcheck || !shots.empty() || !tourDir.empty() || !townDir.empty() || !smithDir.empty() ||
                          !spriteDir.empty() || !exportDir.empty() || !dumpFile.empty() || !wildDir.empty() || !delveDir.empty() || !forestDir.empty() || !printsDir.empty();
     if (toolRun && !(getenv("WILDWOOD_SAVE_DIR") && *getenv("WILDWOOD_SAVE_DIR"))) {
         std::error_code ec;
@@ -1285,6 +1364,11 @@ int main(int argc, char** argv) {
     }
     if (soak) {
         int bad = soakTest(g);
+        g.audio.shutdown();
+        return bad ? 2 : 0;
+    }
+    if (fcheck) {
+        int bad = frameCheck(g);
         g.audio.shutdown();
         return bad ? 2 : 0;
     }

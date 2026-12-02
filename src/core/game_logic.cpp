@@ -85,7 +85,13 @@ void Game::shutdown() {
     saveSettings();  // (window size and fullscreen are part of them)
     audio.shutdown();
     if (miniTex) SDL_DestroyTexture(miniTex);
+    if (sharpTex) SDL_DestroyTexture(sharpTex);
+    if (lightTex) SDL_DestroyTexture(lightTex);
+    if (ppA) SDL_DestroyTexture(ppA);
+    if (ppB) SDL_DestroyTexture(ppB);
+    if (ppC) SDL_DestroyTexture(ppC);
     freeSnowDetail();
+    freeDesertDetail();
     if (canvas) SDL_DestroyTexture(canvas);
     if (ren) SDL_DestroyRenderer(ren);
     if (win) SDL_DestroyWindow(win);
@@ -528,6 +534,7 @@ void Game::splash(V2 pp) {
 }
 
 void Game::updateFx(float dt) {
+    updateStatusFx(dt);  // bubbles, sparkles and sweat from whoever is poisoned, frozen or afraid (game_status_fx.cpp)
     for (size_t i = 0; i < ripples.size();) {
         ripples[i].t += dt;
         if (ripples[i].t >= ripples[i].max) ripples.erase(ripples.begin() + i);
@@ -742,6 +749,10 @@ void Game::playFootstep() {
 void Game::update(float dt) {
     timeAcc += dt;
     if (dt > 0.f) fpsAvg += (1.f / dt - fpsAvg) * 0.05f;
+    if (hitStop > 0.f) {  // a strong hit or a kill: the world all but stops for a moment (the sparks, the numbers and the shake play through it slowly)
+        hitStop = std::max(0.f, hitStop - dt);
+        dt *= 0.06f;
+    }
     if (state == ST_TITLE) audio.setAmbience(AMB_NONE, 0.f), audio.setRain(0.f);
     else updateAmbience();
     switch (state) {

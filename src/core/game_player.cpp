@@ -22,6 +22,7 @@ void Game::hurtPlayer(float dmg, V2 from, int srcKind) {
     audio.play(S_HURT);
     ftext(p.pos + V2(0, -24), "-" + S(d), C_RED, 1.0f);
     bloodBurst(p.pos + V2(0, -8), dir, 9);
+    if (srcKind >= 0) biteFx(p.pos + V2(0, -9), dir, srcKind);  // (what mark it left depends on what bit)
     if (p.hp <= 0) {
         p.hp = 0;
         p.dead = true;
@@ -357,6 +358,7 @@ void Game::updatePlayer(float dt) {
                 const int got = P.inv.add(it.item, it.n, it.q);
                 if (got > 0) {
                     it.n -= got;
+                    fxSparkle(it.pos, HEX(0x9fd4ff), 5, 12);  // a glint where it was
                     ftext(P.pos + V2(0, -24), "+" + S(got) + " " + item(it.item).name, C_BLUE, 0.9f);
                     audio.play(S_PICKUP, 0.4f);
                 } else
@@ -372,6 +374,7 @@ void Game::updatePlayer(float dt) {
         if (it.ammo >= 0) {
             if (dist(P.pos, it.pos) < 13 && P.inv.canAdd(itemAmmo(it.ammo), 1, it.q)) {
                 P.inv.add(itemAmmo(it.ammo), 1, it.q);
+                fxSparkle(it.pos, HEX(0x9fd4ff), 4, 12);
                 ftext(P.pos + V2(0, -24), std::string("+1 ") + AMMO[it.ammo].name, C_BLUE, 0.9f);
                 audio.play(S_PICKUP, 0.4f);
                 items.erase(items.begin() + i);
@@ -382,6 +385,7 @@ void Game::updatePlayer(float dt) {
         if (dist(P.pos, it.pos) < 13 && !P.inv.canAdd(itemWpn(it.wpn), 1)) notifyBlocked(itemWpn(it.wpn), 1);
         if (dist(P.pos, it.pos) < 13 && P.inv.canAdd(itemWpn(it.wpn), 1, it.q)) {
             P.inv.add(itemWpn(it.wpn), 1, it.q);
+            fxSparkle(it.pos, HEX(0x9fd4ff), 6, 14);
             ftext(P.pos + V2(0, -24), std::string("+") + WPN[it.wpn].name, C_BLUE, 1.0f);
             audio.play(S_PICKUP, 0.5f);
             items.erase(items.begin() + i);

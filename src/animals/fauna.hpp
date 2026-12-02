@@ -25,7 +25,10 @@ enum {
     BH_NIGHT_AGGRO = 2, // only hunts the player at night; by day it behaves like prey
     BH_FLIES = 4,       // lifts off the ground while fleeing (harder to hit)
     BH_SOARS = 8,       // a flyer that stays airborne while it moves about and only lands to rest or feed (eagle)
-    BH_DIVES = 16       // flees to the nearest hole in the ice and slips down it (seal)
+    BH_DIVES = 16,      // flees to the nearest hole in the ice and slips down it (seal)
+    BH_HITRUN = 32,     // an ambusher that rattles a warning, strikes the hunter once and backs off, and strikes back at a hunting predator (the rattlesnake only: the moccasin and the alligator have BH_AMBUSH but not this)
+    BH_SKIRMISH = 64,   // hit and run: after a bite it breaks away for a moment and comes back (the lynx)
+    BH_DIVEBOMB = 128   // circles above the hunter, screeches, dives at it, and climbs away again (the golden eagle)
 };
 
 // How a rarity tier recolours a species. Which look each tier uses is data (AnimalDef::looks).
@@ -110,13 +113,14 @@ inline std::array<AnimalDef, A_COUNT> makeAnimals() {
     }
     {
         auto& d = S(A_RATTLER, {"RATTLESNAKE", 22, 14, 90, 70, 6, true, 12, 1.0f, 0.40f, {{1, 1}, {1, 2}, {0, 1}, {0, 1}, {0, 0}, {0, 0}, {0, 0}}});
-        d.art = ART_SNAKE; d.flags = BH_AMBUSH; d.alertMul = 0.9f; d.leash = 130; d.bodyH = 3; d.decal = 0; d.shadow = 0;
+        d.art = ART_SNAKE; d.flags = BH_AMBUSH | BH_HITRUN; d.alertMul = 0.9f; d.leash = 130; d.bodyH = 3; d.decal = 0; d.shadow = 0;
         d.restChance = 0.8f; d.animK = 0.09f;
         d.looks[0] = LK_PALE; d.looks[1] = LK_ALBINO; d.looks[2] = LK_EMBER; d.legendName = "SANDFANG";
     }
     {
         auto& d = S(A_ROADRUNNER, {"ROADRUNNER", 16, 26, 135, 120, 7, false, 0, 0, 0.35f, {{1, 2}, {0, 0}, {0, 1}, {0, 1}, {0, 0}, {0, 0}, {0, 0}}});
         d.art = ART_BIRD; d.bodyH = 7; d.decal = 0; d.shadow = 0; d.feedChance = 0.4f; d.animK = 0.1f;
+        d.dmg = 6; d.atkCd = 0.5f;  // (it never attacks the hunter: this is the peck it kills lizards and snakes with, see the food chain below)
         d.looks[0] = LK_RUSTY; d.looks[2] = LK_GOLD; d.legendName = "GILDED RUNNER";
     }
     {
@@ -193,7 +197,7 @@ inline std::array<AnimalDef, A_COUNT> makeAnimals() {
     }
     {
         auto& d = S(A_LYNX, {"LYNX", 44, 28, 108, 135, 8, true, 13, 0.75f, 0.50f, {{2, 3}, {1, 2}, {1, 2}, {0, 1}, {2, 3}, {0, 0}, {0, 0}}});
-        d.alertMul = 0.75f; d.fleeHp = 0.3f; d.leash = 300; d.bodyH = 7; d.decal = 1; d.restChance = 0.35f;
+        d.alertMul = 0.75f; d.fleeHp = 0.3f; d.leash = 300; d.bodyH = 7; d.decal = 1; d.restChance = 0.35f; d.flags = BH_SKIRMISH;
         d.looks[0] = LK_PALE; d.looks[1] = LK_MELANISTIC; d.looks[2] = LK_FROST; d.legendName = "GHOST LYNX"; d.legendDrop[0] = M_FUR; d.legendDrop[1] = 3; d.legendDrop[2] = 4;
     }
     {
@@ -221,8 +225,9 @@ inline std::array<AnimalDef, A_COUNT> makeAnimals() {
         d.legendDrop[0] = M_ANTLER; d.legendDrop[1] = 2; d.legendDrop[2] = 3;
     }
     {
-        auto& d = S(A_EAGLE, {"GOLDEN EAGLE", 22, 18, 135, 150, 8, false, 0, 0, 0.40f, {{1, 1}, {0, 0}, {1, 2}, {0, 0}, {0, 0}, {0, 0}, {0, 0}}});
-        d.art = ART_BIRD; d.flags = BH_FLIES | BH_SOARS; d.bodyH = 8; d.decal = 0; d.shadow = 1; d.restChance = 0.35f; d.animK = 0.1f; d.hpBarY = 12;
+        auto& d = S(A_EAGLE, {"GOLDEN EAGLE", 22, 18, 135, 150, 8, true, 9, 2.5f, 0.40f, {{1, 1}, {0, 0}, {1, 2}, {0, 0}, {0, 0}, {0, 0}, {0, 0}}});
+        d.art = ART_BIRD; d.flags = BH_FLIES | BH_SOARS | BH_DIVEBOMB; d.bodyH = 8; d.decal = 0; d.shadow = 1; d.restChance = 0.35f; d.animK = 0.1f; d.hpBarY = 12;
+        d.alertMul = 0.6f; d.fleeHp = 0.4f; d.leash = 260;  // (territorial: it attacks only a hunter that comes close, about 90 px, and breaks off when it is hurt)
         d.looks[0] = LK_DARK; d.looks[1] = LK_ALBINO; d.looks[2] = LK_GOLD; d.legendName = "SKY KING";
     }
     {
@@ -275,6 +280,7 @@ inline std::array<AnimalDef, A_COUNT> makeAnimals() {
     hunts(A_COYOTE, {A_HARE, A_LIZARD, A_FENNEC});
     hunts(A_DUNELION, {A_HARE, A_FENNEC, A_ROADRUNNER, A_COYOTE});
     hunts(A_RATTLER, {A_LIZARD});
+    hunts(A_ROADRUNNER, {A_LIZARD, A_RATTLER});  // the roadrunner is the one animal quick enough to kill a rattlesnake
     hunts(A_GATOR, {A_FROG, A_DUCK});
     hunts(A_MOCCASIN, {A_FROG});
     hunts(A_PANTHER, {A_MARSHDEER, A_DUCK, A_FROG});

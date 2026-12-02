@@ -170,6 +170,7 @@ bool Game::hsPlace(int kind, int tx, int ty, int rot) {
     int net = 0;
     for (int i = 0; i < 3; i++) net += std::max(0, D.n[i]) - hsRefund(D, i);
     if (net > 0) grantXp(SK_BUILDING, 1 + net / 3);
+    fxDust(V2(tx * (float)TS + pc.w() * 8.f, (ty + pc.h()) * (float)TS - 2.f), 12, HEX(0xd8c8a8));  // a cloud of dust
     ftext(V2(tx * (float)TS + pc.w() * 8.f, ty * (float)TS), std::string(D.name) + " BUILT", C_GREEN);
     audio.play(S_CRAFT, 0.6f);
     return true;
@@ -218,6 +219,7 @@ bool Game::hsDemolish(int tx, int ty) {
     hs.pieces.erase(std::remove_if(hs.pieces.begin(), hs.pieces.end(), [&](const HPiece& q) { return q.id == id; }), hs.pieces.end());
     hsReindex();
     if (hsChestPiece == id) hsChestPiece = -1;
+    fxDust(p.pos + V2(0, 4), 8, HEX(0xa89878));
     ftext(p.pos + V2(0, -22), got > 0 ? "+" + S(got) + " MATERIALS" : "REMOVED", C_ORANGE);
     audio.play(S_BREAK, 0.6f);
     return true;
@@ -294,6 +296,7 @@ void Game::hsMakePond(HPiece& pc) {
     pc.crop = world.tile[pc.ty][pc.tx];  // the soil it was dug from, for filling it in again
     pc.growT = 0;
     world.tile[pc.ty][pc.tx] = T_SHALLOW;
+    fxRing(V2(pc.tx * (float)TS + 8.f, pc.ty * (float)TS + 9.f), HEX(0x8cc4e8), 16, 14), fxDrops(V2(pc.tx * (float)TS + 8.f, pc.ty * (float)TS + 9.f), HEX(0x5aa0d0), 12);
     ftext(V2(pc.tx * (float)TS + 8.f, pc.ty * (float)TS), "A POND", C_BLUE);
     audio.play(S_GATHER, 0.5f);
 }
@@ -348,6 +351,7 @@ bool Game::hsDig(int tx, int ty) {
         const int id = gp->id;
         hs.pieces.erase(std::remove_if(hs.pieces.begin(), hs.pieces.end(), [&](const HPiece& q) { return q.id == id; }), hs.pieces.end());
         hsReindex();
+        fxChips(V2((tx + .5f) * TS, ty * (float)TS + 9.f), HEX(0x7a5a3a), 6, 0.7f);  // soil falls back in
         ftext(V2((tx + .5f) * TS, ty * (float)TS), tilled ? "UNTILLED" : "FILLED IN", C_DIM);
         audio.play(S_BREAK, 0.4f);
         return true;
@@ -369,6 +373,7 @@ bool Game::hsDig(int tx, int ty) {
     pc.inv = Inventory(0, 1e9f);
     hs.pieces.push_back(pc);
     hsReindex();
+    fxChips(V2((tx + .5f) * TS, ty * (float)TS + 9.f), HEX(0x7a5a3a), 9, 0.9f);  // clods of earth fly up
     ftext(V2((tx + .5f) * TS, ty * (float)TS), "DUG", C_TEXT);
     audio.play(S_BREAK, 0.4f);
     return true;
@@ -414,6 +419,7 @@ bool Game::hsWater(HPiece& pc) {
     }
     hs.can -= 1.f;
     pc.water = 1.f;
+    fxDrops(V2(pc.tx * (float)TS + 8.f, pc.ty * (float)TS + 9.f), HEX(0x6cb4e4), 14);  // water falls on the soil
     ftext(V2(pc.tx * (float)TS + 8.f, pc.ty * (float)TS), "WATERED", C_BLUE);
     audio.play(S_GATHER, 0.4f);
     return true;
@@ -428,6 +434,7 @@ bool Game::hsPlant(HPiece& pc, int crop) {
     pc.crop = crop;
     pc.stage = 0;
     pc.growT = 0;
+    fxChips(V2(pc.tx * (float)TS + 8.f, pc.ty * (float)TS + 9.f), HEX(0x6a4a2e), 5, 0.6f), fxSparkle(V2(pc.tx * (float)TS + 8.f, pc.ty * (float)TS + 9.f), HEX(0x8be07a), 5, 10);
     ftext(V2(pc.tx * (float)TS + 8.f, pc.ty * (float)TS), std::string(CROPS[crop].name) + " PLANTED", C_GREEN);
     audio.play(S_GATHER, 0.5f);
     grantXp(SK_FARMING, 1);
@@ -469,6 +476,7 @@ bool Game::hsHarvest(HPiece& pc) {
     const int seeds = grng.irange(C.seedsLo, C.seedsHi);
     hsGive(*this, cropProduce(pc.crop), n);
     hsGive(*this, cropSeed(pc.crop), seeds);
+    fxChips(V2(pc.tx * (float)TS + 8.f, pc.ty * (float)TS + 6.f), HEX(0x78c850), 8, 0.9f), fxSparkle(V2(pc.tx * (float)TS + 8.f, pc.ty * (float)TS + 9.f), C_GOLD, 9, 18);  // leaves fly, a glint of gold
     ftext(V2(pc.tx * (float)TS + 8.f, pc.ty * (float)TS - 2), "+" + S(n) + " " + C.name, C_GOLD);
     grantXp(SK_FARMING, C.xp);
     audio.play(S_PICKUP, 0.6f);
@@ -633,6 +641,7 @@ bool Game::hsFeed(HAnimal& a) {
     }
     p.inv.remove(itemMat(m), 1);
     feedWith(a, m);
+    fxSparkle(V2(a.px, a.py), HEX(0xf0a0b8), 7, 16);  // a little glow of contentment
     ftext(V2(a.px, a.py - 16), "YUM!", C_GREEN);
     audio.play(S_GATHER, 0.4f);
     return true;
@@ -646,6 +655,7 @@ int Game::hsCollect(HAnimal& a) {
     if (grng.chance(skillBonus(SK_FARMING))) n++;  // the FARMING bonus is "extra crops AND produce": crops get it in hsPick, produce here
     hsGive(*this, D.product, n);
     grantXp(SK_FARMING, 2 * n);
+    fxSparkle(V2(a.px, a.py), C_GOLD, 8, 16);
     ftext(V2(a.px, a.py - 16), "+" + S(n) + " " + D.prodName, C_GOLD);
     audio.play(S_PICKUP, 0.5f);
     return n;
@@ -795,6 +805,7 @@ void Game::hsTickMachines(float dt) {
             pc.mdone++;
             if (pc.mq == 0) {
                 pc.mt = 0;
+                fxSparkle(V2((pc.tx + pc.w() / 2.f) * TS, (pc.ty + pc.h()) * (float)TS - 4.f), C_GOLD, 10, 22);  // it twinkles: it is done
                 ftext(V2((pc.tx + pc.w() / 2.f) * TS, pc.ty * (float)TS - 4.f), "READY", C_GOLD);
                 audio.play(S_CLICK, 0.5f);
             }

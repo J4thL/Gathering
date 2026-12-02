@@ -11,12 +11,12 @@
 #include "core/gfx.hpp"
 
 // the ground types that blend (see blendClass() in game_render_world.cpp); water, cliffs, bog and every interior tile do not (ice only receives)
-enum BlendCls { BL_GRASS, BL_DARK, BL_DIRT, BL_SAND, BL_DUNE, BL_MUD, BL_SNOW, BL_SNOWP, BL_STONE, BL_LEAF, BL_NEEDLES, BL_MOSS, BL_ROOTS, BL_BANK, BL_ICE, BL_COUNT };
+enum BlendCls { BL_GRASS, BL_DARK, BL_DIRT, BL_SAND, BL_DUNE, BL_MUD, BL_SNOW, BL_SNOWP, BL_STONE, BL_LEAF, BL_NEEDLES, BL_MOSS, BL_ROOTS, BL_BANK, BL_ICE, BL_DSTONE, BL_COUNT };  // (BL_DSTONE: the desert's stone ground, sandstone hardpan; same priority as stone)
 // who grows over whom: a higher number is drawn over a lower one
 // (grass, dark, dirt, sand, dune, mud, snow, snowp, stone, leaf, needles, moss, roots) - the forest floors grow over the grasses, the paths over everything
-constexpr int BLEND_PRIO[BL_COUNT] = {20, 22, 50, 30, 32, 36, 34, 38, 40, 23, 24, 25, 26, 28, 10};  // (ice: lowest, whatever touches a frozen lake grows over its edge)
+constexpr int BLEND_PRIO[BL_COUNT] = {20, 22, 50, 30, 32, 36, 34, 38, 40, 23, 24, 25, 26, 28, 10, 40};  // (ice: lowest, whatever touches a frozen lake grows over its edge)
 constexpr bool ROCKY_DIRT = true;  // paths are cobbled rock with a bluish rim; false = the old brown dirt (no rim)
-constexpr u32 BLEND_RIM[BL_COUNT] = {0, 0, ROCKY_DIRT ? HEX(0x4a5878) : 0u, 0, 0, 0, 0, HEX(0xa3b8d0), 0, 0, 0, 0, 0, 0, 0};  // 0 = no outline
+constexpr u32 BLEND_RIM[BL_COUNT] = {0, 0, ROCKY_DIRT ? HEX(0x4a5878) : 0u, 0, 0, 0, 0, HEX(0xa3b8d0), 0, 0, 0, 0, 0, 0, 0, 0};  // 0 = no outline
 
 // how far each column / row of a side strip reaches into the tile; every profile starts and ends on 3 so strips of
 // neighbouring tiles join up
@@ -87,6 +87,8 @@ struct CliffPal {
 };
 constexpr CliffPal CLIFF_SNOW = {HEX(0x2e2a34), HEX(0x8a7662), HEX(0x3a3029), HEX(0xffffff), HEX(0xb9cde2)};
 // the plateau faces: the snowfield's own rock colours (ROCK_PALS[B_SNOW] in rock_sprites.hpp), so the wall and the icy rocks on it match
+// a sandstone mesa's face: warm rock edges, a dark red-brown outline, pale sand for the lit and shaded edge of the sandy cap
+constexpr CliffPal CLIFF_SAND = {HEX(0x4a2616), HEX(0xe2a56c), HEX(0x6e3b25), HEX(0xf6e0a8), HEX(0xbf9a5e), true, HEX(0x4a2616)};
 constexpr CliffPal CLIFF_ICE = {HEX(0x2a3148), HEX(0x9aa6c2), HEX(0x3c4660), HEX(0xffffff), HEX(0xb9cde2), true, HEX(0x2a3148)};
 
 inline Img bakeCliff(const Img& base, int cfg, int prof, const CliffPal& P, int R = 4) {  // R = the radius of a rounded outer corner, in pixels
@@ -143,7 +145,7 @@ inline Img bakeCliff(const Img& base, int cfg, int prof, const CliffPal& P, int 
 // of a raised ground in a top-down tileset. cfg: N E S W NE SE SW NW set where that side / diagonal looks onto plain ground.
 // An overlay on the snow tile. Every side is built from 4 px clumps (so the clumps of neighbouring tiles line up), each 5 px deep, lit on its north-west
 // side and shaded on its south-east side with a thin blue outline against the ground; outer corners are rounded, an inner corner is filled with a clump.
-inline Img bakeLip(int cfg, int prof) {
+inline Img bakeLip(int cfg, int prof, bool sand = false) {  // sand: a sandstone mesa's rim (warm clumps of sand with darker rock among them) instead of the snow plateau's frosted one
     const bool N = cfg & 1, E = cfg & 2, S = cfg & 4, W = cfg & 8, NE = cfg & 16, SE = cfg & 32, SW = cfg & 64, NW = cfg & 128;
     bool M[16][16] = {}, outer[16][16] = {}, stone[16][16] = {};
     // each clump: how far its outer edge stands off the tile border (0 or 1), from the profile; the two end columns of a clump are one px rounder
@@ -213,8 +215,10 @@ inline Img bakeLip(int cfg, int prof) {
             qx[qn] = nx, qy[qn++] = ny;
         }
     }
-    const u32 LINE = HEX(0x5f7aa6), LIT = HEX(0xf4f8fd), BODY = HEX(0xc8d7ea), SHADE = HEX(0x9db3d3), INNER = HEX(0xb1c4df);  // (frosted clumps: darker than the flat snow, or the rim would not show)
-    const u32 S_LINE = HEX(0x4a5575), S_LIT = HEX(0xb2bed6), S_BODY = HEX(0x7a86a6), S_SHADE = HEX(0x5d6a8c), S_INNER = HEX(0x65729a);
+    const u32 LINE = sand ? HEX(0x8a5a30) : HEX(0x5f7aa6), LIT = sand ? HEX(0xf8e6b4) : HEX(0xf4f8fd), BODY = sand ? HEX(0xe3b878) : HEX(0xc8d7ea),
+              SHADE = sand ? HEX(0xc08e56) : HEX(0x9db3d3), INNER = sand ? HEX(0xd2a464) : HEX(0xb1c4df);  // (frosted clumps: darker than the flat snow, or the rim would not show)
+    const u32 S_LINE = sand ? HEX(0x5a3420) : HEX(0x4a5575), S_LIT = sand ? HEX(0xd89a62) : HEX(0xb2bed6), S_BODY = sand ? HEX(0xa8683c) : HEX(0x7a86a6),
+              S_SHADE = sand ? HEX(0x82492a) : HEX(0x5d6a8c), S_INNER = sand ? HEX(0x8f5430) : HEX(0x65729a);
     auto isOuter = [&](int x, int y) {  // outside the rim: the flooded ground, or beyond the tile across one of its open sides
         if (x < 0) return W;
         if (x > 15) return E;
@@ -257,10 +261,10 @@ inline Img bakeLip(int cfg, int prof) {
 
 struct TileBlend {
     std::unordered_map<uint32_t, Spr> lipCache;
-    const Spr* lip(SDL_Renderer* r, int cfg, int prof) {
-        const uint32_t key = (uint32_t)(cfg & 255) | (uint32_t)(prof & 3) << 8;
+    const Spr* lip(SDL_Renderer* r, int cfg, int prof, bool sand = false) {
+        const uint32_t key = (uint32_t)(cfg & 255) | (uint32_t)(prof & 3) << 8 | (sand ? 1u << 10 : 0u);
         auto it = lipCache.find(key);
-        if (it == lipCache.end()) it = lipCache.emplace(key, makeSpr(r, bakeLip(cfg, prof), 0, 0)).first;
+        if (it == lipCache.end()) it = lipCache.emplace(key, makeSpr(r, bakeLip(cfg, prof, sand), 0, 0)).first;
         return &it->second;
     }
     Img src[BL_COUNT][4];  // the finished texture of every variant of every blending ground type

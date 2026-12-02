@@ -684,6 +684,7 @@ inline QuadSpec specWolf() {
 
 #include "animals/sprites_fauna.hpp"
 #include "animals/sprites_rig.hpp"
+#include "animals/sprites_crawler.hpp"
 #include "combat/monster_art.hpp"
 #include "farming/dom_art.hpp"
 
@@ -1154,6 +1155,7 @@ struct Assets {
     Spr hunter[FACING_VIEWS][HS_COUNT][HS_MAXF];  // [view S E N][state][pose]; west is the east view mirrored
     HunterLook look;  // the appearance player[][] was drawn with (see rebuildPlayerSprites)
     std::shared_ptr<RichAnimal> rich[A_COUNT];  // full animation sets (animal_anim.hpp): only species that have one are set
+    std::shared_ptr<CrawlerBank> crawl[A_COUNT];  // the crawlers' animation sets (sprites_crawler.hpp): rattlesnake, moccasin, alligator, lizard, frog, seal
     Spr animal[A_COUNT][8][5];  // [kind][form + 2*tier][walk0..3, dead]: the side view (west = mirror)
     Spr animalNS[A_COUNT][8][2][5];  // the crawlers' front (0) and back (1) views, same indexing
     Spr matIcon[M_COUNT], wpnIcon[W_COUNT], gearIcon[U_COUNT][9], carryIcon[CG_COUNT], babyIcon[A_COUNT], bandage;
@@ -1279,6 +1281,7 @@ inline void buildAssets(SDL_Renderer* r, Assets& a) {
     buildHunterSprites(r, a, HunterLook());
     buildFauna(r, a);
     buildRichAnimals(r, a);
+    buildCrawlerAnimals(r, a);
     for (int m = 0; m < M_COUNT; m++) a.matIcon[m] = makeSpr(r, carcassArt(m) ? artToImg(*carcassArt(m)) : oreArt(m) ? artToImg(*oreArt(m)) : m >= M_VOIDSHARD ? dart::iconDeepMat(m) : m >= M_BERRY ? hart::iconMat(m) : m >= M_COAL ? dart::iconDelveMat(m) : m >= M_ROSE ? mkIconFlower(m) : m < M_CARCASS_N ? mkIconMat(m) : (isCarcassMat(m) ? mkIconTrophy(m) : (m >= M_PLANK ? mkIconProcessed(m) : mkIconLand(m))), 8, 8);
     for (int w = 0; w < W_COUNT; w++) a.wpnIcon[w] = makeSpr(r, w < W_SPEAR ? mkIconWpn(w) : (w < W_FANGDAGGER ? mkIconWpnNew(w) : mkIconWpnGear(w)), 8, 8);
     for (int k = 0; k < TL_COUNT; k++) {

@@ -295,6 +295,7 @@ void Game::drawAnimalMenu() {
             }
         } else if (button(dx + bw + 4, by + 17, bw, 14, "SELL +" + S(D.price / 2), true, HEX(0x7a3a2a))) {
             p.coins += D.price / 2;
+            fxSparkle(p.pos, C_GOLD, 8, 16);
             ftext(p.pos + V2(0, -24), "+" + S(D.price / 2) + " COINS", C_GOLD);
             audio.play(S_COIN);
             const int id = sel->id;
