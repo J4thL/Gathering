@@ -8,10 +8,22 @@
 // Everything is deterministic for a given world seed and map.
 #pragma once
 #include <functional>
+#include <queue>
 #include <vector>
 #include "world/maps.hpp"
 #include "art/tree_lime.hpp"
 #include "art/tree_pine.hpp"
+
+// The snowfield's cold: 0 around the fisher's hut, rising with the distance from it (the hut is warm and lit, the far corners are not), bent by a slow wobble so its
+// contours are not circles. Read by the zones (fewer trees, more ponds in the cold) and the ground detail (a bluer ground); no random numbers, only the seed's phase.
+inline float World::coldAt(int x, int y) const {
+    if (mapId != B_SNOW || tune.sCold < 0.01f) return 0.f;
+    const MapDef& MD = MAPS[mapId];
+    const float ph1 = (float)(hash2((int)seed, 17, 9101u) & 255u) * 0.0245f, ph2 = (float)(hash2((int)seed, 23, 9103u) & 255u) * 0.0245f;
+    const float d = hypotf((x - MD.hubTx) * 0.85f, (float)(y - MD.hubTy)) / 150.f + 0.10f * sinf(x * 0.043f + ph1) * sinf(y * 0.061f + ph2);
+    const float t = d < 0.30f ? 0.f : d > 1.f ? 1.f : (d - 0.30f) / 0.70f;
+    return std::min(1.f, t * t * (3.f - 2.f * t) * tune.sCold);
+}
 
 inline void World::generateMap(int map) {
     if (map == B_HOMESTEAD) {  // the player's sandbox has its own generator (homestead_gen.hpp)
@@ -73,6 +85,196 @@ inline void World::generateMap(int map) {
     }
     auto fn01 = [](FastNoiseLite& n, float x, float y) { return 0.485f + 0.412f * n.GetNoise(x, y); };  // the fBm calibrated to the value noise's 0..1 spread
 
+    // ---- the desert, v2 (GEN_V2_DESERT, opt-in): zones, dunes with a crest line, badland rock. Off, every expression below is exactly the old one.
+    //   zones   : two OpenSimplex2 fields under a domain warp split the map into dune seas, hardpan flats and rocky badlands (soft 0..1 weights, like the
+    //             snowfield's); the dry riverbeds (3b, meandering channels from the badlands to the water) give the wash weight
+    //   dunes   : the coordinates are bent (so crests meander), turned to a wind angle of the seed's own, and cut into bands one dune apart. Inside a band the
+    //             profile is a sawtooth: a gentle windward slope that rises to the crest and then drops at once (the lee). Where a zone is only partly dune
+    //             the band is cut narrower, and a slow noise along the crest breaks it into separate dunes with tapered ends
+    //   rock    : a warped field, cut low inside the badlands and high outside them, so rock comes as big masses in the badlands and a few outcrops elsewhere
+    const bool dv2 = map == B_DESERT && (genOff & GEN_V2_DESERT) != 0;
+    FastNoiseLite dZA(S + 7401), dZB(S + 7402), dZWarp(S + 7403), dDWarp(S + 7404), dPhase(S + 7405), dBreak(S + 7406), dRock(S + 7407), dRWarp(S + 7408);
+    FastNoiseLite dStand(S + 7451), dStandD(S + 7451);  // the stands: Voronoi cells (one value each, and the distance to the cell's heart: a stand is thickest at its core)
+    const float dAng = ((hash2(7, 11, S + 7411u) & 1u) ? 1.f : -1.f) * (0.35f + 0.85f * ((hash2(3, 5, S + 7412u) & 1023u) / 1023.f));  // the crests' direction: never lined up with the grid
+    if (dv2) {
+        fbm3(dZA, tune.dZoneFreq); fbm3(dZB, tune.dZoneFreq * 1.2f); dZA.SetFractalOctaves(2); dZB.SetFractalOctaves(2); warper(dZWarp, tune.dZoneWarp, 0.02f);
+        warper(dDWarp, tune.dDuneWarp, 0.035f);
+        dPhase.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2); dPhase.SetFrequency(1.f);  // (dPhase, dBreak and dWash are sampled in coordinates already scaled)
+        dBreak.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2); dBreak.SetFrequency(1.f);
+        fbm3(dRock, 0.045f); dRock.SetFractalOctaves(2); warper(dRWarp, 12.f, 0.03f);
+        dStand.SetNoiseType(FastNoiseLite::NoiseType_Cellular); dStand.SetCellularReturnType(FastNoiseLite::CellularReturnType_CellValue);
+        dStand.SetFrequency(tune.dStandFreq); dStand.SetCellularJitter(1.f);
+        dStandD.SetNoiseType(FastNoiseLite::NoiseType_Cellular); dStandD.SetCellularReturnType(FastNoiseLite::CellularReturnType_Distance);
+        dStandD.SetFrequency(tune.dStandFreq); dStandD.SetCellularJitter(1.f);
+    }
+    struct DesZ { float dune, rock, flat, wash; };
+    auto desertZone = [&](int x, int y) {
+        auto ss = [](float e0, float e1, float v) { const float t = v < e0 ? 0.f : v > e1 ? 1.f : (v - e0) / (e1 - e0); return t * t * (3.f - 2.f * t); };
+        float wx = (float)x, wy = (float)y;
+        dZWarp.DomainWarp(wx, wy);
+        const float a = fn01(dZA, wx, wy), b = fn01(dZB, wx, wy);
+        DesZ z;
+        z.dune = ss(tune.dDuneZ - 0.04f, tune.dDuneZ + 0.04f, a);
+        const float open = 1.f - z.dune;
+        z.rock = open * ss(0.52f, 0.60f, b);
+        z.flat = open * (1.f - z.rock);
+        z.wash = open * (wadi[y][x] / 255.f);  // the dry riverbeds (3b), laid after the landmarks: nothing before them asks for it
+        return z;
+    };
+    // is (x, y) dune ground? zd is the dune-sea weight there. tone (optional): the light on it, + towards a crest, - in the lee behind one
+    float duneRampOut = 0.f;  // (set by every duneAt: how far up the windward slope this point is, 0 = none)
+    auto duneAt = [&](float x, float y, float zd, int* tone) -> bool {
+        if (tone) *tone = 0;
+        duneRampOut = 0.f;
+        if (zd < 0.05f) return false;
+        float qx = x, qy = y;
+        dDWarp.DomainWarp(qx, qy);
+        const float cs = cosf(dAng), sn = sinf(dAng);
+        const float u = -qx * sn + qy * cs, v = qx * cs + qy * sn;  // across the crests, along them
+        const float phase = u / tune.dDuneSpace + 0.8f * dPhase.GetNoise(v * 0.018f, u * 0.018f);
+        const float s = phase - floorf(phase);  // 0 at the foot on the windward side .. 1 at the crest, then the lee
+        const float cut = 1.f - 0.72f * zd - tune.dDuneCover + 0.16f * dBreak.GetNoise(v * 0.022f, u * 0.12f);
+        const bool dune = s > cut;
+        if (dune && s > 0.20f) duneRampOut = (s - 0.20f) / 0.80f;
+        if (tone) {
+            if (dune && s > 0.62f) *tone = 1 + (int)(99.f * (s - 0.62f) / 0.38f);                        // the lit slope, brightest at the crest
+            else if (s < 0.20f && cut < 0.97f && zd > 0.15f) *tone = -1 - (int)(99.f * (0.20f - s) / 0.20f);  // the lee: a shadow just behind the crest
+        }
+        return dune;
+    };
+    // The stands (v2 desert plants): the map is cut into Voronoi cells about a dozen tiles across, and each cell is one kind of ground cover: a cactus grove, a
+    // brush thicket, a rock garden, a clump of sand tufts, or bare. The zones weight the kinds (groves and thickets on the flats and along the washes, rock
+    // gardens in the badlands, tufts on the dune seas), and a stand is thickest at the cell's core and thins to its edge, so plants come in patches with an
+    // open ground between them instead of a salt-and-pepper scatter. dStandAmt blends back to the even scatter.
+    struct DesStand { int type; float core; };  // type 0 cactus grove, 1 brush thicket, 2 rock garden, 3 tuft clump, 4 bare
+    auto desertStand = [&](int x, int y, const DesZ& z) {
+        const float u = dStand.GetNoise((float)x, (float)y) * 0.5f + 0.5f;  // 0..1, the same for the whole cell
+        const float w[5] = {0.25f * (0.25f + z.flat + 1.5f * z.wash), 0.25f * (0.3f + 0.8f * z.flat + 2.5f * z.wash + 0.5f * z.rock), 0.25f * (0.1f + 3.f * z.rock), 0.2f * (0.1f + 2.f * z.dune), 0.3f};
+        const float tot = w[0] + w[1] + w[2] + w[3] + w[4];
+        float acc = 0.f;
+        DesStand st{4, 0.f};
+        for (int k = 0; k < 5; k++) {
+            acc += w[k] / tot;
+            if (u <= acc) { st.type = k; break; }
+        }
+        const float dd = (dStandD.GetNoise((float)x, (float)y) + 1.f) / 0.85f;  // 0 at the cell's heart .. 1 and over at its edge
+        st.core = 1.f - (dd < 0.f ? 0.f : dd > 1.f ? 1.f : dd);
+        return st;
+    };
+    // how much more (or less) of a plant kind grows here than the even scatter would give: thick in a stand of that kind, thin elsewhere
+    auto standFac = [&](const DesStand& st, int kind) {
+        const float f = st.type == kind ? 0.55f + 3.7f * st.core : 0.2f;
+        return 1.f + tune.dStandAmt * (f - 1.f);
+    };
+
+
+    // ---- the swamp, v2 (GEN_V2_SWAMP, opt-in). Off, every expression below is exactly the old one.
+    //   zones    : two OpenSimplex2 fields under a domain warp split the map into lagoons (deep bog ringed by murk), hummock forest (dark ground, dead trees,
+    //              fungus) and open mire (mud, pools, reeds), as soft 0..1 weights
+    //   lagoons  : the bog is a cut on a warped fBm, so it has lobes and inlets instead of round blobs
+    //   channels : the zero level set of a warped OpenSimplex2 field, a few tiles wide: winding murk streams that join the pools (kept out of the forest)
+    //   stands   : Voronoi cells, each one kind of cover (dead-wood, reed bed, fungus patch, bubbling mud, bare), thickest at the cell's core
+    const bool wv2 = map == B_SWAMP && (genOff & GEN_V2_SWAMP) != 0;
+    FastNoiseLite wLag(S + 7501), wMire(S + 7502), wFor(S + 7503), wZWarp(S + 7504), wChan(S + 7505), wChanWarp(S + 7506), wStand(S + 7508), wStandD(S + 7508);
+    if (wv2) {
+        fbm3(wLag, tune.wZoneFreq * 0.9f); fbm3(wMire, tune.wZoneFreq * 1.0f); fbm3(wFor, tune.wZoneFreq * 1.3f);  // (OpenSimplex2 at the old value noise's frequency gives features about half the size, hence the lower numbers)
+        warper(wZWarp, tune.wZoneWarp, 0.02f);
+        wChan.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2); wChan.SetFrequency(0.03f);
+        warper(wChanWarp, 9.f, 0.03f);
+        wStand.SetNoiseType(FastNoiseLite::NoiseType_Cellular); wStand.SetCellularReturnType(FastNoiseLite::CellularReturnType_CellValue);
+        wStand.SetFrequency(tune.wStandFreq); wStand.SetCellularJitter(1.f);
+        wStandD.SetNoiseType(FastNoiseLite::NoiseType_Cellular); wStandD.SetCellularReturnType(FastNoiseLite::CellularReturnType_Distance);
+        wStandD.SetFrequency(tune.wStandFreq); wStandD.SetCellularJitter(1.f);
+    }
+    struct SwZ { float lagoon, forest, mire; };
+    auto swampZone = [&](int x, int y) {
+        auto ss = [](float e0, float e1, float v) { const float t = v < e0 ? 0.f : v > e1 ? 1.f : (v - e0) / (e1 - e0); return t * t * (3.f - 2.f * t); };
+        float wx = (float)x, wy = (float)y;
+        wZWarp.DomainWarp(wx, wy);
+        const float a = fn01(wLag, wx, wy), b = fn01(wMire, wx, wy);
+        SwZ z;
+        z.lagoon = ss(tune.wBogCut - 0.16f, tune.wBogCut - 0.04f, a);
+        const float open = 1.f - z.lagoon;
+        z.forest = open * ss(0.50f, 0.58f, b);
+        z.mire = open * (1.f - z.forest);
+        return z;
+    };
+    struct SwStand { int type; float core; };  // type 0 dead-wood, 1 reed bed, 2 fungus patch, 3 bubbling mud, 4 bare
+    auto swampStand = [&](int x, int y, const SwZ& z) {
+        const float u = wStand.GetNoise((float)x, (float)y) * 0.5f + 0.5f;
+        const float w[5] = {0.25f * (0.2f + 2.f * z.forest + 0.3f * z.mire), 0.25f * (0.3f + 1.5f * z.lagoon + 1.f * z.mire), 0.2f * (0.1f + 2.5f * z.forest), 0.2f * (0.1f + 1.5f * z.mire), 0.3f};
+        const float tot = w[0] + w[1] + w[2] + w[3] + w[4];
+        float acc = 0.f;
+        SwStand st{4, 0.f};
+        for (int k = 0; k < 5; k++) {
+            acc += w[k] / tot;
+            if (u <= acc) { st.type = k; break; }
+        }
+        const float dd = (wStandD.GetNoise((float)x, (float)y) + 1.f) / 0.85f;
+        st.core = 1.f - (dd < 0.f ? 0.f : dd > 1.f ? 1.f : dd);
+        return st;
+    };
+    auto swFac = [&](const SwStand& st, int kind) {
+        const float f = st.type == kind ? 0.55f + 3.7f * st.core : 0.2f;
+        return 1.f + tune.wStandAmt * (f - 1.f);
+    };
+
+    // ---- the mountains, v2 (GEN_V2_MOUNTAIN, opt-in). Off, every expression below is exactly the old one.
+    //   zones   : two warped OpenSimplex2 fields (plus the old slope from the gate to the far west edge, now only a lean) split the map into alpine meadow,
+    //             scree slopes and high crags, as soft 0..1 weights
+    //   massifs : a cut on a warped fBm, lower in the crags, so rock comes as big masses where the crags are
+    //   ridges  : a level set of a warped single-octave field (curving lines) broken by a gap field, with no band where the field is flat (so lines end, not blob)
+    //   meadow  : the alpine grass is a cut on a warped field leaning to the east, so its outline lobes
+    //   stands  : Voronoi cells, each one kind of cover (pine grove, boulder field, scree, flower meadow, bare), thickest at the cell's core
+    const bool mv2 = map == B_MOUNTAIN && (genOff & GEN_V2_MOUNTAIN) != 0;
+    FastNoiseLite mA(S + 7601), mB(S + 7602), mZWarp(S + 7603), mMass(S + 7604), mMWarp(S + 7605), mRidge(S + 7606), mRWarp(S + 7607), mGap(S + 7608), mMeadow(S + 7609), mTree(S + 7610),
+        mStand(S + 7611), mStandD(S + 7611);
+    if (mv2) {
+        fbm3(mA, tune.mZoneFreq * 0.75f); fbm3(mB, tune.mZoneFreq * 0.8f); warper(mZWarp, tune.mZoneWarp, 0.02f);
+        fbm3(mMass, 0.032f); warper(mMWarp, 6.f, 0.035f);
+        fbm3(mRidge, 0.03f); mRidge.SetFractalType(FastNoiseLite::FractalType_None); warper(mRWarp, tune.mRidgeWarp, 0.04f);
+        fbm3(mGap, 0.05f);
+        fbm3(mMeadow, 0.03f);
+        fbm3(mTree, 0.035f);
+        mStand.SetNoiseType(FastNoiseLite::NoiseType_Cellular); mStand.SetCellularReturnType(FastNoiseLite::CellularReturnType_CellValue);
+        mStand.SetFrequency(tune.mStandFreq); mStand.SetCellularJitter(1.f);
+        mStandD.SetNoiseType(FastNoiseLite::NoiseType_Cellular); mStandD.SetCellularReturnType(FastNoiseLite::CellularReturnType_Distance);
+        mStandD.SetFrequency(tune.mStandFreq); mStandD.SetCellularJitter(1.f);
+    }
+    struct MtZ { float crag, meadow, scree, mw; };  // mw: the raw meadow score (the ground reads it for grass and dark grass)
+    auto mountainZone = [&](int x, int y) {
+        auto ss = [](float e0, float e1, float v) { const float t = v < e0 ? 0.f : v > e1 ? 1.f : (v - e0) / (e1 - e0); return t * t * (3.f - 2.f * t); };
+        float wx = (float)x, wy = (float)y;
+        mZWarp.DomainWarp(wx, wy);
+        const float alt = 1.f - x / (float)(MW - 1);  // 0 next to the gate, 1 at the far west edge
+        const float a = fn01(mA, wx, wy), b = fn01(mB, wx, wy);
+        MtZ z;
+        z.crag = ss(0.54f, 0.62f, a + 0.12f * (alt - 0.5f));
+        z.mw = fn01(mMeadow, wx, wy) + 0.30f * (0.35f - alt) - 0.10f * z.crag;
+        z.meadow = ss(0.50f, 0.60f, z.mw) * (1.f - z.crag);
+        z.scree = (1.f - z.crag) * (1.f - z.meadow) * ss(0.48f, 0.56f, b);
+        return z;
+    };
+    struct MtStand { int type; float core; };  // type 0 pine grove, 1 boulder field, 2 scree, 3 flower meadow, 4 bare
+    auto mountainStand = [&](int x, int y, const MtZ& z) {
+        const float u = mStand.GetNoise((float)x, (float)y) * 0.5f + 0.5f;
+        const float w[5] = {0.25f * (0.2f + 2.f * z.meadow + 0.4f * z.scree), 0.2f * (0.1f + 2.5f * z.crag + 0.3f * z.scree), 0.25f * (0.1f + 1.5f * z.scree + 0.6f * z.crag), 0.2f * (0.1f + 2.f * z.meadow), 0.3f};
+        const float tot = w[0] + w[1] + w[2] + w[3] + w[4];
+        float acc = 0.f;
+        MtStand st{4, 0.f};
+        for (int k = 0; k < 5; k++) {
+            acc += w[k] / tot;
+            if (u <= acc) { st.type = k; break; }
+        }
+        const float dd = (mStandD.GetNoise((float)x, (float)y) + 1.f) / 0.85f;
+        st.core = 1.f - (dd < 0.f ? 0.f : dd > 1.f ? 1.f : dd);
+        return st;
+    };
+    auto mtFac = [&](const MtStand& st, int kind) {
+        const float f = st.type == kind ? 0.55f + 3.7f * st.core : 0.2f;
+        return 1.f + tune.mStandAmt * (f - 1.f);
+    };
+
     // ------------------------------------------------------------ 0. snowfield zoning
     // Two slow noise fields split the snowfield into zones a few dozen tiles across: dense forest, open tundra, drifted slopes and rocky
     // outcrops. Each zone is a 0..1 weight with soft edges, so they blend into one another; tundra is whatever the other three leave.
@@ -92,6 +294,7 @@ inline void World::generateMap(int map) {
         }
         SnowZ z;
         z.forest = ss(0.55f, 0.63f, a);
+        if (sv2) z.forest *= 1.f - 0.55f * coldAt(x, y);  // the cold thins the forest: the far corners are open tundra
         const float open = 1.f - z.forest;
         z.rock = open * ss(0.52f, 0.60f, b);
         z.slope = open * ss(0.52f, 0.60f, 1.f - b);
@@ -103,6 +306,13 @@ inline void World::generateMap(int map) {
     auto groundFor = [&](int b, int x, int y) -> uint8_t {
         switch (b) {
             case B_DESERT: {
+                if (dv2) {
+                    const DesZ z = desertZone(x, y);
+                    float wx = (float)x, wy = (float)y;
+                    dRWarp.DomainWarp(wx, wy);
+                    if (fn01(dRock, wx, wy) > tune.dRockCut - 0.16f * z.rock) return T_STONE;
+                    return duneAt(x, y, z.dune, nullptr) ? T_DUNE : T_SAND;
+                }
                 float d = fbm(x * 0.06f, y * 0.12f, S + 101);
                 float rk = fbm(x * 0.08f + 40.f, y * 0.08f + 40.f, S + 103);
                 if (rk > 0.68f) return T_STONE;
@@ -110,6 +320,18 @@ inline void World::generateMap(int map) {
                 return T_SAND;
             }
             case B_SWAMP: {
+                if (wv2) {
+                    const SwZ z = swampZone(x, y);
+                    float wx = (float)x, wy = (float)y;
+                    wZWarp.DomainWarp(wx, wy);
+                    if (fn01(wLag, wx, wy) > tune.wBogCut) return T_BOG;  // a lagoon: deep, impassable
+                    float cx = (float)x, cy = (float)y;
+                    wChanWarp.DomainWarp(cx, cy);
+                    if (fabsf(wChan.GetNoise(cx, cy)) < tune.wChanW * tune.wChanAmt * (1.f - 0.85f * z.forest)) return T_MURK;  // a winding stream
+                    if (fn01(wMire, wx, wy) > 0.53f + 0.11f * z.forest - 0.12f * z.lagoon) return T_MURK;  // pools: more in the open mire, ringing the lagoons, few in the forest
+                    if (fn01(wFor, wx, wy) > 0.60f - 0.16f * z.forest + 0.05f * z.mire) return T_DARK;  // hummocks of dark ground, thickest in the forest zone
+                    return T_MUD;
+                }
                 float bg = fbm(x * 0.055f, y * 0.055f, S + 202);
                 float mr = fbm(x * 0.07f, y * 0.07f, S + 201);
                 float dk = fbm(x * 0.09f, y * 0.09f, S + 203);
@@ -151,6 +373,22 @@ inline void World::generateMap(int map) {
                 return p > PTH - (0.13f * z.slope - 0.05f * z.tundra) ? T_SNOWP : T_SNOW;
             }
             default: {  // mountains: cliff massifs, thin ridge lines with gaps, alpine meadows near the gate (the east side)
+                if (mv2) {
+                    const MtZ z = mountainZone(x, y);
+                    const float alt = 1.f - x / (float)(MW - 1);
+                    float wx = (float)x, wy = (float)y;
+                    mMWarp.DomainWarp(wx, wy);
+                    if (fn01(mMass, wx, wy) > tune.mMassifCut - 0.05f * alt - 0.07f * z.crag) return T_CLIFF;  // massifs: bigger and commoner in the crags
+                    float qx = (float)x, qy = (float)y;
+                    mRWarp.DomainWarp(qx, qy);
+                    const float r0 = mRidge.GetNoise(qx, qy);
+                    float gap = fn01(mGap, (float)x, (float)y) - 0.08f * z.crag;
+                    const float gx = mRidge.GetNoise(qx + 1.f, qy) - r0, gy = mRidge.GetNoise(qx, qy + 1.f) - r0;
+                    if (0.22f * sqrtf(gx * gx + gy * gy) < 0.016f) gap = 1.f;  // nearly flat: a saddle or a peak, where a band would swell into a blob
+                    if (fabsf(0.22f * r0) < tune.mRidgeW && gap < 0.58f) return T_CLIFF;
+                    if (z.mw > 0.55f) return z.mw > 0.70f ? T_DARK : T_GRASS;
+                    return T_STONE;
+                }
                 float alt = 1.f - x / (float)(MW - 1);  // 0 next to the gate, 1 at the far west edge
                 float m = fbm(x * 0.055f, y * 0.055f, S + 403);
                 float ridge = fbm(x * 0.07f, y * 0.07f, S + 402);
@@ -425,6 +663,58 @@ inline void World::generateMap(int map) {
                 biome[y][x] = (uint8_t)map;
                 tile[y][x] = groundFor(map, x, y);
             }
+        if (dv2) {  // the dune light, for the renderer: per tile, and DUNE_SUB x finer (the dune-sea weight between tile centres is interpolated)
+            std::vector<float> zdg((size_t)MW * MH);
+            for (int y = 0; y < MH; y++)
+                for (int x = 0; x < MW; x++) {
+                    int tn = 0;
+                    const DesZ dz = desertZone(x, y);
+                    zdg[(size_t)y * MW + x] = dz.dune;
+                    duneAt((float)x, (float)y, dz.dune, &tn);
+                    duneTone[y][x] = (int8_t)tn;
+                    desFlat[y][x] = (uint8_t)(cl(dz.flat, 0.f, 1.f) * 255.f + 0.5f);
+                    desRock[y][x] = (uint8_t)(cl(dz.rock, 0.f, 1.f) * 255.f + 0.5f);
+                }
+            // the zone weights are only read by the renderer's colour drift and ground detail: soften them (two box blurs, 4 tiles), or the sharp zone borders
+            // would print as tile-grid steps in the colours
+            for (uint8_t (*arr)[MW] : {desFlat, desRock}) {
+                std::vector<float> A((size_t)MW * MH), B((size_t)MW * MH);
+                for (int y = 0; y < MH; y++)
+                    for (int x = 0; x < MW; x++) A[(size_t)y * MW + x] = arr[y][x];
+                for (int pass = 0; pass < 2; pass++) {
+                    for (int y = 0; y < MH; y++)
+                        for (int x = 0; x < MW; x++) {
+                            float acc = 0.f;
+                            for (int k = -4; k <= 4; k++) acc += A[(size_t)y * MW + std::max(0, std::min(MW - 1, x + k))];
+                            B[(size_t)y * MW + x] = acc / 9.f;
+                        }
+                    for (int y = 0; y < MH; y++)
+                        for (int x = 0; x < MW; x++) {
+                            float acc = 0.f;
+                            for (int k = -4; k <= 4; k++) acc += B[(size_t)std::max(0, std::min(MH - 1, y + k)) * MW + x];
+                            A[(size_t)y * MW + x] = acc / 9.f;
+                        }
+                }
+                for (int y = 0; y < MH; y++)
+                    for (int x = 0; x < MW; x++) arr[y][x] = (uint8_t)(A[(size_t)y * MW + x] + 0.5f);
+            }
+            constexpr int SB = DUNE_SUB;
+            duneHi.assign((size_t)MW * SB * MH * SB, 0);
+            duneRamp.assign((size_t)MW * SB * MH * SB, 0);
+            for (int sy = 0; sy < MH * SB; sy++)
+                for (int sx = 0; sx < MW * SB; sx++) {
+                    const float px = (sx + 0.5f) / SB - 0.5f, py = (sy + 0.5f) / SB - 0.5f;  // in tile-centre units, like the tile samples above
+                    const int x0 = (int)floorf(px), y0 = (int)floorf(py);
+                    const float fx = px - x0, fy = py - y0;
+                    auto Z = [&](int x, int y) { return zdg[(size_t)std::max(0, std::min(MH - 1, y)) * MW + std::max(0, std::min(MW - 1, x))]; };
+                    const float zd = (Z(x0, y0) * (1.f - fx) + Z(x0 + 1, y0) * fx) * (1.f - fy) + (Z(x0, y0 + 1) * (1.f - fx) + Z(x0 + 1, y0 + 1) * fx) * fy;
+                    int tn = 0;
+                    duneAt(px, py, zd, &tn);
+                    duneHi[(size_t)sy * MW * SB + sx] = (int8_t)tn;
+                    duneRamp[(size_t)sy * MW * SB + sx] = (uint8_t)(duneRampOut > 0.f ? std::max(1.f, std::min(255.f, duneRampOut * 255.f)) : 0.f);
+                }
+        }
+        if (dv2) duneAng = dAng;
         if (map == B_SWAMP) {  // bog shores are shallow murk, not a hard edge
             for (int y = 1; y < MH - 1; y++)
                 for (int x = 1; x < MW - 1; x++)
@@ -463,6 +753,7 @@ inline void World::generateMap(int map) {
         tile[y][x] = biome[y][x] == B_SNOW ? T_SNOWP : T_DIRT;
         solid[y][x] = false;
         K(x, y) = 1;
+        if (biome[y][x] == B_SNOW) snowTrail[y][x] = 1;
     };
     auto clearZone = [&](int cx, int cy, int rad) {
         for (int dy = -rad; dy <= rad; dy++)
@@ -572,6 +863,13 @@ inline void World::generateMap(int map) {
     };
     auto addDecor = [&](int kind, float x, float y) { decor.push_back({kind, x, y, r.f() * 6.28f}); };
     auto addLandmark = [&](const char* name, int b, float tx, float ty) { landmarks.push_back({name, b, tx * TS + 8.f, ty * TS + 8.f, false}); };
+    // trail between two points, each end stopping `ar` / `br` tiles short of its centre (the desert's trails are a spanning tree over the landmarks, so two
+    // landmarks that lie in the same direction from the hub are not joined to it by two trails side by side)
+    auto link = [&](float ax, float ay, float ar, float bx, float by, float br, int sk) {
+        const float dx = bx - ax, dy = by - ay, len = sqrtf(dx * dx + dy * dy);
+        if (len <= ar + br + 1) return;
+        carveLine(ax + dx / len * ar, ay + dy / len * ar, bx - dx / len * br, by - dy / len * br, 1.4f, sk);
+    };
     // trail from the hub towards a landmark, stopping `reach` tiles short of its centre
     auto spur = [&](float tx, float ty, float reach, int sk) {
         float hx = (float)MD.hubTx, hy = (float)MD.hubTy, dx = tx - hx, dy = ty - hy, len = sqrtf(dx * dx + dy * dy);
@@ -580,7 +878,7 @@ inline void World::generateMap(int map) {
     };
 
     // ------------------------------------------------------------ 2b. where the snowfield's two big landmarks stand
-    // The Watch Cairn and the Frozen Fortress stand in their own zone of the map, at a place that comes from the seed (a separate random stream, so
+    // The Watch Cairn (in the north-east) and the Frozen Fortress (anywhere on the map) stand at a place that comes from the seed (a separate random stream, so
     // nothing else on the map moves with it): clear of the frozen lakes, far enough from the hub and from each other. When no place passes (it cannot
     // happen on a map this size, but it is cheap to be safe) they stand where they always stood. GEN_FIXED_LANDMARKS keeps the old places for every seed.
     int cairnTx = 190, cairnTy = 60, fortTx = 186, fortTy = 114;
@@ -593,17 +891,67 @@ inline void World::generateMap(int map) {
             return false;
         };
         auto apart = [](int ax, int ay, int bx, int by, float d) { return hypotf((float)(ax - bx), (float)(ay - by)) >= d; };
-        bool okF = false;
-        for (int i = 0; i < 400 && !okF; i++) {  // the fortress: a 17 x 18 tile castle with a cleared yard, gate to the south
-            const int x = lr.irange(152, 206), y = lr.irange(98, 124);
-            if (iceIn(x - 14, y - 12, x + 14, y + 14) || !apart(x, y, MD.hubTx, MD.hubTy, 42.f)) continue;
-            fortTx = x, fortTy = y, okF = true;
-        }
         for (int i = 0; i < 400; i++) {  // the cairn: a lookout tower, on the north-east side
             const int x = lr.irange(168, 212), y = lr.irange(36, 80);
-            if (iceIn(x - 7, y - 7, x + 7, y + 7) || !apart(x, y, fortTx, fortTy, 34.f) || !apart(x, y, MD.hubTx, MD.hubTy, 42.f)) continue;
+            if (iceIn(x - 7, y - 7, x + 7, y + 7) || !apart(x, y, MD.hubTx, MD.hubTy, 42.f)) continue;
             cairnTx = x, cairnTy = y;
             break;
+        }
+        for (int i = 0; i < 400; i++) {  // the fortress: a 17 x 18 tile castle with a cleared yard, gate to the south; anywhere on the map that is clear of ice, far enough from the hub and the cairn
+            const int x = lr.irange(24, MW - 25), y = lr.irange(26, MH - 22);
+            if (iceIn(x - 14, y - 12, x + 14, y + 14) || !apart(x, y, MD.hubTx, MD.hubTy, 42.f) || !apart(x, y, cairnTx, cairnTy, 34.f)) continue;
+            fortTx = x, fortTy = y;
+            break;
+        }
+    }
+
+    // ------------------------------------------------------------ 2c. where the desert's landmarks stand
+    // Like the snowfield's (2b): the oasis, the arch and the bone field stand where the seed puts them, from a separate random stream. Each is dealt the best of
+    // 80 candidate spots: clear of the map's edge, far enough from the hub and from every landmark already placed, and in the right kind of country (the oasis on
+    // the flats, the arch in the badlands, the bone field anywhere but the dune sea); the score is the distance to the nearest landmark (capped, so that the
+    // far corners do not always win) plus a roll, which spreads them over the whole map instead of down one diagonal. With the v2 terrain on there are also two
+    // waterholes and one or two ruined colonnades, off the trails, in the biggest gaps that are left. GEN_FIXED_LANDMARKS keeps the old fixed places (and no
+    // outposts); where no place passes the old place is used.
+    int oasTx = 120, oasTy = 40, boneTx = 190, boneTy = 130, archTx = 150, archTy = 28;
+    struct Outpost { int kind, x, y; };  // 0 a waterhole, 1 a ruined colonnade
+    std::vector<Outpost> outposts;
+    if (map == B_DESERT && !(genOff & GEN_FIXED_LANDMARKS)) {
+        Rng lr(seed * 3266489917u + 0xD35Eu);
+        std::vector<std::pair<int, int>> pts{{MD.hubTx, MD.hubTy}};
+        auto nearest = [&](int x, int y) {
+            float m = 1e9f;
+            for (const auto& q : pts) m = std::min(m, hypotf((float)(x - q.first), (float)(y - q.second)));
+            return m;
+        };
+        auto zflat = [&](int x, int y) { if (!dv2) return true; const DesZ z = desertZone(x, y); return z.dune < 0.3f && z.rock < 0.45f; };
+        auto zrock = [&](int x, int y) { return !dv2 || desertZone(x, y).rock > 0.25f; };
+        auto zopen = [&](int x, int y) { return !dv2 || desertZone(x, y).dune < 0.5f; };
+        // returns true and fills (ox, oy) when a spot passes; `where` is the country it wants (tested at the spot and four points round it)
+        auto place = [&](int margin, float minHub, float minAll, auto&& where, int& ox, int& oy) {
+            for (int pass = 0; pass < 2; pass++) {  // second pass: any country
+                float best = -1.f;
+                for (int i = 0; i < 80; i++) {
+                    const int x = lr.irange(margin, MW - 1 - margin), y = lr.irange(margin, MH - 1 - margin);
+                    const float d = nearest(x, y), dh = hypotf((float)(x - MD.hubTx), (float)(y - MD.hubTy));
+                    if (d < minAll || dh < minHub) continue;
+                    if (pass == 0 && !(where(x, y) && where(x - 7, y) && where(x + 7, y) && where(x, y - 7) && where(x, y + 7))) continue;
+                    const float sc = std::min(d, 50.f) + lr.range(0.f, 14.f);
+                    if (sc > best) best = sc, ox = x, oy = y;
+                }
+                if (best >= 0.f) { pts.push_back({ox, oy}); return true; }
+            }
+            return false;
+        };
+        int x = 0, y = 0;
+        if (place(24, 36.f, 34.f, zflat, x, y)) oasTx = x, oasTy = y; else pts.push_back({oasTx, oasTy});
+        if (place(24, 40.f, 34.f, zrock, x, y)) archTx = x, archTy = y; else pts.push_back({archTx, archTy});
+        if (place(24, 50.f, 34.f, zopen, x, y)) boneTx = x, boneTy = y; else pts.push_back({boneTx, boneTy});
+        if (dv2) {
+            const int nRuin = 1 + (int)(hash2(2, 3, S + 7431u) & 1u);
+            for (int i = 0; i < 2; i++)
+                if (place(14, 34.f, 30.f, zflat, x, y)) outposts.push_back({0, x, y});
+            for (int i = 0; i < nRuin; i++)
+                if (place(14, 34.f, 30.f, zrock, x, y)) outposts.push_back({1, x, y});
         }
     }
 
@@ -622,31 +970,43 @@ inline void World::generateMap(int map) {
         // the Endless Depths: a worn stair sinking into the plaza floor (delve/endless.hpp)
         props.push_back({P_STAIRS, hx * TS + 8.f, (hy + 2) * TS + 14.f, 1.f});
         gate = V2(hx * TS + 8.f, (hy + 2) * TS + 10.f);
-        // oasis
-        const float cx = 120, cy = 40, rx = 5.5f, ry = 3.8f;
-        addLandmark("OASIS", B_DESERT, cx, cy + 6);
-        clearDisc(cx, cy, 11, 2);
-        for (int y = (int)(cy - 12); y <= (int)(cy + 12); y++)
-            for (int x = (int)(cx - 14); x <= (int)(cx + 14); x++) {
+        // oasis: v2 is bigger (about 90 tiles of water, 50 before) and lobed, an outline that swells and pinches round the pool, different for every seed
+        const float cx = (float)oasTx, cy = (float)oasTy, rx = dv2 ? 6.8f : 5.5f, ry = dv2 ? 4.6f : 3.8f;
+        const float lobeA = (hash2(5, 9, S + 7421u) & 1023u) / 1023.f * 6.28f, lobeB = (hash2(6, 8, S + 7422u) & 1023u) / 1023.f * 6.28f;
+        auto lobe = [&](float nx, float ny) { return dv2 ? 1.f + 0.26f * sinf(2.f * atan2f(ny, nx) + lobeA) + 0.16f * sinf(3.f * atan2f(ny, nx) + lobeB) : 1.f; };
+        addLandmark("OASIS", B_DESERT, cx, cy + (dv2 ? 7.f : 6.f));
+        clearDisc(cx, cy, dv2 ? 14.f : 11.f, 2);
+        const int ox = dv2 ? 17 : 14, oy = dv2 ? 13 : 12;
+        for (int y = (int)cy - oy; y <= (int)cy + oy; y++)
+            for (int x = (int)cx - ox; x <= (int)cx + ox; x++) {
                 if (!inMap(x, y) || inRing(x, y) || K(x, y) == 1) continue;
                 float dx = (x - cx) / rx, dy = (y - cy) / ry;
-                float d = dx * dx + dy * dy + (fbm(x * 0.25f, y * 0.25f, S + 601) - 0.5f) * 0.5f;
+                const float m = lobe(dx, dy);
+                float d = (dx * dx + dy * dy) / (m * m) + (fbm(x * 0.25f, y * 0.25f, S + 601) - 0.5f) * 0.5f;
                 if (d < 1.f) {
                     tile[y][x] = T_WATER;
                     K(x, y) = 3;
-                } else if (d < 2.6f) {
+                } else if (d < (dv2 ? 2.4f : 2.6f)) {
                     tile[y][x] = T_GRASS;
                     K(x, y) = 3;
                     if (r.chance(0.30f)) addDecor(r.chance(0.5f) ? D_TUFT : r.irange(0, 2), x * TS + r.range(2, 14), y * TS + r.range(6, 15));
                 }
             }
-        for (int i = 0; i < 9; i++) {
-            float a = i * 0.7f + r.range(-0.2f, 0.2f);
-            int px = (int)(cx + cosf(a) * rx * 1.7f), py = (int)(cy + sinf(a) * ry * 1.7f);
-            if (inMap(px, py) && tile[py][px] == T_GRASS && K(px, py) != 1 && !solid[py][px]) addP(P_PALM, px, py);
+        if (dv2) {  // palms on the grass ring, all the way round
+            for (int i = 0; i < 12; i++) {
+                const float a = i * 0.52f + r.range(-0.2f, 0.2f), dd = r.range(1.3f, 1.5f), nx = cosf(a), ny = sinf(a), m = lobe(nx, ny);
+                const int px = (int)(cx + nx * rx * dd * m), py = (int)(cy + ny * ry * dd * m);
+                if (inMap(px, py) && tile[py][px] == T_GRASS && K(px, py) != 1 && !solid[py][px]) addP(P_PALM, px, py);
+            }
+        } else {
+            for (int i = 0; i < 9; i++) {
+                float a = i * 0.7f + r.range(-0.2f, 0.2f);
+                int px = (int)(cx + cosf(a) * rx * 1.7f), py = (int)(cy + sinf(a) * ry * 1.7f);
+                if (inMap(px, py) && tile[py][px] == T_GRASS && K(px, py) != 1 && !solid[py][px]) addP(P_PALM, px, py);
+            }
         }
         // bone field
-        const float bx = 190, by = 130;
+        const float bx = (float)boneTx, by = (float)boneTy;
         addLandmark("BONE FIELD", B_DESERT, bx, by);
         clearDisc(bx, by, 6, 2);
         for (int i = 0; i < 16; i++) {
@@ -656,15 +1016,67 @@ inline void World::generateMap(int map) {
         addP(P_SANDROCK1, (int)bx - 4, (int)by - 2, 1, 8, 14);
         addP(P_SANDROCK0, (int)bx + 4, (int)by + 3, 1, 8, 14);
         // sandstone arch
-        const int ax = 150, ay = 28;
+        const int ax = archTx, ay = archTy;
         addLandmark("SANDSTONE ARCH", B_DESERT, ax, ay + 2);
         clearDisc(ax, ay, 5, 2);
         props.push_back({P_ARCH, ax * TS + 8.f, ay * TS + 15.f, 0});
         holdSolid(ax - 1, ay);
         holdSolid(ax + 1, ay);
-        spur(cx, cy, 9, 1);
-        spur(bx, by, 3, 2);
-        spur((float)ax, (float)ay, 3, 3);
+        // outposts (v2): off the trails, found by walking. A waterhole is a small pool (drinkable, like the oasis) in a fringe of grass and palms
+        for (const Outpost& o : outposts) {
+            outpostTiles.push_back({o.x, o.y});
+            if (o.kind == 0) {
+                clearDisc(o.x, o.y, 7, 2);
+                const float ph = (hash2(o.x, o.y, S + 7441u) & 1023u) / 1023.f * 6.28f;
+                for (int y = o.y - 6; y <= o.y + 6; y++)
+                    for (int x = o.x - 8; x <= o.x + 8; x++) {
+                        if (!inMap(x, y) || inRing(x, y) || K(x, y) == 1) continue;
+                        const float dx = (x - o.x) / 2.8f, dy = (y - o.y) / 1.9f, m = 1.f + 0.2f * sinf(2.f * atan2f(dy, dx) + ph);
+                        const float d = (dx * dx + dy * dy) / (m * m) + (fbm(x * 0.3f, y * 0.3f, S + 602) - 0.5f) * 0.4f;
+                        if (d < 1.f) { tile[y][x] = T_WATER; K(x, y) = 3; }
+                        else if (d < 2.2f) {
+                            tile[y][x] = T_GRASS;
+                            K(x, y) = 3;
+                            if (r.chance(0.30f)) addDecor(r.chance(0.5f) ? D_TUFT : r.irange(0, 2), x * TS + r.range(2, 14), y * TS + r.range(6, 15));
+                        }
+                    }
+                for (int i = 0; i < 3; i++) {
+                    const float a = ph + i * 2.1f, nx = cosf(a), ny = sinf(a);
+                    const int px = (int)(o.x + nx * 2.8f * 1.35f), py = (int)(o.y + ny * 1.9f * 1.35f);
+                    if (inMap(px, py) && tile[py][px] == T_GRASS && K(px, py) != 1 && !solid[py][px]) addP(P_PALM, px, py);
+                }
+            } else {  // a colonnade: two rows of columns (some fallen), a broken wall at one end, rubble and bones
+                clearDisc(o.x, o.y, 7, 2);
+                const bool horiz = (hash2(o.x, o.y, S + 7442u) & 1u) != 0;
+                for (int i = -3; i <= 3; i += 2) {
+                    if (!r.chance(0.8f)) continue;
+                    addP(P_COLUMN, horiz ? o.x + i : o.x - 2, horiz ? o.y - 2 : o.y + i);
+                    if (r.chance(0.8f)) addP(P_COLUMN, horiz ? o.x + i : o.x + 2, horiz ? o.y + 2 : o.y + i);
+                }
+                addP(P_RUINWALL, horiz ? o.x - 5 : o.x, horiz ? o.y : o.y - 5, 3);
+                addP(P_SANDROCK0, o.x + r.irange(-1, 1), o.y + r.irange(-1, 1), 1, 8, 14);
+                addP(P_SANDROCK1, o.x + r.irange(3, 4) * (r.chance(0.5f) ? 1 : -1), o.y + r.irange(-3, 3), 1, 8, 14);
+                for (int i = 0; i < 8; i++) addDecor(r.chance(0.3f) ? D_SKULL : D_PEBBLES, (o.x + r.range(-4.5f, 4.5f)) * TS + 8, (o.y + r.range(-4.5f, 4.5f)) * TS + 8);
+            }
+        }
+        // the trails: a spanning tree over the hub and the three landmarks (each joined to the nearest one already on the tree), the oasis and the arch
+        // stopping short of their centres as before
+        {
+            struct Node { float x, y, reach; };
+            const Node N[4] = {{(float)hx, (float)hy, 0.f}, {cx, cy, 9.f}, {bx, by, 3.f}, {(float)ax, (float)ay, 3.f}};
+            bool in[4] = {true, false, false, false};
+            for (int step = 0; step < 3; step++) {
+                float best = 1e9f; int ba = 0, bb = 0;
+                for (int a = 0; a < 4; a++)
+                    for (int b = 0; b < 4; b++)
+                        if (in[a] && !in[b]) {
+                            const float d = hypotf(N[a].x - N[b].x, N[a].y - N[b].y);
+                            if (d < best) best = d, ba = a, bb = b;
+                        }
+                in[bb] = true;
+                link(N[ba].x, N[ba].y, N[ba].reach, N[bb].x, N[bb].y, N[bb].reach, 1 + bb);
+            }
+        }
     } else if (map == B_SWAMP) {
         const int hx = MD.hubTx, hy = MD.hubTy;
         addLandmark("STILT HUT", B_SWAMP, hx, hy + 2);
@@ -813,6 +1225,97 @@ inline void World::generateMap(int map) {
 
     for (const auto& b : lmBlock) solid[b.second][b.first] = true;  // the trails cut above may have cleared a landmark object: block it again
 
+    // ------------------------------------------------------------ 3b. dry riverbeds (v2 desert)
+    // Washes: a handful of channels that each start in the badlands and meander down to the oasis or a waterhole (the same wander as the forest's brooks:
+    // a direction that bends with a smooth noise and is pulled back towards the water), narrow at the head and wider downstream, with now and then a
+    // tributary that joins from the side. wadi[][] holds how near a tile is to a channel's line (255 on it, 0 four tiles out): >= 128 is the bed itself, which
+    // is cut through the dunes and the rock as plain sand (the renderer draws it as cracked mud and pebbles); the rest is the bank, where plants gather.
+    if (dv2 && tune.dWashN > 0.4f) {
+        Rng wr(seed * 2891336453u + 0x77AD1u);
+        FastNoiseLite dMeander(S + 7461);
+        dMeander.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2); dMeander.SetFrequency(0.10f);
+        struct Pt { float x, y; };
+        std::vector<Pt> sinks{{(float)oasTx, (float)oasTy}};
+        for (const Outpost& o : outposts)
+            if (o.kind == 0) sinks.push_back({(float)o.x, (float)o.y});
+        // walks from (sx, sy) towards (tx, ty); true when it got there (a main channel: when it reached the grass or the water)
+        auto walk = [&](float sx, float sy, float tx, float ty, bool toWater, std::vector<Pt>& out) {
+            float px = sx, py = sy, dirx = tx - sx, diry = ty - sy;
+            { const float l0 = hypotf(dirx, diry); if (l0 < 1.f) return false; dirx /= l0; diry /= l0; }
+            for (int step = 0; step < 700; step++) {
+                float ux = tx - px, uy = ty - py;
+                const float dist = hypotf(ux, uy);
+                if (dist < (toWater ? 1.5f : 2.5f)) return out.size() > 8;
+                ux /= dist; uy /= dist;
+                const float m = dMeander.GetNoise(px, py) * 2.6f * cl(dist / 14.f, 0.f, 1.f);  // the wander dies away near the end
+                const float vx = ux - uy * m * 0.8f, vy = uy + ux * m * 0.8f;
+                dirx = dirx * 0.65f + vx * 0.35f;
+                diry = diry * 0.65f + vy * 0.35f;
+                const float dl = hypotf(dirx, diry);
+                dirx /= dl; diry /= dl;
+                px += dirx * 0.8f;
+                py += diry * 0.8f;
+                const int ix = (int)px, iy = (int)py;
+                if (ix < 6 || iy < 6 || ix >= MW - 6 || iy >= MH - 6 || hypotf((float)(ix - MD.hubTx), (float)(iy - MD.hubTy)) < 10.f) return false;
+                if (toWater && (tile[iy][ix] == T_GRASS || tile[iy][ix] == T_WATER)) return out.size() > 12;
+                out.push_back({px, py});
+            }
+            return false;
+        };
+        auto stamp = [&](const std::vector<Pt>& path, float w0, float w1) {
+            const int n = (int)path.size();
+            for (int i = 0; i < n; i++) {
+                const float c = w0 + (w1 - w0) * (i / (float)n);  // the bed's half width here: it widens downstream
+                const int R = (int)ceilf(c + 4.f) + 1;
+                for (int y = (int)path[i].y - R; y <= (int)path[i].y + R; y++)
+                    for (int x = (int)path[i].x - R; x <= (int)path[i].x + R; x++) {
+                        if (!inMap(x, y) || inRing(x, y)) continue;
+                        const float d = hypotf(x + 0.5f - path[i].x, y + 0.5f - path[i].y);
+                        const float v = d <= c ? 255.f : 127.f * (1.f - (d - c) / 4.f);  // the bank stays under 128
+                        if (v > wadi[y][x]) wadi[y][x] = (uint8_t)v;
+                    }
+            }
+        };
+        std::vector<std::pair<int, int>> srcs;
+        const int want = (int)(tune.dWashN + 0.5f);
+        for (int i = 0; i < 600 && (int)srcs.size() < want; i++) {  // heads: in the badlands, spaced out, not at the hub
+            const int x = wr.irange(10, MW - 11), y = wr.irange(10, MH - 11);
+            if (desertZone(x, y).rock <= 0.45f || hypotf((float)(x - MD.hubTx), (float)(y - MD.hubTy)) < 18.f) continue;
+            bool ok = true;
+            for (const auto& q : srcs) ok = ok && hypotf((float)(x - q.first), (float)(y - q.second)) >= 26.f;
+            if (ok) srcs.push_back({x, y});
+        }
+        std::vector<std::vector<Pt>> mains;
+        for (size_t si = 0; si < srcs.size(); si++) {
+            const auto& sc = srcs[si];
+            const Pt* tg = nullptr;
+            float bd = 1e9f;
+            for (const Pt& k : sinks) {
+                const float d = hypotf(k.x - sc.first, k.y - sc.second);
+                if (d >= 25.f && d < bd) bd = d, tg = &k;
+            }
+            { const float d0 = hypotf(sinks[0].x - sc.first, sinks[0].y - sc.second);  // every other head drains to the oasis, if it is within reach
+              if (si % 2 == 0 && d0 >= 25.f && d0 <= 150.f) tg = &sinks[0], bd = d0; }
+            if (!tg || bd > 150.f) continue;
+            std::vector<Pt> path;
+            if (!walk((float)sc.first, (float)sc.second, tg->x, tg->y, true, path) || path.size() < 24) continue;
+            stamp(path, 0.5f, 2.0f);
+            mains.push_back(path);
+        }
+        for (const auto& mp : mains) {  // a tributary: from a side, to a point 45-70% of the way down the main channel
+            if (mp.size() < 50 || !wr.chance(0.7f)) continue;
+            const Pt& J = mp[(size_t)(mp.size() * wr.range(0.45f, 0.70f))];
+            const float a = wr.range(0.f, 6.28f), off = wr.range(16.f, 26.f);
+            std::vector<Pt> path;
+            if (walk(J.x + cosf(a) * off, J.y + sinf(a) * off, J.x, J.y, false, path) && path.size() >= 12) stamp(path, 0.3f, 0.9f);
+        }
+        for (int y = 0; y < MH; y++)
+            for (int x = 0; x < MW; x++) {
+                if (wadi[y][x] >= 128 && (tile[y][x] == T_DUNE || tile[y][x] == T_STONE)) tile[y][x] = T_SAND;  // the bed is cut through the dunes and the rock
+                if (wadi[y][x] >= 70) clearTone(x, y);
+            }
+    }
+
     // ------------------------------------------------------------ 4. gate signs (home): one beside each gap, inside the wall
     if (home) {
         struct G {
@@ -838,7 +1341,13 @@ inline void World::generateMap(int map) {
     //   shape   : warped OpenSimplex2 fBm, stretched along x, cut at a level; smoothed, small gaps closed, kept clear of trails, landmarks, props, ice
     //   face    : below every bottom edge; a column whose two face tiles are not free is cut off the plateau, until nothing is left to cut
     //   ramps   : one to three per plateau, on a straight stretch of face with free ground below; a plateau no ramp reaches is levelled
-    if (plateaus) {
+    const bool mesas = dv2 && tune.dMesaAmt > 0.01f;  // the v2 desert's sandstone mesas: the same pass as the snow plateaus, on sand and in the badlands
+    // (the tiles of every mesa top, and how deep inside the top each lies, for what the mesas carry)
+    std::vector<uint8_t> mesaDep;
+    std::vector<std::vector<int>> mesaComps;
+    // shape variety: the desert's mesas and the snow plateaus come in kinds (broad tables, narrow pillars, long ridge bands)
+    const float platVar = mesas ? tune.dMesaVar : plateaus ? tune.sPlatVar : 0.f;  // (the snow keeps more of its broad tables: they are its massifs)
+    if (plateaus || mesas) {
         const int N = MW * MH;
         auto id = [&](int x, int y) { return y * MW + x; };
         std::vector<char> P(N, 0), bad(N, 0), tmp(N, 0), pt(N, 0);
@@ -847,7 +1356,15 @@ inline void World::generateMap(int map) {
             const int tx = (int)(p.x / TS), ty = (int)((p.y - 1.f) / TS);
             if (inMap(tx, ty)) pt[id(tx, ty)] = 1;
         }
-        FastNoiseLite pN(S + 7231), pW(S + 7232);
+        // what a plateau may stand on and its face be cut into: snow; for a mesa sand, dune or bare rock (a dry riverbed's bed is left alone)
+        auto groundOk = [&](int x, int y) {
+            const uint8_t t = tile[y][x];
+            if (mesas) return (t == T_SAND || t == T_DUNE || t == T_STONE) && wadi[y][x] < 128;
+            return t == T_SNOW || t == T_SNOWP;
+        };
+        FastNoiseLite pN(S + 7231), pW(S + 7232), pTy(S + 7233);
+        std::vector<uint8_t> mty(N, 0);  // the kind of shape each tile was cut from: 0 table mesa, 1 butte, 2 cap-rock ridge
+        pTy.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2); pTy.SetFractalType(FastNoiseLite::FractalType_FBm); pTy.SetFractalOctaves(2); pTy.SetFrequency(0.011f);
         pN.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2); pN.SetFractalType(FastNoiseLite::FractalType_FBm); pN.SetFractalOctaves(2); pN.SetFrequency(1.f);
         warper(pW, tune.sPlatWarp, 0.03f);
         for (int y = 0; y < MH; y++)
@@ -856,14 +1373,38 @@ inline void World::generateMap(int map) {
                 pW.DomainWarp(wx, wy);
                 // the cut follows the zones: rocky outcrops lower it (the shapes swell and merge into massifs), forest and open tundra raise it (few, small mesas,
                 // wide open ground between the ranges)
-                const SnowZ pz = snowZone(x, y);
-                const float cut = tune.sPlatCut + tune.sPlatZone * (0.40f - pz.rock + 0.30f * pz.forest + 0.10f * pz.tundra);
+                float cut, rockW;
+                if (mesas) {  // the badlands carry the mesas (their cut is lower there: broad massifs), the flats and the dune seas only a few small ones
+                    const DesZ dz = desertZone(x, y);
+                    rockW = dz.rock;
+                    cut = tune.dMesaCut + 0.40f * (0.45f - dz.rock) + 0.10f * dz.dune - 0.10f * (tune.dMesaAmt - 1.f);
+                } else {
+                    const SnowZ pz = snowZone(x, y);
+                    rockW = pz.rock;
+                    cut = tune.sPlatCut + tune.sPlatZone * (0.40f - pz.rock + 0.30f * pz.forest + 0.10f * pz.tundra);
+                }
                 // and so does their scale: in the outcrops the field is sampled at about half the frequency (one big massif where the open ground has several small mesas)
                 const float f1 = pN.GetNoise(wx * tune.sPlatFreq * 0.85f, wy * tune.sPlatFreq * 2.2f);
                 const float f2 = pN.GetNoise(wx * tune.sPlatFreq * 0.85f * tune.sPlatBig + 91.f, wy * tune.sPlatFreq * 2.2f * tune.sPlatBig + 37.f);
-                P[id(x, y)] = 0.5f + 0.5f * (f1 + (f2 - f1) * pz.rock) > cut;
-                const uint8_t t = tile[y][x];
-                if ((t != T_SNOW && t != T_SNOWP) || K(x, y) != 0 || solid[y][x] || x < 5 || y < 5 || x >= MW - 5 || y >= MH - 6) bad[id(x, y)] = 1;
+                float val = 0.5f + 0.5f * (f1 + (f2 - f1) * rockW), cutT = cut;
+                if (platVar > 0.01f) {
+                    // v2 mesas come in three kinds, by region (a slow noise, leaning on the zones): broad table mesas as before; narrow buttes, small isolated pillars of rock,
+                    // commoner on the open flats; and cap-rock ridges, long thin bands in the same direction side by side with a canyon floor between, commoner in the badlands
+                    const float u = 0.5f + 0.5f * pTy.GetNoise(wx, wy);
+                    const bool core = !mesas && rockW > 0.85f;  // the heart of a snowfield's rocky outcrop: no pillars there, and the ridge bands only part of the way, so the broad tables (the massifs) stay
+                    const float bThr = core ? 0.f : (0.38f + 0.08f * (1.f - rockW)) * platVar, rThr = core ? 1.f - 0.26f * platVar : 1.f - (0.42f + 0.08f * rockW) * platVar;
+                    if (u < bThr) {
+                        mty[id(x, y)] = 1;
+                        val = 0.5f + 0.5f * pN.GetNoise(wx * 0.07f + 53.f, wy * 0.07f + 17.f);
+                        cutT = cut - 0.02f;
+                    } else if (u > rThr) {
+                        mty[id(x, y)] = 2;
+                        val = 0.5f + 0.5f * pN.GetNoise(wx * 0.010f + 211.f, wy * 0.11f + 5.f);
+                        cutT = cut - 0.08f;
+                    }
+                }
+                P[id(x, y)] = val > cutT;
+                if (!groundOk(x, y) || K(x, y) != 0 || solid[y][x] || x < 5 || y < 5 || x >= MW - 5 || y >= MH - 6 || (mesas && wadi[y][x] >= 128)) bad[id(x, y)] = 1;
             }
         auto smooth = [&]() {
             tmp = P;
@@ -985,7 +1526,11 @@ inline void World::generateMap(int map) {
             for (auto& cells : cs) {
                 int x0 = MW, x1 = 0, y0 = MH, y1 = 0;
                 for (int c : cells) { x0 = std::min(x0, c % MW); x1 = std::max(x1, c % MW); y0 = std::min(y0, c / MW); y1 = std::max(y1, c / MW); }
-                if ((int)cells.size() < tune.sPlatMin || x1 - x0 < 3 || y1 - y0 < 2) {
+                int butte = 0;  // a piece cut from the butte field may be small: a pillar of rock a few tiles across is the point of it
+                if (platVar > 0.01f)
+                    for (int c : cells) butte += mty[c] == 1;
+                const int minA = (mesas || platVar > 0.01f) ? (butte * 2 > (int)cells.size() ? 40 : std::max(tune.sPlatMin, mesas ? 80 : 64)) : tune.sPlatMin;
+                if ((int)cells.size() < minA || x1 - x0 < 3 || y1 - y0 < 2) {
                     for (int c : cells) P[c] = 0;
                     ch = true;
                 }
@@ -1001,7 +1546,7 @@ inline void World::generateMap(int map) {
                     bool ok = true;
                     for (int k = 1; k <= 2 && ok; k++) {
                         const int yy = y + k;
-                        ok = inMap(x, yy) && !inRing(x, yy) && !P[id(x, yy)] && (tile[yy][x] == T_SNOW || tile[yy][x] == T_SNOWP) && !solid[yy][x] && K(x, yy) == 0 && !pt[id(x, yy)];
+                        ok = inMap(x, yy) && !inRing(x, yy) && !P[id(x, yy)] && groundOk(x, yy) && !solid[yy][x] && K(x, yy) == 0 && !pt[id(x, yy)];
                     }
                     if (ok && inMap(x, y + 3) && P[id(x, y + 3)]) ok = false;  // another plateau does not start right at the foot of a face: a tile of plain ground between them
                     if (!ok) P[id(x, y)] = 0, ch = true;
@@ -1039,6 +1584,44 @@ inline void World::generateMap(int map) {
         // Laying is done in up to four attempts. After each one the plateaus are walked with the game's own collision test (8 px cells, a 4 px body) from the foot of
         // every ramp; a piece of top that cannot be reached that way (a one-tile pinch between two arms, say, where the lip strips and a rock face leave no room) is
         // taken off the shape and the laying starts again from the snapshot below. The tile-level reach check inside an attempt cannot see pinches like that.
+        const float slotK = mesas ? tune.dSlot : plateaus ? tune.sGorge : 0.f;
+        if (slotK > 0.01f) {
+            // slot canyons (on the snow: frozen gorges with an ice floor): a narrow corridor (two or three tiles wide, straight, north to south) cut clean through a broad mesa or a ridge, so it falls into two
+            // pieces with a canyon between them. It never leaves a half under 90 tiles or nine columns wide, or a corridor under six tiles long, the odds follow tune.dSlot, and every
+            // choice is the tile hash (no random numbers). The two walls are the lips of the halves; the floor is ground, so the hunter can walk through.
+            std::vector<std::vector<int>> cs;
+            components(cs);
+            for (const auto& cells : cs) {
+                int x0 = MW, x1 = 0, y0 = MH, y1 = 0;
+                for (int c : cells) { x0 = std::min(x0, c % MW); x1 = std::max(x1, c % MW); y0 = std::min(y0, c / MW); y1 = std::max(y1, c / MW); }
+                const int area = (int)cells.size();
+                if (area < 240 || x1 - x0 < 23 || y1 - y0 < 6) continue;  // (wide enough that both halves stay broad: a slot through a narrow mesa leaves two fence posts)
+                if ((float)(hash2(x0, y0, S + 8399u) & 255u) / 255.f > 0.80f * slotK) continue;
+                std::vector<int> colN(MW, 0);
+                for (int c : cells) colN[c % MW]++;
+                const int nslot = area >= 520 && x1 - x0 >= 30 ? 2 : 1;
+                std::vector<int> taken;
+                for (int tries = 0; tries < 24 && (int)taken.size() < nslot; tries++) {
+                    const uint32_t h = hash2(x0 + tries, y0, S + 8401u + (uint32_t)taken.size() * 17u);
+                    const int w = 2 + (int)((h >> 4) & 1u);
+                    const int xs = x0 + 9 + (int)(h % (uint32_t)std::max(1, x1 - x0 - 18 - w));
+                    bool ok = xs + w < MW;
+                    for (int t : taken) ok = ok && abs(t - xs) >= 10;
+                    for (int dx = 0; dx < w && ok; dx++) ok = colN[xs + dx] >= 6;
+                    int left = 0, right = 0;
+                    for (int c : cells) { left += c % MW < xs; right += c % MW >= xs + w; }
+                    if (!ok || left < 90 || right < 90) continue;
+                    for (int c : cells)
+                        if (c % MW >= xs && c % MW < xs + w) P[c] = 0;
+                    taken.push_back(xs);
+                }
+            }
+            for (int rp = 0; rp < 5; rp++) {
+                stabilise();
+                if (!runCut()) break;
+            }
+            stabilise();
+        }
         const std::vector<uint8_t> tileSnap(&tile[0][0], &tile[0][0] + (size_t)MW * MH), keepSnap = keep;
         for (int attempt = 0; attempt < 4; attempt++) {
             if (attempt > 0) {  // back to the ground as it was before the first laying, with the shape as it now stands
@@ -1053,11 +1636,12 @@ inline void World::generateMap(int map) {
                 stabilise();
             }
             // lay it: the plateau's tiles, then the face under every bottom edge
-            std::vector<uint8_t> orig(N, 0), openedK(N, 0);
+            std::vector<uint8_t> orig(N, 0), openedK(N, 0), origTop(N, 255);
             for (int y = 0; y < MH; y++)
                 for (int x = 0; x < MW; x++)
                     if (P[id(x, y)]) {
                         plat[y][x] = 1;
+                        if (mesas && tile[y][x] != T_SAND) origTop[id(x, y)] = tile[y][x], tile[y][x] = T_SAND;  // a mesa's top is flat bare sandstone (drawn as such)
                         if (K(x, y) == 0) K(x, y) = 2, openedK[id(x, y)] = 1;  // the top of a plateau stays open: no trees or rocks to split it (the hunter walks it end to end)
                     }
             for (int y = 0; y < MH - 3; y++)
@@ -1082,6 +1666,7 @@ inline void World::generateMap(int map) {
                 for (int c : cells) {
                     P[c] = 0;
                     plat[c / MW][c % MW] = 0;
+                    if (origTop[c] != 255) tile[c / MW][c % MW] = origTop[c];
                     if (openedK[c]) K(c % MW, c / MW) = 0;
                 }
             };
@@ -1112,7 +1697,7 @@ inline void World::generateMap(int map) {
                 for (const Cand& c : got) {
                     for (int k = 1; k <= 2; k++)
                         for (int dx = 0; dx < 2; dx++) {
-                            tile[c.y + k][c.x + dx] = T_SNOWP;
+                            tile[c.y + k][c.x + dx] = mesas ? (uint8_t)T_SAND : (uint8_t)T_SNOWP;
                             plat[c.y + k][c.x + dx] = 2;
                             K(c.x + dx, c.y + k) = 2;
                         }
@@ -1192,6 +1777,65 @@ inline void World::generateMap(int map) {
                         if (open && !got) P[id(x, y)] = 0, cut = true;
                     }
                 if (!cut || attempt == 3) break;
+            }
+        }
+        if (mesas) {  // the tops, how deep each tile lies inside its top, and the dune light dropped from what is now rock
+            components(mesaComps);
+            mesaDep.assign(N, 0);
+            for (const auto& cells : mesaComps)
+                for (int c : cells) {
+                    const int x = c % MW, y = c / MW;
+                    int d = 7;
+                    for (int rr = 1; rr <= 6 && d == 7; rr++)
+                        for (int dy = -rr; dy <= rr && d == 7; dy++)
+                            for (int dx = -rr; dx <= rr; dx++)
+                                if (!inMap(x + dx, y + dy) || plat[y + dy][x + dx] != 1) { d = rr; break; }
+                    mesaDep[c] = (uint8_t)d;
+                }
+            for (int y = 1; y < MH - 1; y++)
+                for (int x = 1; x < MW - 1; x++)
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++)
+                            if (plat[y + dy][x + dx] != 0 || tile[y + dy][x + dx] == T_CLIFF) clearTone(x, y);
+            // the floor of a canyon (a slot cut through a mesa, or a narrow gap between two): a dry bed of cracked mud runs down it, as the runoff off the tops does,
+            // and nothing grows or stands in it
+            if (tune.dSlot > 0.01f && tune.dWashN > 0.01f) {  // (with the riverbeds off, no bed in the canyons either)
+                std::vector<int> fl;
+                for (int y = 3; y < MH - 3; y++)
+                    for (int x = 3; x < MW - 3; x++)
+                        if (slotFloor(x, y) && K(x, y) != 3) fl.push_back(id(x, y));
+                for (int c : fl) {
+                    // a rock or stand that a slot cut has caught: it goes (the floor must stay open for the hunter, and the repair pass keeps everything reachable)
+                    if (solid[c / MW][c % MW]) {
+                        const int fx = c % MW, fy = c / MW;
+                        props.erase(std::remove_if(props.begin(), props.end(), [&](const Prop& p) { const int px = (int)(p.x / TS), py = (int)(p.y / TS); return std::abs(px - fx) <= 1 && std::abs(py - fy) <= 1 && K(px, py) != 3; }), props.end());
+                        solid[fy][fx] = false;
+                    }
+                }
+                for (int c : fl) {
+                    const int x = c % MW, y = c / MW;
+                    wadi[y][x] = 255;
+                    tile[y][x] = T_SAND;
+                    K(x, y) = 2;
+                    clearTone(x, y);
+                }
+            }
+        }
+        if (!mesas && plateaus && tune.sGorge > 0.01f) {  // a frozen gorge: the floor between two walls (a slot cut through a plateau, or a narrow gap between two) is a sheet of ice, clear of everything that grows
+            std::vector<int> fl;
+            for (int y = 3; y < MH - 3; y++)
+                for (int x = 3; x < MW - 3; x++)
+                    if (slotFloor(x, y) && K(x, y) != 3 && (tile[y][x] == T_SNOW || tile[y][x] == T_SNOWP)) fl.push_back(id(x, y));
+            for (int c : fl) {
+                const int fx = c % MW, fy = c / MW;
+                if (solid[fy][fx]) {
+                    props.erase(std::remove_if(props.begin(), props.end(), [&](const Prop& p) { const int px = (int)(p.x / TS), py = (int)(p.y / TS); return std::abs(px - fx) <= 1 && std::abs(py - fy) <= 1 && K(px, py) != 3; }), props.end());
+                    solid[fy][fx] = false;
+                }
+            }
+            for (int c : fl) {
+                tile[c / MW][c % MW] = T_ICE;
+                K(c % MW, c / MW) = 2;
             }
         }
         for (size_t i = 0; i < decor.size();) {  // nothing lies on a face or a ramp
@@ -1296,36 +1940,53 @@ inline void World::generateMap(int map) {
                 }
                 switch (map) {
                     case B_DESERT: {
+                        // v2: what grows and lies where follows the zones. Dune seas are nearly bare (a few tufts that hold the sand); cacti and dry bush
+                        // gather on the hardpan flats and along the dry washes; the badlands are strewn with rock and scree. The same draws are made in the
+                        // same order either way, so only the odds change.
+                        DesZ dz{0.f, 0.f, 0.f, 0.f};
+                        DesStand st{4, 0.f};
+                        if (dv2) dz = desertZone(tx, ty), st = desertStand(tx, ty, dz);
                         float pc = t == T_SAND ? 0.011f : (t == T_DUNE ? 0.004f : 0.f);
+                        if (dv2) pc = t == T_STONE ? 0.f : cl((0.002f + 0.012f * dz.flat + 0.004f * dz.rock + 0.028f * dz.wash) * (t == T_DUNE ? 0.35f : 1.f) * standFac(st, 0), 0.f, 0.12f);
+                        const bool bed = dv2 && wadi[ty][tx] >= 128;  // the floor of a dry riverbed: its banks grow the plants, the bed itself stays clear
+                        if (bed) pc *= 0.1f;
                         if (r.chance(pc)) {
                             tileProp(r.chance(0.55f) ? P_CACTUS0 : P_CACTUS1, tx, ty);
                             break;
                         }
-                        if (r.chance(t == T_STONE ? 0.035f : 0.008f)) {
+                        float pr = t == T_STONE ? 0.035f : 0.008f;
+                        if (dv2 && t != T_STONE) pr = (0.0025f + 0.018f * dz.rock) * standFac(st, 2);
+                        if (bed) pr = 0.f;
+                        if (r.chance(pr)) {
                             const float rr = r.f();  // tiny (hand-mined), small, and now the odd large desert rock
                             rockProp(rr < 0.45f ? P_SANDROCK0 : rr < 0.85f ? P_SANDROCK1 : P_SANDBOULDER, tx, ty);
                             break;
                         }
-                        if (r.chance(0.006f)) {  // decor rocks: scenery only, cannot be mined
+                        if (r.chance(dv2 ? (0.003f + 0.010f * dz.rock) * standFac(st, 2) : 0.006f)) {  // decor rocks: scenery only, cannot be mined
                             addDecor(D_DROCK0 + r.irange(0, 3), dx(), dy());
                             break;
                         }
-                        if (r.chance(0.035f)) addDecor(D_DRYBUSH, dx(), dy());
-                        else if (r.chance(0.05f)) addDecor(D_SANDTUFT, dx(), dy());
+                        if (r.chance(dv2 ? cl(0.010f + 0.040f * dz.flat + 0.10f * dz.wash, 0.f, 0.2f) * (1.f - 0.8f * dz.dune) * standFac(st, 1) : 0.035f)) addDecor(D_DRYBUSH, dx(), dy());
+                        else if (r.chance(dv2 ? cl((0.03f + 0.05f * dz.dune) * standFac(st, 3), 0.f, 0.4f) : 0.05f)) addDecor(D_SANDTUFT, dx(), dy());
                         else if (r.chance(0.0035f)) addDecor(D_SKULL, dx(), dy());
-                        else if (r.chance(0.012f)) addDecor(D_PEBBLES, dx(), dy());
+                        else if (r.chance(dv2 ? (0.006f + 0.014f * dz.rock + 0.008f * dz.flat) * (0.5f + 0.5f * standFac(st, 2)) : 0.012f)) addDecor(D_PEBBLES, dx(), dy());
                         break;
                     }
                     case B_SWAMP: {
+                        // v2: dead-wood stands in the hummock forest, reed beds round the lagoons and in the mire, fungus patches under the dead trees, bubbling mud in
+                        // the open mire. The same draws are made in the same order either way, so only the odds change.
+                        SwZ sz{0.f, 0.f, 1.f};
+                        SwStand sst{4, 0.f};
+                        if (wv2) sz = swampZone(tx, ty), sst = swampStand(tx, ty, sz);
                         bool nearWater = tile[ty][tx - 1] == T_MURK || tile[ty][tx + 1] == T_MURK || tile[ty - 1][tx] == T_MURK || tile[ty + 1][tx] == T_MURK ||
                                          tile[ty][tx - 1] == T_BOG || tile[ty][tx + 1] == T_BOG || tile[ty - 1][tx] == T_BOG || tile[ty + 1][tx] == T_BOG;
                         if (t == T_MURK) {
-                            if (r.chance(0.012f)) tileProp(P_DEADTREE1, tx, ty);
-                            else if (r.chance(0.16f)) addDecor(r.chance(0.35f) ? D_REEDS1 : D_REEDS0, fx + r.range(3, 13), fy + r.range(8, 15));
-                            else if (r.chance(0.07f)) addDecor(D_LILY, dx(), dy());
+                            if (r.chance(wv2 ? 0.006f + 0.02f * sz.forest : 0.012f)) tileProp(P_DEADTREE1, tx, ty);
+                            else if (r.chance(wv2 ? cl((0.04f + 0.10f * sz.lagoon + 0.06f * sz.mire) * swFac(sst, 1), 0.f, 0.45f) : 0.16f)) addDecor(r.chance(0.35f) ? D_REEDS1 : D_REEDS0, fx + r.range(3, 13), fy + r.range(8, 15));
+                            else if (r.chance(wv2 ? 0.02f + 0.07f * sz.lagoon + 0.03f * sz.mire : 0.07f)) addDecor(D_LILY, dx(), dy());
                             break;
                         }
-                        if (r.chance(t == T_DARK ? 0.07f : 0.04f)) {
+                        if (r.chance(wv2 ? cl((0.012f + 0.075f * sz.forest + 0.008f * sz.mire + (t == T_DARK ? 0.015f : 0.f)) * swFac(sst, 0), 0.f, 0.3f) : (t == T_DARK ? 0.07f : 0.04f))) {
                             tileProp(r.chance(0.5f) ? P_DEADTREE0 : P_DEADTREE1, tx, ty);
                             break;
                         }
@@ -1334,11 +1995,11 @@ inline void World::generateMap(int map) {
                             solid[ty][tx] = true;
                             break;
                         }
-                        if (t == T_DARK && r.chance(0.06f)) addDecor(D_BUSH0 + r.irange(0, 1), fx + 8.f, fy + 15.f);
-                        else if (nearWater && r.chance(0.22f)) addDecor(r.chance(0.3f) ? D_REEDS1 : D_REEDS0, fx + r.range(3, 13), fy + r.range(8, 15));
-                        else if (r.chance(0.035f)) addDecor(D_REEDS0, fx + r.range(3, 13), fy + r.range(8, 15));
-                        else if (t == T_MUD && r.chance(0.025f)) addDecor(D_BUBBLES, dx(), dy());
-                        else if (t == T_DARK && r.chance(0.035f)) addDecor(D_MUSHROOM, dx(), dy());
+                        if (t == T_DARK && r.chance(wv2 ? 0.02f + 0.07f * sz.forest : 0.06f)) addDecor(D_BUSH0 + r.irange(0, 1), fx + 8.f, fy + 15.f);
+                        else if (nearWater && r.chance(wv2 ? cl(0.22f * swFac(sst, 1), 0.f, 0.5f) : 0.22f)) addDecor(r.chance(0.3f) ? D_REEDS1 : D_REEDS0, fx + r.range(3, 13), fy + r.range(8, 15));
+                        else if (r.chance(wv2 ? cl((0.008f + 0.03f * sz.mire) * swFac(sst, 1), 0.f, 0.3f) : 0.035f)) addDecor(D_REEDS0, fx + r.range(3, 13), fy + r.range(8, 15));
+                        else if (t == T_MUD && r.chance(wv2 ? cl((0.008f + 0.045f * sz.mire) * swFac(sst, 3), 0.f, 0.3f) : 0.025f)) addDecor(D_BUBBLES, dx(), dy());
+                        else if (t == T_DARK && r.chance(wv2 ? cl((0.012f + 0.06f * sz.forest) * swFac(sst, 2), 0.f, 0.4f) : 0.035f)) addDecor(D_MUSHROOM, dx(), dy());
                         else if (t == T_DARK && r.chance(0.09f)) addDecor(D_TUFT, dx(), dy());
                         break;
                     }
@@ -1354,6 +2015,7 @@ inline void World::generateMap(int map) {
                         // dense forest: thick stands; open ground: a few lone trees; rocky outcrops: almost none
                         float pTree = (0.012f + 0.30f * cl((ff - 0.5f) / 0.2f, 0, 1)) * cl(1.f + (-0.8f + 1.3f * z.forest - 0.45f * z.rock), 0.1f, 3.f) + 0.12f * z.forest;
                         pTree = cl(pTree, 0.f, 0.40f);
+                        if (sv2) pTree *= 1.f - 0.45f * coldAt(tx, ty);  // thinner in the cold: the trees give out towards the far corners
                         if (r.chance(pTree)) {
                             tileProp(r.chance(0.82f) ? P_SNOWPINE : P_BARETREE, tx, ty);
                             break;
@@ -1393,17 +2055,27 @@ inline void World::generateMap(int map) {
                     default: {  // mountains
                         float ff = fbm(tx * 0.06f, ty * 0.06f, S + 405);
                         bool meadow = t != T_STONE;
+                        // v2: pine groves on the meadows and scree edges, boulder fields under the crags, loose scree on the slopes, flower meadows in the grass
+                        MtZ mz{0.f, 0.f, 0.f, 0.f};
+                        MtStand mst{4, 0.f};
+                        if (mv2) {
+                            mz = mountainZone(tx, ty), mst = mountainStand(tx, ty, mz);
+                            float qx = (float)tx, qy = (float)ty;
+                            mZWarp.DomainWarp(qx, qy);
+                            ff = fn01(mTree, qx, qy);
+                        }
                         float pPine = meadow ? 0.07f + 0.15f * cl((ff - 0.5f) / 0.2f, 0, 1) : (ff > 0.55f ? 0.03f : 0.004f);
+                        if (mv2) pPine = cl(pPine * (0.25f + 0.75f * mtFac(mst, 0)) * (1.f - 0.6f * mz.crag), 0.f, 0.4f);
                         if (r.chance(pPine)) {
                             tileProp(P_PINE, tx, ty);
                             break;
                         }
-                        if (!meadow && r.chance(0.011f)) {
+                        if (!meadow && r.chance(mv2 ? cl((0.003f + 0.03f * mz.crag) * mtFac(mst, 1), 0.f, 0.12f) : 0.011f)) {
                             rockProp(P_BOULDER, tx, ty);
                             break;
                         }
-                        if (!meadow && r.chance(0.06f)) addDecor(D_GRAVEL, dx(), dy());
-                        else if (r.chance(0.045f)) addDecor(D_ALPINE, dx(), dy());
+                        if (!meadow && r.chance(mv2 ? cl((0.02f + 0.10f * mz.scree + 0.04f * mz.crag) * mtFac(mst, 2), 0.f, 0.4f) : 0.06f)) addDecor(D_GRAVEL, dx(), dy());
+                        else if (r.chance(mv2 ? cl((0.015f + 0.05f * mz.meadow) * mtFac(mst, 3), 0.f, 0.3f) : 0.045f)) addDecor(D_ALPINE, dx(), dy());
                         else if (meadow && r.chance(0.08f)) addDecor(D_TUFT, dx(), dy());
                         else if (meadow && r.chance(0.04f)) addDecor(r.irange(0, 2), dx(), dy());
                         // alpine cushions on the meadow, dead twig clumps on the scree: their own per-tile hash, pushed directly, so the shared
@@ -1621,12 +2293,131 @@ inline void World::generateMap(int map) {
             // the big lakes (see the ground stage) and the landmarks: ponds keep well clear of them
             const float lkc[5][4] = {{60, 40, 11, 6}, {190, 50, 9, 5}, {30, 110, 8, 4.5f}, {160, 20, 7, 4}, {200, 140, 10, 5.5f}};
             const float keep[4][3] = {{(float)hx, (float)hy, 17.f}, {(float)fx, (float)fy, 30.f}, {(float)cx, (float)cy, 12.f}, {60.f, 47.f, 8.f}};
+            // the great lake: one big sheet of ice per seed, in the open country away from the hut, the landmarks and the trails. Forty-eight candidate sites (tile hash) are scored by
+            // how much of the lake's outline is free snow (a trail, a ridge or a plateau in the way spoils it) and the best one is frozen; nothing is made if none is clear enough
+            if (sv2 && tune.sBigLake > 0.01f && !(genOff & GEN_FIXED_LANDMARKS)) {
+                greatLake = 0;
+                float bestScore = -1.f, bcx = 0, bcy = 0, brx = 0, bry = 0;
+                for (int attempt = 0; attempt < 2 && bestScore < 0.86f; attempt++)  // (nothing clear enough at full size: a smaller lake)
+                for (int tries = 0; tries < 48; tries++) {
+                    const uint32_t h = hash2(tries, 91, S + 6601u);
+                    const float rx = (23.f + (float)(h >> 20 & 7u)) * tune.sBigLake * (attempt ? 0.78f : 1.f), ry = rx * (0.40f + (float)(h >> 24 & 7u) * 0.015f);
+                    const float x0 = rx + 16.f, y0 = ry + 16.f, xr = MW - 2.f * x0, yr = MH - 2.f * y0;
+                    if (xr < 8.f || yr < 8.f) continue;
+                    const float pcx = x0 + (float)(h % 1000u) / 1000.f * xr, pcy = y0 + (float)(hash2(tries, 92, S + 6602u) % 1000u) / 1000.f * yr;
+                    bool clear = true;
+                    for (auto& l : keep) clear = clear && hypotf(pcx - l[0], pcy - l[1]) > l[2] + rx * 0.8f + 3.f;
+                    for (auto& l : lkc) clear = clear && (pcx - l[0]) * (pcx - l[0]) / ((l[2] + rx + 3.f) * (l[2] + rx + 3.f)) + (pcy - l[1]) * (pcy - l[1]) / ((l[3] + ry + 3.f) * (l[3] + ry + 3.f)) > 1.f;
+                    if (!clear) continue;
+                    const SnowZ z = snowZone((int)pcx, (int)pcy);
+                    if (z.forest > 0.4f) continue;
+                    int inside = 0, free = 0;
+                    for (int y = (int)(pcy - ry - 4); y <= (int)(pcy + ry + 4); y++)
+                        for (int x = (int)(pcx - rx - 4); x <= (int)(pcx + rx + 4); x++) {
+                            if (!inMap(x, y)) continue;
+                            const float ox = x + sLake.GetNoise((float)x, (float)y) * tune.sLakeAmp * 1.8f, oy = y + sLake.GetNoise(x + 211.f, y - 97.f) * tune.sLakeAmp * 1.8f;
+                            const float wdx = (ox - pcx) / rx, wdy = (oy - pcy) / ry;
+                            if (wdx * wdx + wdy * wdy + sLakeJit.GetNoise((float)x, (float)y) * 0.12f >= 1.f) continue;
+                            inside++;
+                            free += icable(x, y);
+                        }
+                    if (inside < 400) continue;
+                    const float score = (float)free / (float)inside - 0.12f * z.forest - 0.10f * z.rock;
+                    if (score > bestScore) bestScore = score, bcx = pcx, bcy = pcy, brx = rx, bry = ry;
+                }
+                if (bestScore >= 0.86f) {
+                    int made = 0;
+                    for (int y = (int)(bcy - bry - 4); y <= (int)(bcy + bry + 4); y++)
+                        for (int x = (int)(bcx - brx - 4); x <= (int)(bcx + brx + 4); x++) {
+                            if (!inMap(x, y)) continue;
+                            const float ox = x + sLake.GetNoise((float)x, (float)y) * tune.sLakeAmp * 1.8f, oy = y + sLake.GetNoise(x + 211.f, y - 97.f) * tune.sLakeAmp * 1.8f;
+                            const float wdx = (ox - bcx) / brx, wdy = (oy - bcy) / bry;
+                            if (wdx * wdx + wdy * wdy + sLakeJit.GetNoise((float)x, (float)y) * 0.12f >= 1.f || !icable(x, y)) continue;
+                            freeze(x, y);
+                            made++;
+                        }
+                    greatLake = made > 0 ? 1 : 0;
+                    greatLakeBox[0] = bcx, greatLakeBox[1] = bcy, greatLakeBox[2] = brx, greatLakeBox[3] = bry;
+                    // the FROZEN LAKE landmark is this lake (the old fixed lake stays as a plain lake): its marker stands on the bank on the hub's side, where the
+                    // lake is first met on the way in. When no bank tile is free the landmark keeps the old lake.
+                    if (made > 0) {
+                        // a trail from the bank to the nearest trail: the cheapest way over open snow (a little noise in the cost bends it), round trees, rocks, cliffs, ice and
+                        // the plateaus; two tiles wide like the other trails. Nothing is carved when no way is found.
+                        auto open = [&](int x, int y) {
+                            return inMap(x, y) && !inRing(x, y) && !solid[y][x] && K(x, y) != 3 && plat[y][x] == 0 && (tile[y][x] == T_SNOW || tile[y][x] == T_SNOWP) && !slotFloor(x, y);
+                        };
+                        auto lakeTrail = [&](int lx, int ly) {
+                            std::vector<float> dist((size_t)MW * MH, 1e30f);
+                            std::vector<int> from((size_t)MW * MH, -1);
+                            typedef std::pair<float, int> QI;
+                            std::priority_queue<QI, std::vector<QI>, std::greater<QI>> pq;
+                            dist[(size_t)ly * MW + lx] = 0.f;
+                            pq.push({0.f, ly * MW + lx});
+                            int end = -1;
+                            while (!pq.empty()) {
+                                const QI cur = pq.top();
+                                pq.pop();
+                                const int cx0 = cur.second % MW, cy0 = cur.second / MW;
+                                if (cur.first > dist[cur.second] || cur.first > 260.f) continue;
+                                if (K(cx0, cy0) == 1) { end = cur.second; break; }
+                                for (int dy = -1; dy <= 1; dy++)
+                                    for (int dx = -1; dx <= 1; dx++) {
+                                        if (!dx && !dy) continue;
+                                        const int nx = cx0 + dx, ny = cy0 + dy;
+                                        if (!(open(nx, ny) || (inMap(nx, ny) && K(nx, ny) == 1 && !solid[ny][nx]))) continue;
+                                        const float nc = cur.first + ((dx && dy) ? 1.41f : 1.f) * (1.f + 0.7f * (float)(hash2(nx, ny, S + 6611u) & 255u) / 255.f);
+                                        if (nc < dist[(size_t)ny * MW + nx]) dist[(size_t)ny * MW + nx] = nc, from[(size_t)ny * MW + nx] = cur.second, pq.push({nc, ny * MW + nx});
+                                    }
+                            }
+                            if (end < 0) return false;
+                            for (int at = end; at >= 0; at = from[at]) {
+                                const int px = at % MW, py = at / MW;
+                                for (int a2 = 0; a2 < 2; a2++)
+                                    for (int b2 = 0; b2 < 2; b2++)
+                                        if (open(px + a2, py + b2)) {
+                                            tile[py + b2][px + a2] = T_SNOWP;
+                                            snowTrail[py + b2][px + a2] = 1;
+                                            K(px + a2, py + b2) = 1;
+                                        }
+                            }
+                            return true;
+                        };
+                        const float hdx = (float)MD.hubTx - bcx, hdy = (float)MD.hubTy - bcy;
+                        const float base = atan2f(hdy, hdx);
+                        bool placedLm = false;
+                        for (int k = 0; k < 17 && !placedLm; k++) {  // (the ray towards the hub first, then to either side of it)
+                            const float a = base + (float)((k + 1) / 2) * (k & 1 ? 0.2f : -0.2f);
+                            const float ux = cosf(a), uy = sinf(a);
+                            int ex = -1, ey = -1;
+                            for (float t = 0.f; t < brx + 8.f; t += 0.5f) {  // outwards from the centre to the last ice tile on this ray, then two tiles on
+                                const int x = (int)lroundf(bcx + ux * t), y = (int)lroundf(bcy + uy * t);
+                                if (inMap(x, y) && tile[y][x] == T_ICE) ex = x, ey = y;
+                                else if (ex >= 0 && t > 2.f && hypotf((float)(x - ex), (float)(y - ey)) >= 2.f) {
+                                    int dry = 0;  // a real bank, not a bare strip inside the lake's outline: most of the 7 x 7 tiles round it are not ice
+                                    for (int yy = y - 3; yy <= y + 3; yy++)
+                                        for (int xx = x - 3; xx <= x + 3; xx++) dry += inMap(xx, yy) && tile[yy][xx] != T_ICE;
+                                    if (dry >= 30 && open(x, y) && lakeTrail(x, y)) {
+                                        for (auto& l : landmarks)
+                                            if (!strcmp(l.name, "FROZEN LAKE")) l.x = x * TS + 8.f, l.y = y * TS + 8.f;
+                                        placedLm = true;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    for (int k = 0; k < 9 && made > 0; k++) {  // crystals on the bank, here and there
+                        const float a = (float)k / 9.f * 6.2832f + (float)(hash2(k, 93, S + 6603u) & 63u) * 0.02f;
+                        crystals((int)lroundf(bcx + cosf(a) * (brx + 2.4f)), (int)lroundf(bcy + sinf(a) * (bry + 2.4f)), hash2(k, 94, S + 6604u));
+                    }
+                }
+            }
             // ponds: one candidate per 34 x 28 tile cell, about a third of them made, the open country preferred
             for (int gy = 0; gy < 6; gy++)
                 for (int gx = 0; gx < 7; gx++) {
                     const uint32_t h = hash2(gx, gy, S + 6501u);
-                    if (h % 10u >= 6u) continue;
                     const float pcx = gx * 34.f + 17.f + (float)(h >> 4 & 15u) - 8.f, pcy = gy * 28.f + 14.f + (float)(h >> 8 & 15u) - 8.f;
+                    if (h % 10u >= (uint32_t)(5.f + 4.f * coldAt((int)pcx, (int)pcy))) continue;  // (about half of the cells near the hut, nine in ten in the far cold)
                     const float prx = 2.7f + (float)(h >> 12 & 7u) * 0.3f, pry = prx * (0.62f + (float)(h >> 16 & 3u) * 0.06f);
                     bool clear = true;
                     for (auto& l : lkc) clear = clear && (pcx - l[0]) * (pcx - l[0]) / ((l[2] + prx + 4.f) * (l[2] + prx + 4.f)) + (pcy - l[1]) * (pcy - l[1]) / ((l[3] + pry + 4.f) * (l[3] + pry + 4.f)) > 1.f;
@@ -2193,7 +2984,121 @@ inline void World::generateMap(int map) {
             }
     };
     // patch counts are the original biome's, scaled to the size of one map; rarer things are sparser and need better tools
-    if (map == B_DESERT) {
+    if (map == B_DESERT && dv2) {
+        // the zones decide where each resource is found: cactus on the flats and washes, herbs in the washes and on the flats, drywood in the washes and
+        // on the dune seas' edge (what the wind has left), copper in the badlands (on the bare rock or on the scree beside it)
+        scatter(RN_CACTUS, 32, [&](int x, int y) {
+            const DesZ z = desertZone(x, y);
+            if ((tile[y][x] != T_SAND && tile[y][x] != T_DUNE) || z.flat + z.wash <= 0.55f) return false;
+            const DesStand st = desertStand(x, y, z);
+            return (st.type == 0 && st.core > 0.25f) || z.wash > 0.6f;  // the harvestable cacti grow in the groves and along the washes
+        });
+        scatter(RN_DESERT_HERB, 28, [&](int x, int y) { const DesZ z = desertZone(x, y); return (tile[y][x] == T_SAND || tile[y][x] == T_STONE) && z.wash + 0.5f * z.flat > 0.35f; });
+        scatter(RN_DRYWOOD, 28, [&](int x, int y) { const DesZ z = desertZone(x, y); return (tile[y][x] == T_SAND || tile[y][x] == T_DUNE) && z.wash + 0.6f * z.dune > 0.4f; }, 5.f);
+        scatter(RN_COPPER, 22, [&](int x, int y) {
+            if (tile[y][x] != T_SAND && tile[y][x] != T_STONE) return false;
+            if (desertZone(x, y).rock <= 0.35f) return false;
+            for (int dy = -4; dy <= 4; dy++)  // beside bare rock: it is an outcrop's ore, not a nugget in the open sand
+                for (int dx = -4; dx <= 4; dx++)
+                    if (inMap(x + dx, y + dy) && tile[y + dy][x + dx] == T_STONE) return true;
+            return false;
+        });
+        // copper up on the mesas: the broader the top, the more (one from 80 tiles, two from 200, three from 400), on the middle ground (the tile hash only decides which)
+        for (const auto& cells : mesaComps) {
+            const int want = (int)cells.size() >= 400 ? 3 : (int)cells.size() >= 200 ? 2 : (int)cells.size() >= 80 ? 1 : 0;
+            struct C { int x, y; uint32_t h; };
+            std::vector<C> cand;
+            for (int c : cells) {
+                const int x = c % MW, y = c / MW;
+                if (mesaDep[c] >= 2 && mesaDep[c] <= 4 && !solid[y][x] && K(x, y) == 2 && !tileSolid(tile[y][x])) cand.push_back({x, y, hash2(x, y, S + 8160u)});
+            }
+            std::sort(cand.begin(), cand.end(), [](const C& a, const C& b) { return a.h < b.h; });
+            int made = 0;
+            for (const C& c : cand) {
+                if (made >= want) break;
+                const float nx = c.x * TS + 8.f, ny = c.y * TS + 12.f;
+                if (!farFromNodes(nx, ny, 6.f * TS)) continue;
+                nodes.push_back({RN_COPPER, nx, ny, (c.h & 0xFFFFu) / 65535.f * 6.28f});
+                solid[c.y][c.x] = true;
+                made++;
+            }
+        }
+        // what grows and lies on the mesa tops (kept bare while they were laid): scrub rooted in the cracks, tufts, loose pebbles and now and then a bleached skull,
+        // and on the broad ones a lookout ruin, four column stumps and a broken back wall round a patch of floor, left by whoever once watched the road from up
+        // there. The scatter is the tile hash (no random numbers), so nothing else on the map moves; the ruin keeps one clear tile all round, inside the top.
+        for (const auto& cells : mesaComps) {
+            for (int c : cells) {
+                const int x = c % MW, y = c / MW;
+                if (mesaDep[c] < 2 || solid[y][x]) continue;
+                const float u = (float)(hash2(x, y, S + 8301u) & 0xFFFFu) / 65535.f;
+                if (u >= 0.034f) continue;
+                const uint32_t h2 = hash2(x, y, S + 8303u);
+                const int kind = u < 0.013f ? D_SANDTUFT : u < 0.022f ? D_DRYBUSH : u < 0.030f ? D_PEBBLES : (mesaDep[c] >= 3 ? D_SKULL : D_PEBBLES);
+                decor.push_back({kind, x * TS + 4.f + (float)(h2 & 7u), y * TS + 5.f + (float)((h2 >> 8) & 7u), (float)(h2 >> 16) / 65535.f * 6.28f});
+            }
+            if ((int)cells.size() >= 200 && (hash2(cells[0] % MW, cells[0] / MW, S + 8331u) & 255u) < 180u) {
+                // a rain pool: a hollow in the slickrock where the last storm still stands, two or three tiles of clear shallow water (wade, a little slower) with a
+                // wet bank and a few green tufts round it. Well inside the top (every tile within three of the pool is top, free and bare).
+                struct Pool { int x, y; uint32_t h; };
+                std::vector<Pool> pools;
+                for (int c : cells) {
+                    const int x = c % MW, y = c / MW;
+                    if (mesaDep[c] < 3) continue;
+                    bool ok = true;
+                    for (int dy = -3; dy <= 4 && ok; dy++)
+                        for (int dx = -3; dx <= 4 && ok; dx++) ok = inMap(x + dx, y + dy) && plat[y + dy][x + dx] == 1 && !solid[y + dy][x + dx] && K(x + dx, y + dy) == 2 && tile[y + dy][x + dx] == T_SAND;
+                    if (ok) pools.push_back({x, y, hash2(x, y, S + 8333u)});
+                }
+                if (!pools.empty()) {
+                    const Pool pl = *std::min_element(pools.begin(), pools.end(), [](const Pool& a, const Pool& b) { return a.h < b.h; });
+                    std::vector<std::pair<int, int>> pt2 = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+                    {  // three to five tiles: drop one corner of the 2x2, or add one tile on a side (never a block)
+                        static const int EX[4][2] = {{-1, 0}, {2, 1}, {0, 2}, {1, -1}};
+                        const uint32_t m = (pl.h >> 4) % 6u;
+                        if (m == 0u) pt2.pop_back();
+                        else if (m <= 4u) pt2.push_back({EX[m - 1][0], EX[m - 1][1]});
+                    }
+                    for (const auto& o : pt2) tile[pl.y + o.second][pl.x + o.first] = T_SHALLOW;
+                    decor.erase(std::remove_if(decor.begin(), decor.end(), [&](const Decor& d) { return fabsf(d.x - (pl.x * TS + TS)) < 3.5f * TS && fabsf(d.y - (pl.y * TS + TS)) < 3.5f * TS; }), decor.end());
+                    for (int i = 0; i < 4; i++) {
+                        const uint32_t h3 = hash2(pl.x, pl.y, S + 8340u + (uint32_t)i);
+                        const float a = (float)(h3 & 255u) / 255.f * 6.2832f;
+                        const float rx = pl.x * TS + TS + cosf(a) * (2.0f * TS + (float)((h3 >> 8) & 7u)), ry = pl.y * TS + TS + sinf(a) * (1.6f * TS + (float)((h3 >> 12) & 7u));
+                        const int tx = (int)(rx / TS), ty = (int)(ry / TS);
+                        if (inMap(tx, ty) && tile[ty][tx] == T_SAND && plat[ty][tx] == 1) decor.push_back({i < 3 ? D_SANDTUFT : D_PEBBLES, rx, ry, (float)(h3 >> 16) / 65535.f * 6.28f});
+                    }
+                }
+            }
+            if ((int)cells.size() < 150) continue;
+            struct Site { int x, y, dep; uint32_t h; };
+            std::vector<Site> sites;
+            for (int c : cells) {
+                const int x = c % MW, y = c / MW;
+                if (mesaDep[c] < 4) continue;
+                bool ok = true;
+                for (int dy = -3; dy <= 2 && ok; dy++)
+                    for (int dx = -3; dx <= 3 && ok; dx++) ok = inMap(x + dx, y + dy) && plat[y + dy][x + dx] == 1 && !solid[y + dy][x + dx] && K(x + dx, y + dy) == 2 && tile[y + dy][x + dx] == T_SAND;
+                if (ok) sites.push_back({x, y, mesaDep[c], hash2(x, y, S + 8311u)});
+            }
+            if (sites.empty()) continue;
+            const Site st = *std::min_element(sites.begin(), sites.end(), [](const Site& a, const Site& b) { return a.dep != b.dep ? a.dep > b.dep : a.h < b.h; });
+            auto stand = [&](int kind, int tx, int ty) {
+                props.push_back({kind, tx * TS + 8.f, ty * TS + 15.f, (float)(hash2(tx, ty, S + 8313u) & 0xFFFFu) / 65535.f * 6.28f});
+                solid[ty][tx] = true;
+                K(tx, ty) = 3;
+            };
+            stand(P_COLUMN, st.x - 2, st.y - 2);
+            stand(P_COLUMN, st.x + 2, st.y - 2);
+            if (st.h & 1u) stand(P_COLUMN, st.x - 2, st.y + 1);
+            if (st.h & 2u) stand(P_COLUMN, st.x + 2, st.y + 1);
+            stand(P_RUINWALL, st.x, st.y - 2);  // (the wall sprite is three tiles wide: one prop, three blocked tiles)
+            for (int i = -1; i <= 1; i += 2) { solid[st.y - 2][st.x + i] = true; K(st.x + i, st.y - 2) = 3; }
+            for (int i = 0; i < 3; i++) {
+                const uint32_t h3 = hash2(st.x, st.y, S + 8320u + (uint32_t)i);
+                decor.push_back({i == 0 ? D_SKULL : D_PEBBLES, (st.x - 1) * TS + 4.f + (float)(h3 & 31u), st.y * TS + 4.f + (float)((h3 >> 8) % 12u), (float)(h3 >> 16) / 65535.f * 6.28f});
+            }
+        }
+    } else if (map == B_DESERT) {
         scatter(RN_CACTUS, 32, [&](int x, int y) { return tile[y][x] == T_SAND || tile[y][x] == T_DUNE; });
         scatter(RN_DESERT_HERB, 28, [&](int x, int y) { return tile[y][x] == T_SAND || tile[y][x] == T_STONE; });
         scatter(RN_DRYWOOD, 28, [&](int x, int y) { return tile[y][x] == T_SAND || tile[y][x] == T_DUNE; }, 5.f);
@@ -2578,6 +3483,7 @@ inline void World::fitRocks() {
     auto plain = [&](int tx, int ty) {
         if (tx < 2 || ty < 2 || tx >= MW - 2 || ty >= MH - 2) return false;
         if (solid[ty][tx] || tileSolid(tile[ty][tx])) return false;
+        if (mapId == B_DESERT && slotFloor(tx, ty)) return false;  // a rock never spreads into a canyon floor
         const uint8_t t = tile[ty][tx];
         return t != T_DIRT && t != T_COBBLE && t != T_WATER && t != T_CLIFF && t != T_RAIL && t != T_ICE;
     };

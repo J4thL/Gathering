@@ -45,6 +45,72 @@ Monster* Game::spawnMonster(int kind, V2 pos, float depth, bool elite, int id) {
     return &mons.back();
 }
 
+// a delve's creature: a cave bat never comes alone: two more, frailer, flutter round it (they wake together: MF_PACK)
+void Game::spawnDelveMonster(int kind, V2 pos, float depth, bool elite, int id) {
+    Monster* m0 = spawnMonster(kind, pos, depth, elite, id);
+    if (id >= 0 && !elite && (kind == MK_GOLEM || kind == MK_ICESKEL)) {  // some golems lie as boulders and some skeletons as mounds of ice, and rise when you come close (the same ones every time)
+        const unsigned h = ((unsigned)id * 2654435761u) >> 13;
+        m0->dormant = (int)(h % 100) < (kind == MK_GOLEM ? 50 : 40);
+    }
+    if (kind != MK_BAT || elite) return;
+    for (int k = 0; k < 2; k++) {
+        const float a = rng.range(0.f, 6.28f);
+        const V2 q = pos + V2(cosf(a), sinf(a)) * rng.range(14.f, 26.f);
+        if (world.blocked(q.x, q.y, 6.f)) continue;
+        Monster* e = spawnMonster(MK_BAT, q, depth, false, -1);
+        e->maxhp = e->hp = std::max(1, (int)(e->hp * 0.6f));
+    }
+}
+
+// the support and summoner roles: the frost mage mends the hurt creature of the ice near it every few seconds (kill it first), and a spider that is badly hurt calls two spiderlings, once
+void Game::updateMonsterRoles(float dt) {
+    struct Call { V2 pos; float depth; };
+    std::vector<Call> calls;
+    for (Monster& m : mons) {
+        if (m.state == MN_DEAD || !m.awake) continue;
+        if (m.kind == MK_SPIDER && !m.called && m.hp * 2 < m.maxhp) {
+            m.called = true;
+            ftext(m.pos + V2(0, -MONDEF(m.kind).bodyH - 14), "SPIDERLINGS!", HEX(0xd9b8ff), 0.9f);
+            calls.push_back({m.pos, m.depth});
+            calls.push_back({m.pos, m.depth});
+        }
+        if (m.kind == MK_MAGE) {
+            m.healT -= dt;
+            if (m.healT > 0.f) continue;
+            Monster* best = nullptr;
+            float bestRatio = 0.75f;  // (only the allies that are properly hurt)
+            for (Monster& o : mons) {
+                const MonsterDef& OD = MONDEF(o.kind);
+                if (&o == &m || o.state == MN_DEAD || !(OD.flags & MF_ICE) || (OD.flags & MF_BOSS) || dist(o.pos, m.pos) > 150.f) continue;
+                const float ratio = (float)o.hp / (float)o.maxhp;
+                if (ratio < bestRatio) bestRatio = ratio, best = &o;
+            }
+            if (best) {
+                const int h = std::max(1, best->maxhp / 4);
+                best->hp = std::min(best->maxhp, best->hp + h);
+                best->hpShow = 2.f;
+                ftext(best->pos + V2(0, -MONDEF(best->kind).bodyH - 12), "+" + S(h), HEX(0x7ad04a), 0.8f);
+                puff(best->pos + V2(0, -8), 6, HEX(0xbfffd9));
+                m.healT = 5.f;
+            } else
+                m.healT = 0.5f;  // (nobody to mend: it looks again soon)
+        }
+    }
+    for (const Call& c : calls) {  // (spawned after the pass: adding to the list while walking it would move the creatures about)
+        const float a = rng.range(0.f, 6.28f);
+        V2 q = c.pos + V2(cosf(a), sinf(a)) * 22.f;
+        if (world.blocked(q.x, q.y, 5.f)) q = c.pos;
+        Monster* s = spawnMonster(MK_SPIDER, q, c.depth, false, -1);
+        s->maxhp = s->hp = std::max(1, (int)(s->hp * 0.3f));
+        s->dmg *= 0.6f;
+        s->spd *= 1.25f;
+        s->called = true;
+        s->awake = true;
+        s->state = MN_CHASE;
+        puff(q, 4, HEX(0xd9d2ff));
+    }
+}
+
 void Game::addHazard(int kind, V2 pos, float r, float delay, float dmg, bool slow) {
     Hazard h;
     h.kind = kind;
@@ -56,8 +122,9 @@ void Game::addHazard(int kind, V2 pos, float r, float delay, float dmg, bool slo
     hazards.push_back(h);
 }
 
-void Game::shootBolt(V2 from, V2 dir, float dmg, float speed) {
+void Game::shootBolt(V2 from, V2 dir, float dmg, float speed, int kind) {
     MProj b;
+    b.kind = kind;
     b.pos = from;
     b.dir = dir.norm();
     b.dmg = dmg;
@@ -140,6 +207,18 @@ bool Game::hitMonster(Monster& m, float dmg, V2 dir, bool crit, int wpn) {
     const MonsterDef& D = MONDEF(m.kind);
     const bool boss = (D.flags & MF_BOSS) != 0;
     m.awake = true;
+    m.dormant = false;  // (struck: the boulder rises)
+    if (!boss && (D.flags & MF_ICE) && !(D.flags & MF_BLOCK)) {  // a frozen knight with its shield up covers the ice creatures near it
+        for (const Monster& o : mons) {
+            const MonsterDef& OD = MONDEF(o.kind);
+            if (&o == &m || o.state == MN_DEAD || o.dormant || !o.awake || !(OD.flags & MF_BLOCK) || (OD.flags & MF_BOSS)) continue;
+            if (o.state == MN_ATK || o.state == MN_CAST || o.state == MN_HURT || dist(o.pos, m.pos) > 90.f) continue;
+            dmg *= 0.7f;
+            ftext(m.pos + V2(0, -D.bodyH - 12), "SHIELDED", C_DIM, 0.8f);
+            puff(o.pos + V2(0, -OD.bodyH), 3, HEX(0xdfeaf4));
+            break;
+        }
+    }
     if ((D.flags & MF_BLOCK) && m.state != MN_ATK && m.state != MN_HURT && m.state != MN_CAST) {  // a raised shield
         float fx, fy;
         facingVec(m.face8, fx, fy);
@@ -174,6 +253,7 @@ bool Game::hitMonster(Monster& m, float dmg, V2 dir, bool crit, int wpn) {
     } else bloodBurst(m.pos + V2(0, -D.bodyH), dir, crit ? 12 : 7);
     ftext(m.pos + V2(0, -D.bodyH - 12), (crit ? std::string("CRIT ") : std::string()) + S(d), crit ? C_ORANGE : C_TEXT, 0.9f);
     audio.play(crit ? S_CRIT : S_HIT);
+    if (crit) hitStop = std::max(hitStop, 0.05f);  // a strong hit stops the world for a moment
     shakeAmt = std::max(shakeAmt, crit ? 2.5f : 1.2f);
     if (m.hp <= 0) killMonster(m);
     return true;
@@ -261,6 +341,7 @@ void Game::killMonster(Monster& m) {
     kills++;
     delveKills++;
     audio.play(S_KILL);
+    hitStop = std::max(hitStop, (MONDEF(m.kind).flags & MF_BOSS) ? 0.14f : 0.08f);
     shakeAmt = std::max(shakeAmt, boss ? 9.f : 2.f);
     const float xpK = (1.f + 0.6f * m.depth) * (m.elite ? 1.8f : 1.f);
     const int xp = (int)(D.xp * xpK);
@@ -318,6 +399,11 @@ void Game::monsterAttack(Monster& m, float dt) {
         if (m.stT < D.windup) {
             m.aim = toP.norm();
             m.face8 = facingFromDir(m.aim.x, m.aim.y, m.face8);
+        }
+        if (!m.struck && m.stT >= D.windup && m.kind == MK_SPIDER) {  // the cave spider's spit: a bolt of venom
+            m.struck = true;
+            shootBolt(m.pos + V2(0, -D.bodyH), m.aim, m.dmg * 0.55f, 105.f, 1);
+            audio.play(S_THROW, 0.4f);
         }
         if (!m.struck && m.stT >= D.windup) {
             m.struck = true;
@@ -465,6 +551,7 @@ void Game::updateMonsters(float dt) {
     }
     flowT -= dt;
     bossIdx = -1;
+    updateMonsterRoles(dt);
     for (size_t i = 0; i < mons.size();) {
         Monster& m = mons[i];
         const MonsterDef& D = MONDEF(m.kind);
@@ -474,6 +561,8 @@ void Game::updateMonsters(float dt) {
         if (m.flash > 0) m.flash -= dt;
         if (m.hpShow > 0) m.hpShow -= dt;
         if (m.atkCd > 0) m.atkCd -= dt;
+        if (m.spitCd > 0) m.spitCd -= dt;
+        if (m.blinkT > 0) m.blinkT -= dt;
         if (m.slowT > 0) m.slowT -= dt;
         if (m.state == MN_DEAD) {
             m.deadT += dt;
@@ -489,6 +578,21 @@ void Game::updateMonsters(float dt) {
         } else m.kb = V2();
         const V2 toP = p.pos - m.pos;
         const float d = toP.len();
+        if (m.dormant) {  // a boulder (or a mound of ice) until the hunter comes close: then it rises
+            if (!p.dead && d < 44.f) {
+                m.dormant = false;
+                m.awake = true;
+                m.state = MN_CHASE;
+                m.atkCd = 0.5f;
+                ftext(m.pos + V2(0, -D.bodyH - 14), "!", C_RED, 1.f);
+                puff(m.pos + V2(0, -4), 10, (D.flags & MF_ICE) ? HEX(0xdff6ff) : HEX(0x8a7a68));
+                shakeAmt = std::max(shakeAmt, 2.f);
+                audio.play((D.flags & MF_ICE) ? S_FELL : S_BREAK, 0.6f);
+            } else {
+                i++;
+                continue;
+            }
+        }
         if (!m.awake) {
             const float sight = D.aggro * (p.nightT > 0 ? 1.f : 1.f);
             if (!p.dead && d < sight && (d < sight * 0.45f || lineClear(m.pos, p.pos, -1, -1))) {
@@ -524,7 +628,22 @@ void Game::updateMonsters(float dt) {
             if (!p.dead) {
                 float stop = ranged ? D.range * 0.7f : D.range * 0.8f;
                 if (boss) stop = 26.f;
-                if (ranged && d < D.range * 0.45f && los) {  // keeps its distance
+                if (m.kind == MK_MAGE && !boss && m.blinkT <= 0.f && d < 50.f && los) {  // a hunter too close: it blinks away to a spot clear of the walls
+                    bool done = false;
+                    for (int k = 0; k < 8 && !done; k++) {
+                        const float a = rng.range(0.f, 6.28f);
+                        const V2 q = p.pos + V2(cosf(a), sinf(a)) * rng.range(105.f, 145.f);
+                        if (world.blocked(q.x, q.y, 6.f) || dist(q, m.pos) < 60.f || !lineClear(q, p.pos, -1, -1)) continue;
+                        puff(m.pos + V2(0, -D.bodyH), 8, HEX(0xdff6ff));
+                        m.pos = q;
+                        m.home = q;
+                        m.atkCd = std::min(m.atkCd, 0.3f);  // (it casts soon after: the blink is to get the room to do it)
+                        puff(q + V2(0, -D.bodyH), 8, HEX(0xdff6ff));
+                        audio.play(S_FELL, 0.35f);
+                        done = true;
+                    }
+                    m.blinkT = done ? 7.f : 1.f;
+                } else if (ranged && d < D.range * 0.45f && los) {  // keeps its distance
                     monsterStep(m, V2() - toP.norm(), spd * 0.8f, dt);
                 } else if (have && d > stop) {
                     // wolves and bats circle a little instead of running straight in
@@ -538,6 +657,9 @@ void Game::updateMonsters(float dt) {
                 if (d > 0.5f) m.face8 = facingFromDir(toP.x, toP.y, m.face8);
                 if (boss) {
                     bossThink(m, dt);
+                } else if (m.kind == MK_SPIDER && !m.called && m.atkCd <= 0.f && m.spitCd <= 0.f && d > D.range + 30.f && d < 105.f && los) {  // out of reach: it spits venom
+                    startAttack(*this, m, 1, MN_CAST);
+                    m.spitCd = rng.range(4.f, 6.f);
                 } else if (m.atkCd <= 0.f && d < D.range + D.hitR * 0.5f + (D.flags & MF_LUNGE ? 22.f : 0.f) + (ranged ? 0.f : 3.f) && (!ranged || los)) {
                     startAttack(*this, m, 0, ranged || (D.flags & MF_SLAM) ? MN_CAST : MN_ATK);
                     if (D.flags & MF_SLAM) {
@@ -593,14 +715,18 @@ void Game::updateMProjs(float dt) {
         for (int k = 0; k < sub && !done; k++) {
             b.pos += b.dir * (step / sub);
             if (!p.dead && dist(b.pos, p.pos + V2(0, -10)) < 8.f) {
-                monsterHurt(*this, b.dmg, b.pos - b.dir * 6.f, true);
-                pSlowT = std::max(pSlowT, 1.2f);
+                monsterHurt(*this, b.dmg, b.pos - b.dir * 6.f, b.kind == 0);
+                if (b.kind == 1) {
+                    if (pPoisonT <= 0) ftext(p.pos + V2(0, -34), "VENOM", HEX(0x7ad04a), 0.8f);
+                    playerPoison(4.f);  // (the spit is venom: no slow)
+                } else
+                    pSlowT = std::max(pSlowT, 1.2f);
                 done = true;
             } else if (world.solidTile((int)floorf(b.pos.x / TS), (int)floorf((b.pos.y + 9.f) / TS))) done = true;
         }
-        if (rng.chance(dt * 30.f)) parts.push_back({b.pos.x, b.pos.y + 9.f, 6, rng.range(-8, 8), rng.range(-8, 8), rng.range(0, 10), 0.3f, 0.3f, HEX(0xaee8ff), 1, false});
+        if (rng.chance(dt * 30.f)) parts.push_back({b.pos.x, b.pos.y + 9.f, 6, rng.range(-8, 8), rng.range(-8, 8), rng.range(0, 10), 0.3f, 0.3f, b.kind == 1 ? HEX(0x9be15d) : HEX(0xaee8ff), 1, false});
         if (done) {
-            puff(b.pos + V2(0, 8), 5, HEX(0xdff6ff));
+            puff(b.pos + V2(0, 8), 5, b.kind == 1 ? HEX(0xc4f08f) : HEX(0xdff6ff));
             mprojs.erase(mprojs.begin() + i);
         } else i++;
     }

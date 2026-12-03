@@ -334,7 +334,70 @@ void Game::updateBossShots(float dt) {
     }
 }
 
+// the hunter's wounds: poison outside a delve (inside one updateDelve counts it down and ticks it) and bleeding anywhere; a tick a second that never kills on its own
+void Game::updateWounds(float dt) {
+    static float poisonAcc = 0, bleedAcc = 0;
+    if (p.dead) {
+        pBleedT = 0;
+        bleedAcc = poisonAcc = 0;
+        return;
+    }
+    if (delve < 0 && pPoisonT > 0) {
+        pPoisonT = std::max(0.f, pPoisonT - dt);
+        poisonAcc += dt;
+        if (poisonAcc >= 1.f) {
+            poisonAcc = 0;
+            if (p.hp > 3) {
+                p.hp -= 2;
+                ftext(p.pos + V2(0, -22), "-2", HEX(0x7ad04a), 0.7f);
+            }
+        }
+    } else if (pPoisonT <= 0)
+        poisonAcc = 0;
+    if (pBleedT > 0) {
+        pBleedT = std::max(0.f, pBleedT - dt);
+        bleedAcc += dt;
+        if (bleedAcc >= 1.f) {
+            bleedAcc = 0;
+            if (p.hp > 3) {
+                p.hp -= 1;
+                ftext(p.pos + V2(0, -22), "-1", C_RED, 0.7f);
+                bloodBurst(p.pos + V2(0, -8), V2(0, 1), 2);
+            }
+        }
+    } else
+        bleedAcc = 0;
+}
+
+void Game::addFrostZone(V2 pos, float r, float life) {
+    if (frostZones.size() >= 6) frostZones.erase(frostZones.begin());
+    FrostZone z;
+    z.pos = pos;
+    z.r = r;
+    z.life = life;
+    frostZones.push_back(z);
+}
+
+void Game::updateFrostZones(float dt) {
+    for (size_t i = 0; i < frostZones.size();) {
+        FrostZone& z = frostZones[i];
+        z.t += dt;
+        if (z.t >= z.life) {
+            frostZones.erase(frostZones.begin() + i);
+            continue;
+        }
+        if (!p.dead && dist(p.pos, z.pos) < z.r) pSlowT = std::max(pSlowT, 0.5f);  // (it wears off half a second after the hunter steps out)
+        if (rng.chance(dt * 6.f)) {
+            const float a = rng.range(0.f, 6.28f), rr = rng.range(0.f, z.r);
+            puff(z.pos + V2(cosf(a) * rr, sinf(a) * rr * 0.7f), 1, HEX(0xdff6ff));
+        }
+        i++;
+    }
+}
+
 void Game::updateBosses(float dt) {
+    updateFrostZones(dt);
+    updateWounds(dt);  // (the hunter's wounds are counted down here too: this runs every frame, in a delve or out of it)
     for (int k = 0; k < B_COUNT; k++)
         if (bossCool[k] > 0) bossCool[k] = std::max(0.f, bossCool[k] - dt);
     pWeakT = std::max(0.f, pWeakT - dt);

@@ -131,6 +131,79 @@ void tabWorld(Game& g) {
     if (g_auto && g_dirty && !ImGui::IsAnyItemActive() && outdoors) regenerate(g);
 
     WorldTune& t = w.tune;
+    ImGui::SeparatorText("Desert");
+    ImGui::BeginDisabled(map != B_DESERT);
+    bool dv2 = (w.genOff & GEN_V2_DESERT) != 0;
+    if (ImGui::Checkbox("v2 terrain (FastNoiseLite)##desert", &dv2)) {
+        w.genOff = dv2 ? (w.genOff | GEN_V2_DESERT) : (w.genOff & ~(uint32_t)GEN_V2_DESERT);
+        g_dirty = true;
+    }
+    bool dseeded = (w.genOff & GEN_FIXED_LANDMARKS) == 0;
+    if (ImGui::Checkbox("seeded landmark places##desert", &dseeded)) {
+        w.genOff = dseeded ? (w.genOff & ~(uint32_t)GEN_FIXED_LANDMARKS) : (w.genOff | GEN_FIXED_LANDMARKS);
+        g_dirty = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("the oasis, the arch and the bone field stand where the seed puts them (off = the old fixed places, and no outposts)");
+    ImGui::SliderFloat("dune light", &t.desertDetail, 0.f, 1.f, "%.2f");  // drawn only: no regeneration
+    ImGui::SliderFloat("ground colour", &t.desertTint, 0.f, 1.f, "%.2f");  // drawn only: patches of bleached, rust and gold
+    ImGui::SliderFloat("ground detail", &t.desertGround, 0.f, 1.f, "%.2f");  // drawn only: wind ripples, cracked hardpan, pebbles
+    slider("sandstone mesas", &t.dMesaAmt, 0.f, 2.f, "%.2f", "how many mesas (0 = none); they gather in the badlands");
+    slider("slot canyons", &t.dSlot, 0.f, 1.f, "%.2f", "0 = none; up = more of the broad mesas and ridges are cut through by a narrow canyon with a dry bed in it");
+    slider("mesa variety", &t.dMesaVar, 0.f, 1.f, "%.2f", "0 = only broad table mesas; up = narrow buttes on the flats and long cap-rock ridges in the badlands");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("lit slopes and lee shadows on the dunes (needs the v2 terrain; 0 = off)");
+    ImGui::BeginDisabled(!dv2);
+    slider("zone size", &t.dZoneFreq, 0.012f, 0.06f, "%.3f", "frequency of the dune-sea / flats / badlands zones: lower = bigger zones");
+    slider("zone warp", &t.dZoneWarp, 0.f, 30.f, "%.1f", "how far the zones are bent, in tiles");
+    slider("dune cover", &t.dDuneZ, 0.40f, 0.70f, "%.2f", "the cut on the dune-sea field: lower = more of the map is dune sea");
+    slider("dune spacing", &t.dDuneSpace, 6.f, 24.f, "%.1f", "tiles from one crest to the next");
+    slider("crest wander", &t.dDuneWarp, 0.f, 30.f, "%.1f", "how far the crest lines meander, in tiles");
+    slider("dune fill", &t.dDuneCover, -0.2f, 0.2f, "%.2f", "more (+) or less (-) of each dune belt is dune");
+    slider("stand size", &t.dStandFreq, 0.04f, 0.16f, "%.3f", "frequency of the cactus-grove / brush / rock-garden / tuft cells: lower = bigger stands");
+    slider("clumping", &t.dStandAmt, 0.f, 1.f, "%.2f", "how strongly the plants gather in their stands: 0 = an even scatter");
+    slider("dry riverbeds", &t.dWashN, 0.f, 9.f, "%.0f", "how many washes run down from the badlands to the water (0 = none)");
+    slider("rock cut", &t.dRockCut, 0.60f, 0.90f, "%.2f", "the rock field's cut outside the badlands: higher = fewer outcrops there");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    if (map != B_DESERT) ImGui::TextDisabled("(go to the desert to see these)");
+
+    ImGui::SeparatorText("Swamp");
+    ImGui::BeginDisabled(map != B_SWAMP);
+    bool wv2 = (w.genOff & GEN_V2_SWAMP) != 0;
+    if (ImGui::Checkbox("v2 terrain (FastNoiseLite)##swamp", &wv2)) {
+        w.genOff = wv2 ? (w.genOff | GEN_V2_SWAMP) : (w.genOff & ~(uint32_t)GEN_V2_SWAMP);
+        g_dirty = true;
+    }
+    ImGui::BeginDisabled(!wv2);
+    slider("zone size##swamp", &t.wZoneFreq, 0.012f, 0.06f, "%.3f", "frequency of the lagoon / hummock forest / open mire zones: lower = bigger zones");
+    slider("zone warp##swamp", &t.wZoneWarp, 0.f, 30.f, "%.1f", "how far the zones are bent, in tiles");
+    slider("lagoon cut", &t.wBogCut, 0.55f, 0.78f, "%.2f", "the cut on the lagoon field: higher = fewer, smaller deep bogs");
+    slider("channels", &t.wChanAmt, 0.f, 2.f, "%.2f", "winding murk streams (0 = none)");
+    slider("channel width", &t.wChanW, 0.02f, 0.12f, "%.3f", "how wide the streams are, in noise units");
+    slider("stand size##swamp", &t.wStandFreq, 0.04f, 0.16f, "%.3f", "frequency of the dead-wood / reed-bed / fungus / mud cells: lower = bigger stands");
+    slider("clumping##swamp", &t.wStandAmt, 0.f, 1.f, "%.2f", "how strongly the plants gather in their stands: 0 = an even scatter");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    if (map != B_SWAMP) ImGui::TextDisabled("(go to the swamp to see these)");
+
+    ImGui::SeparatorText("Mountains");
+    ImGui::BeginDisabled(map != B_MOUNTAIN);
+    bool mv2 = (w.genOff & GEN_V2_MOUNTAIN) != 0;
+    if (ImGui::Checkbox("v2 terrain (FastNoiseLite)##mountain", &mv2)) {
+        w.genOff = mv2 ? (w.genOff | GEN_V2_MOUNTAIN) : (w.genOff & ~(uint32_t)GEN_V2_MOUNTAIN);
+        g_dirty = true;
+    }
+    ImGui::BeginDisabled(!mv2);
+    slider("zone size##mountain", &t.mZoneFreq, 0.012f, 0.06f, "%.3f", "frequency of the meadow / scree / crag zones: lower = bigger zones");
+    slider("zone warp##mountain", &t.mZoneWarp, 0.f, 30.f, "%.1f", "how far the zones are bent, in tiles");
+    slider("massif cut", &t.mMassifCut, 0.56f, 0.80f, "%.2f", "the cut on the massif field: higher = fewer cliff masses");
+    slider("ridge width", &t.mRidgeW, 0.01f, 0.08f, "%.3f", "half-width of the ridge lines, in noise units");
+    slider("ridge wander", &t.mRidgeWarp, 0.f, 20.f, "%.1f", "how far the ridge lines meander, in tiles");
+    slider("stand size##mountain", &t.mStandFreq, 0.04f, 0.16f, "%.3f", "frequency of the pine-grove / boulder-field / scree / flower cells: lower = bigger stands");
+    slider("clumping##mountain", &t.mStandAmt, 0.f, 1.f, "%.2f", "how strongly the plants gather in their stands: 0 = an even scatter");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    if (map != B_MOUNTAIN) ImGui::TextDisabled("(go to the mountains to see these)");
+
     ImGui::SeparatorText("Snowfields");
     ImGui::BeginDisabled(map != B_SNOW);
     bool sv2 = (w.genOff & GEN_V2_SNOW) != 0;
@@ -158,7 +231,11 @@ void tabWorld(Game& g) {
     slider("plateau zoning", &t.sPlatZone, 0.f, 0.4f, "%.2f", "0 = an even scatter; higher = massifs in the outcrop zones, open ground elsewhere");
     slider("massif scale", &t.sPlatBig, 0.1f, 1.0f, "%.2f", "the shape field in the outcrops, as a fraction of the normal frequency: lower = bigger massifs");
     slider("plateau wander", &t.sPlatWarp, 0.f, 24.f, "%.1f", "how far the outlines wander, in tiles");
+    slider("plateau variety", &t.sPlatVar, 0.f, 1.f, "%.2f", "0 = only broad tables; up = narrow spires in the open and long ridge bands in the rocky country");
+    slider("frozen gorges", &t.sGorge, 0.f, 1.f, "%.2f", "0 = none; up = more of the broad plateaus are cut through by a narrow gorge with an ice floor");
     ImGui::EndDisabled();
+    slider("great lake", &t.sBigLake, 0.f, 1.4f, "%.2f", "0 = none; the size of the one big frozen lake (needs a regenerate)");
+    slider("cold gradient", &t.sCold, 0.f, 1.f, "%.2f", "0 = none; up = fewer trees, more ponds and a bluer ground the further from the fisher's hut");
     slider("zone warp", &t.sZoneWarp, 0.f, 30.f, "%.1f", "how far the forest / outcrop / slope zones are bent, in tiles");
     slider("drift warp", &t.sDriftWarp, 0.f, 40.f, "%.1f", "how far the wind-drift streaks are bent");
     slider("ridge warp", &t.sRidgeWarp, 0.f, 20.f, "%.1f", "how much the ridge lines curve");

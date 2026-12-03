@@ -14,6 +14,17 @@ int selfTest(Game& g) {
     testTownAndFeedback(t);
     testWeather(t);
     testSnowLife(t);
+    testDesertAmbush(t);
+    testDesertRoutines(t);
+    testCoyotePacks(t);
+    testRoadrunnerHunt(t);
+    testAmbushOnlyRattler(t);
+    testBiteEffects(t);
+    testRoles(t);
+    testMoreRoles(t);
+    testEagle(t);
+    testCrawlerAnimations(t);
+    testAnimalFeedback(t);
     testBushes(t);
     testIceSpikes(t);
     if (t.hadSave) {

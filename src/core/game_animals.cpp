@@ -47,6 +47,12 @@ static float zoneWeight(const World& w, int kind, int tx, int ty, float night) {
             if (glade) f *= 0.3f;
             if (field) f *= 0.5f;
             break;
+        // ---- the desert: where each species likes to graze, forage and make its rounds (the ground it likes; the shade is the bed's business, see assignBed)
+        case A_HARE: f = t == T_SAND ? 1.f : t == T_DUNE ? 0.5f : t == T_STONE ? 0.3f : 0.1f; break;
+        case A_FENNEC: f = t == T_DUNE ? 1.f : t == T_SAND ? 0.8f : t == T_STONE ? 0.2f : 0.1f; break;
+        case A_LIZARD: f = t == T_STONE ? 1.f : t == T_SAND ? 0.7f : t == T_DUNE ? 0.4f : 0.1f; break;
+        case A_ROADRUNNER: f = t == T_SAND ? 1.f : t == T_STONE ? 0.6f : t == T_DUNE ? 0.4f : 0.1f; break;
+        case A_COYOTE: f = t == T_SAND ? 1.f : t == T_DUNE ? 0.8f : t == T_STONE ? 0.5f : 0.1f; break;
     }
     return f;
 }
@@ -97,7 +103,46 @@ static bool inFieldAt(const World& w, int tx, int ty) {
     return false;
 }
 // the home forest's four species and, in the snowfields, the arctic fox, the snow hare and the reindeer keep a daily routine
-static bool routineAnimal(const Animal& a) { return (a.kind < 4 && a.biome == B_HOME) || (a.biome == B_SNOW && (a.kind == A_ARCTICFOX || a.kind == A_SNOWHARE || a.kind == A_REINDEER)); }
+// What each animal sounds like: a base sound for being startled, for biting, for being hurt and for dying, and the pitch and loudness that suit it
+// (a small cat's growl is a bear's, higher). -1: it makes none.
+AVoice animalVoice(int kind) {
+    switch (kind) {
+        case A_RABBIT: return {-1, -1, S_SQUEAL, S_SQUEAL, 1.5f, 0.5f};
+        case A_HARE: return {-1, -1, S_SQUEAL, S_SQUEAL, 1.4f, 0.5f};
+        case A_SNOWHARE: return {-1, -1, S_SQUEAL, S_SQUEAL, 1.6f, 0.5f};
+        case A_MARMOT: return {S_SQUEAL, -1, S_SQUEAL, S_SQUEAL, 1.3f, 0.45f};
+        case A_DEER: return {-1, -1, S_SQUEAL, S_SQUEAL, 0.7f, 0.55f};
+        case A_MARSHDEER: return {-1, -1, S_SQUEAL, S_SQUEAL, 0.72f, 0.55f};
+        case A_REINDEER: return {-1, -1, S_SQUEAL, S_SQUEAL, 0.62f, 0.55f};
+        case A_GOAT: return {-1, -1, S_SQUEAL, S_SQUEAL, 0.9f, 0.5f};
+        case A_BOAR: return {S_GROWL, S_BITE, S_SQUEAL, S_SQUEAL, 0.6f, 0.7f};
+        case A_WOLF: return {S_GROWL, S_BITE, S_BARK, S_BARK, 0.7f, 0.7f};
+        case A_COYOTE: return {S_BARK, S_BITE, S_BARK, S_BARK, 1.3f, 0.6f};
+        case A_FENNEC: return {S_BARK, -1, S_BARK, S_BARK, 1.9f, 0.45f};
+        case A_ARCTICFOX: return {S_BARK, -1, S_BARK, S_BARK, 1.8f, 0.45f};
+        case A_RATTLER: return {S_RATTLE, S_HISS, S_HISS, S_HISS, 1.2f, 0.6f};
+        case A_MOCCASIN: return {S_HISS, S_HISS, S_HISS, S_HISS, 1.2f, 0.55f};
+        case A_GATOR: return {S_HISS, S_ROAR, S_ROAR, S_ROAR, 0.7f, 0.8f};
+        case A_LIZARD: return {S_HISS, -1, S_HISS, S_HISS, 2.1f, 0.3f};
+        case A_FROG: return {S_CROAK, -1, S_CROAK, S_CROAK, 1.2f, 0.45f};
+        case A_DUCK: return {S_CROAK, -1, S_CROAK, S_CROAK, 2.f, 0.45f};
+        case A_ROADRUNNER: return {S_BARK, -1, S_SQUEAL, S_SQUEAL, 2.f, 0.45f};
+        case A_EAGLE: return {S_SCREECH, S_SCREECH, S_SCREECH, S_SCREECH, 1.1f, 0.6f};
+        case A_DUNELION: return {S_GROWL, S_ROAR, S_ROAR, S_ROAR, 0.85f, 0.8f};
+        case A_PANTHER: return {S_GROWL, S_ROAR, S_ROAR, S_ROAR, 1.1f, 0.7f};
+        case A_LYNX: return {S_GROWL, S_ROAR, S_ROAR, S_ROAR, 1.6f, 0.6f};
+        case A_MTLION: return {S_GROWL, S_ROAR, S_ROAR, S_ROAR, 0.95f, 0.75f};
+        case A_MOOSE: return {S_GROWL, S_HIT, S_ROAR, S_ROAR, 0.65f, 0.7f};
+        case A_BIGHORN: return {S_GROWL, S_HIT, S_SQUEAL, S_SQUEAL, 0.75f, 0.6f};
+        case A_POLARBEAR: return {S_GROWL, S_ROAR, S_ROAR, S_ROAR, 0.65f, 0.85f};
+        case A_SEAL: return {S_BARK, -1, S_BARK, S_BARK, 0.9f, 0.5f};
+        default: return {-1, -1, -1, -1, 1.f, 0.f};
+    }
+}
+
+// the desert's hare, fennec, coyote, lizard and roadrunner keep one too (the rattlesnake lies in wait instead, and the dune lion is the boss's kind)
+static bool desertRoutine(int kind) { return kind == A_HARE || kind == A_FENNEC || kind == A_COYOTE || kind == A_LIZARD || kind == A_ROADRUNNER; }
+static bool routineAnimal(const Animal& a) { return (a.kind < 4 && a.biome == B_HOME) || (a.biome == B_SNOW && (a.kind == A_ARCTICFOX || a.kind == A_SNOWHARE || a.kind == A_REINDEER)) || (a.biome == B_DESERT && desertRoutine(a.kind)); }
 
 // decor of one kind (dens, holes) within rmax of c; the list is sorted by y, so only the rows inside the radius are looked at
 static void decorIn(const World& w, int kind, V2 c, float rmax, std::vector<V2>& out) {
@@ -143,13 +188,16 @@ bool Game::assignBed(Animal& a) {
             case A_ARCTICFOX: case A_SNOWHARE: case A_REINDEER:  // the snowfields: a bed in the snow, the more sheltered by trees and rocks the better
                 lik = t == T_SNOW ? 0.6f : t == T_SNOWP ? 0.5f : 0.f;
                 break;
+            case A_HARE: case A_FENNEC: case A_COYOTE: case A_LIZARD: case A_ROADRUNNER:  // the desert: a spot in the shade of rocks and scrub; a fennec digs in the dunes
+                lik = (a.kind == A_FENNEC && t == T_DUNE) ? 0.9f : t == T_STONE ? 0.6f : t == T_SAND ? 0.5f : t == T_DUNE ? 0.4f : 0.f;
+                break;
             default: lik = t == T_NEEDLES ? 1.f : t == T_ROOTS ? 0.9f : t == T_DARK ? 0.7f : t == T_LEAF ? 0.4f : t == T_MOSS ? 0.3f : t == T_GRASS ? 0.05f : 0.f; break;  // wolf
         }
         if (lik <= 0.f || inGladeAt(world, tx, ty) || inFieldAt(world, tx, ty)) continue;
         int cover = 0;
         for (int dy = -2; dy <= 2; dy++)
             for (int dx = -2; dx <= 2; dx++) cover += world.sightBlock(tx + dx, ty + dy) && (dx || dy);
-        const float score = lik + std::min(cover, 8) * (a.kind == A_REINDEER || a.kind == A_SNOWHARE ? 0.16f : 0.12f);
+        const float score = lik + std::min(cover, 8) * (a.kind == A_REINDEER || a.kind == A_SNOWHARE ? 0.16f : desertRoutine(a.kind) && a.biome == B_DESERT ? 0.2f : 0.12f);  // (in the desert the shade is what counts)
         if (score > bestScore) { bestScore = score; best = c; }
     }
     a.bed = best;
@@ -163,7 +211,7 @@ bool Game::assignDrink(Animal& a) {
     for (int i = 0; i < 110; i++) {
         const V2 c = a.pos + V2(frng.range(-500.f, 500.f), frng.range(-500.f, 500.f));
         const int tx = (int)(c.x / TS), ty = (int)(c.y / TS);
-        if (tx < 4 || ty < 4 || tx >= MW - 4 || ty >= MH - 4 || world.solidTile(tx, ty) || world.inTown(c.x, c.y, 48.f)) continue;
+        if (tx < 4 || ty < 4 || tx >= MW - 4 || ty >= MH - 4 || world.solidTile(tx, ty) || world.plat[ty][tx] == 1 || world.inTown(c.x, c.y, 48.f)) continue;  // (not up on a mesa: a rain pool there is out of reach)
         const uint8_t t = world.tile[ty][tx];
         if (t == T_WATER || t == T_SHALLOW) continue;
         bool wet = false;
@@ -220,6 +268,7 @@ void Game::chooseAct(Animal& a) {
     if (a.leaving) act = ACT_LEAVE;
     else if (a.hp < a.maxhp * 0.6f) act = ACT_SLEEP;  // hurt: back to the bed to heal
     else if (a.biome == B_SNOW && wxKind == WX_BLIZZARD && rainK() > 0.3f) act = ACT_SLEEP;  // a blizzard sends them all to their beds and dens
+    else if (a.biome == B_DESERT && wxKind == WX_SANDSTORM && rainK() > 0.3f) act = ACT_SLEEP;  // so does a sandstorm: they dig in and wait it out
     else
         switch (a.kind) {
             case A_RABBIT:  // sleeps in its burrow at night; grazes all day (with a nap), busiest at dawn and dusk
@@ -251,7 +300,27 @@ void Game::chooseAct(Animal& a) {
                 else if (hr == H_DAY) act = roll < 0.65f ? ACT_GRAZE : roll < 0.80f ? ACT_SLEEP : ACT_ROAM;
                 else act = roll < 0.80f ? ACT_GRAZE : ACT_ROAM;
                 break;
-            default:  // wolf: sleeps by its den by day, goes back to it at dawn, makes its rounds at dusk and by night
+            case A_HARE:  // the desert hare lies up in the shade through the heat of the day, grazes at dawn and dusk and about the night
+                if (hr == H_DAY) act = roll < 0.55f ? ACT_SLEEP : roll < 0.85f ? ACT_GRAZE : ACT_ROAM;
+                else if (hr == H_NIGHT) act = roll < 0.50f ? ACT_SLEEP : roll < 0.85f ? ACT_GRAZE : ACT_ROAM;
+                else act = roll < 0.80f ? ACT_GRAZE : ACT_ROAM;
+                break;
+            case A_FENNEC:  // nocturnal: asleep in its burrow in the dunes by day, out foraging and ranging from dusk until dawn
+                if (hr == H_DAY) act = roll < 0.75f ? ACT_SLEEP : roll < 0.90f ? ACT_ROAM : ACT_FORAGE;
+                else if (hr == H_NIGHT) act = roll < 0.55f ? ACT_FORAGE : roll < 0.85f ? ACT_PATROL : ACT_ROAM;
+                else act = roll < 0.70f ? ACT_FORAGE : ACT_ROAM;
+                break;
+            case A_LIZARD:  // basks and hunts insects in the cool of morning and evening, hides from the midday sun, sleeps through the night
+                if (hr == H_NIGHT) act = ACT_SLEEP;
+                else if (hr == H_DAY) act = roll < 0.60f ? ACT_SLEEP : roll < 0.90f ? ACT_FORAGE : ACT_ROAM;
+                else act = roll < 0.60f ? ACT_FORAGE : ACT_ROAM;
+                break;
+            case A_ROADRUNNER:  // out and about all day (it rests only in the worst of the heat), roosts at night
+                if (hr == H_NIGHT) act = ACT_SLEEP;
+                else if (hr == H_DAY) act = roll < 0.30f ? ACT_SLEEP : roll < 0.80f ? ACT_FORAGE : ACT_ROAM;
+                else act = roll < 0.70f ? ACT_FORAGE : ACT_ROAM;
+                break;
+            default:  // wolf (and the desert coyote): sleeps by its den by day, goes back to it at dawn, makes its rounds at dusk and by night
                 if (hr == H_DAY) act = roll < 0.80f ? ACT_SLEEP : ACT_ROAM;
                 else if (hr == H_DAWN) act = roll < 0.60f ? ACT_SLEEP : ACT_PATROL;
                 else act = roll < 0.80f ? ACT_PATROL : ACT_ROAM;
@@ -344,6 +413,7 @@ bool Game::spawnHerd(int kind, V2 pos, int form, int size) {
             Animal* m = spawnAnimal(kind, q, f, rollTier(kind));
             m->pack = id;
             m->packSlot = i;
+            m->flankSide = i % 2 ? 1.f : -1.f;  // (only the hunting packs use it: the coyotes)
             break;
         }
     return true;
@@ -379,12 +449,13 @@ void Game::packLoses(Animal& d) {
     promotePack(id);
 }
 
-void Game::howl(V2 at, float vol) {
+void Game::howl(V2 at, float vol, int kind) {
     const float d = dist(at, p.pos);
     howls++;
-    audio.play(S_HOWL, vol * clampf(1.25f - d / 1500.f, 0.1f, 1.f));
+    const bool yip = kind == A_COYOTE;  // a coyote pack yips and barks rather than howls: a little quieter, and a shorter call
+    audio.play(S_HOWL, vol * (yip ? 0.8f : 1.f) * clampf(1.25f - d / 1500.f, 0.1f, 1.f));
     const float sx = at.x - cam.x, sy = at.y - cam.y;
-    if (sx > -40 && sx < LW + 40 && sy > -40 && sy < LH + 40) ftext(at + V2(0, -22), "AWOOO!", C_GOLD, 1.4f);
+    if (sx > -40 && sx < LW + 40 && sy > -40 && sy < LH + 40) ftext(at + V2(0, -22), yip ? "YIP-YIP-YOWL!" : "AWOOO!", C_GOLD, yip ? 1.2f : 1.4f);
 }
 
 // How much of its usual notice range an animal keeps against a target, 0..1.3:
@@ -405,7 +476,7 @@ float Game::sightFactor(const Animal& a, V2 tgt, bool hunterTarget) const {
     const int cover = world.coverBetween(a.pos, tgt);
     f *= cover == 0 ? 1.f : cover == 1 ? 0.6f : cover == 2 ? 0.35f : 0.f;
     if (!D.aggro) f *= 1.f - 0.2f * (1.f - daylight());
-    if (wxKind == WX_BLIZZARD) f *= 1.f - 0.5f * rainK();  // a blizzard blinds everything in it: animals see you half as well (and you them: sneaking up is easier)
+    if (wxKind == WX_BLIZZARD || wxKind == WX_SANDSTORM) f *= 1.f - 0.5f * rainK();  // a blizzard blinds everything in it: animals see you half as well (and you them: sneaking up is easier)
     if (a.act == ACT_SLEEP && a.st == AS_REST) f *= D.aggro ? 0.7f : 0.6f;
     float hear = D.aggro ? 0.28f : 0.2f;
     if (hunterTarget) {
@@ -451,7 +522,7 @@ void Game::drawAIDebug() {
         // what it is up to
         if (a.pack >= 0 && !a.leader)
             if (const Animal* L = packLeader(a.pack)) line(a.pos, L->pos, 0x50FF80FF);  // to its leader
-        const std::string label = std::string(a.kind < 4 ? KN[a.kind] : "?") + (a.pack >= 0 ? (a.leader ? "#" + std::to_string(a.pack) + "L" : "#" + std::to_string(a.pack)) : std::string("")) + (rt ? std::string(" ") + ACTN[a.act] : std::string("")) + (a.leaving ? "*" : "") + " " + STN[a.st];
+        const std::string label = std::string(a.kind < 4 ? KN[a.kind] : ANIMAL[a.kind].name) + (a.pack >= 0 ? (a.leader ? "#" + std::to_string(a.pack) + "L" : "#" + std::to_string(a.pack)) : std::string("")) + (rt ? std::string(" ") + ACTN[a.act] : std::string("")) + (a.leaving ? "*" : "") + " " + STN[a.st];
         text((int)sx - (int)label.size() * 2, (int)sy - (int)a.bodyH - 12, label, a.st == AS_CHASE || a.st == AS_HUNT ? C_RED : a.st == AS_FLEE ? C_GOLD : C_TEXT, 1, true);
         // its view, when the hunter is within reach of its notice range: the cone's two edges and the line of sight to the hunter
         const float notice = D.notice * TIER[a.tier].notice * (D.aggro ? D.alertMul : 1.f);
@@ -564,7 +635,10 @@ Animal* Game::spawnAnimal(int kind, V2 pos, int form, int tier) {
     a.variant = form;
     a.pos = a.target = pos;
     applyTier(a, tier);
-    if (ren) ensureRichBank(ren, A, kind, form, tier);  // a rarer specimen's sprites are drawn the first time one appears
+    if (ren) {  // a rarer specimen's sprites are drawn the first time one appears
+        ensureRichBank(ren, A, kind, form, tier);
+        ensureCrawlerBank(ren, A, kind, form, tier);
+    }
     a.face = frng.chance(0.5f) ? 1 : -1;
     a.bias = frng.chance(0.5f) ? 1.f : -1.f;
     a.idleT = frng.range(0, 3);
@@ -654,7 +728,12 @@ void Game::streamSpawns(float dt) {
             if (sx > -50 && sx < LW + 50 && sy > -60 && sy < LH + 60) continue;
             int form = (ANIMAL[S.kind].forms > 1 && frng.chance(S.form1)) ? 1 : 0;
             if (S.kind == A_REINDEER) spawnHerd(S.kind, pos, form, frng.irange(3, 4));  // reindeer come in herds of 3-4
-            else spawnAnimal(S.kind, pos, form, rollTier(S.kind));
+            else if (S.kind == A_COYOTE) {  // coyotes hunt in packs of 2-3 (a lone one when the cap leaves room for only one)
+                const int size = std::min(frng.irange(2, 3), cap - cnt);
+                if (size >= 2) spawnHerd(S.kind, pos, form, size);
+                else spawnAnimal(S.kind, pos, form, rollTier(S.kind));
+            } else
+                spawnAnimal(S.kind, pos, form, rollTier(S.kind));
             spCool[S.kind] = S.cooldown;
             return;
         }
@@ -716,6 +795,7 @@ void Game::updateAnimals(float dt) {
     auto fleePredator = [&](Animal& v, V2 from) {
         for (auto& o : animals) {
             if (o.dead || o.gone || o.kind != v.kind || o.biome != v.biome) continue;
+            if (ANIMAL[o.kind].flags & BH_HITRUN) continue;  // (a rattlesnake does not bolt: it lies where it is and strikes, see strikeBack)
             if (&o != &v && (dist(o.pos, v.pos) > (o.pack >= 0 && o.pack == v.pack ? 260.f : 75.f) || (o.st != AS_WANDER && o.st != AS_FEED && o.st != AS_REST))) continue;
             o.st = AS_FLEE;
             o.fleeAnimal = true;
@@ -723,6 +803,34 @@ void Game::updateAnimals(float dt) {
             o.stT = frng.range(2.5f, 4.f);
             o.alertT = 0;
         }
+    };
+    // an ambusher (the rattlesnake) strikes at a predator that has come within reach of it: a quick one (the roadrunner) often dodges, but a strike that lands stings
+    // and makes it break off the hunt, and one that lands on a hunter already hurt can kill it
+    auto strikeBack = [&](Animal& snake, Animal& h) {
+        const AnimalDef& SD = ANIMAL[snake.kind];
+        const V2 toH = (h.pos - snake.pos).norm();
+        snake.atkCd = AMBUSH_DEFEND_CD;
+        snake.face8 = facingFromDir(toH.x, toH.y, snake.face8);
+        ftext(snake.pos + V2(0, -snake.bodyH - 12), "TSSSK!", C_GOLD, 0.9f);
+        animalSfx(snake, S_HISS, 0.6f, 1.3f);
+        if (!frng.chance(AMBUSH_DEFEND_HIT)) {
+            ftext(h.pos + V2(0, -h.bodyH - 10), "DODGE", C_TEXT, 0.8f);
+            return;
+        }
+        h.hp -= std::max(1, (int)lroundf(SD.dmg * TIER[snake.tier].dmg * 0.7f));
+        h.flash = 0.16f;
+        h.kb += toH * 60.f;
+        bloodBurst(h.pos + V2(0, -h.bodyH), toH, 5);
+        if (h.hp <= 0) {
+            killAnimal(h, false);
+            return;
+        }
+        h.st = AS_FLEE;  // stung: it breaks off and keeps clear of the snake for a good while
+        h.fleeAnimal = true;
+        h.threat = snake.pos;
+        h.stT = frng.range(2.5f, 4.f);
+        h.huntCd = frng.range(40.f, 80.f);
+        h.alertT = 0;
     };
     // a herd member (not a wolf: wolves have their own pack ways) keeps to its leader's place, and rests or grazes when the leader does
     auto herdLeader = [&](const Animal& m) -> Animal* {
@@ -751,13 +859,13 @@ void Game::updateAnimals(float dt) {
             o.stT = frng.range(2.5f, 4.f);
         }
     };
-    {  // the dusk howl: as the evening comes the packs call; and a howl that has just been given is not repeated at once
+    {  // the dusk howl: as the evening comes the wolf packs (and the desert's coyote packs) call; and a howl that has just been given is not repeated at once
         const int hr = hourOfDay();
         if (howlCool > 0) howlCool -= dt;
         if (hr == H_DUSK && lastHour != H_DUSK && lastHour >= 0) {
             int n = 0;
             for (auto& a : animals)
-                if (a.leader && !a.dead && !a.gone && a.biome == B_HOME && n < 3) { howl(a.pos, 0.6f); n++; }
+                if (a.leader && !a.dead && !a.gone && (a.biome == B_HOME || (a.biome == B_DESERT && a.kind == A_COYOTE)) && n < 3) { howl(a.pos, 0.6f, a.kind); n++; }
         }
         lastHour = hr;
     }
@@ -766,12 +874,14 @@ void Game::updateAnimals(float dt) {
             a.regenAcc += dt * a.maxhp * 0.012f;
             if (a.regenAcc >= 1.f) { const int h = (int)a.regenAcc; a.hp = std::min(a.maxhp, a.hp + h); a.regenAcc -= h; }
         }
-        if (a.st != AS_FLEE) a.fleeAnimal = false;
+        if (a.st != AS_FLEE) { a.fleeAnimal = false; a.backOff = false; }
+        if (a.st != AS_CHASE) a.divePh = 0;
         if (a.huntCd > 0) a.huntCd -= dt;
         if (a.flash > 0) a.flash -= dt;
         if (a.hpShow > 0) a.hpShow -= dt;
         if (a.scoutT > 0) a.scoutT -= dt;
         if (a.atkCd > 0) a.atkCd -= dt;
+        if (a.sfxCd > 0) a.sfxCd -= dt;
         // knockback dies away fast on a living animal; a dying one keeps its momentum and slides to a stop (friction, not a cut-off)
         if (a.kb.len() > (a.dead ? 2.f : 3.f)) {
             const V2 from = a.pos;
@@ -795,6 +905,7 @@ void Game::updateAnimals(float dt) {
         const TierDef& T = TIER[a.tier];
         // night hunters (cats, coyotes) are skittish in daylight
         bool agg = D.aggro && (!(D.flags & BH_NIGHT_AGGRO) || night > 0.45f);
+        const bool ambush = (D.flags & BH_HITRUN) != 0;  // (the rattlesnake's hit-and-run ambush; the moccasin and the alligator keep the plain aggressive ways)
         float notice = D.notice * T.notice * (D.aggro ? 1.f + 0.3f * night : 1.f);
         a.stT -= dt;
         if (a.calmT > 0) a.calmT -= dt;
@@ -812,7 +923,21 @@ void Game::updateAnimals(float dt) {
             case AS_REST: {
                 bool alert = false;
                 if (a.calmT <= 0) {  // it notices the hunter inside its notice range, as far as its view allows (cone, cover, noise: sightFactor)
-                    const float reach = D.aggro ? notice * D.alertMul : notice;
+                    float reach = D.aggro ? notice * D.alertMul : notice;
+                    if (ambush && agg) {  // an ambusher lies still and lets you pass: it only strikes when you are right on top of it
+                        const float full = reach;
+                        reach = full * AMBUSH_STRIKE;
+                        const float warnR = full * AMBUSH_WARN;
+                        if (dd < warnR && dd < warnR * sightFactor(a, p.pos, true)) {  // close enough to hear: the rattle warns you before it strikes
+                            if (!a.warned) {
+                                a.warned = true;
+                                ftext(a.pos + V2(0, -a.bodyH - 12), "TSSSK", C_GOLD, 0.9f);
+                                animalSfx(a, a.kind == A_RATTLER ? S_RATTLE : S_HISS, 0.65f, 1.f);  // (the warning is heard before it is seen)
+                                puff(a.pos + V2(0, -1), 2, HEX(0xcdb98f));
+                            }
+                        } else if (dd > warnR * 1.5f)
+                            a.warned = false;
+                    }
                     alert = dd < reach && dd < reach * sightFactor(a, p.pos, true);
                 }
                 if (!alert)
@@ -820,7 +945,8 @@ void Game::updateAnimals(float dt) {
                         const Animal& h = animals[hunters[hi]];
                         const float hd = dist(a.pos, h.pos);
                         if (preyOf(a, h) && hd < D.notice * T.notice * 0.9f && hd < D.notice * T.notice * 0.9f * sightFactor(a, h.pos, false)) {
-                            fleePredator(a, h.pos);
+                            if (!ambush) fleePredator(a, h.pos);
+                            else if (a.atkCd <= 0 && hd < D.hitR + AMBUSH_DEFEND_REACH) strikeBack(a, animals[hunters[hi]]);  // (an ambusher lies still until the hunter is on top of it)
                             break;
                         }
                     }
@@ -836,19 +962,21 @@ void Game::updateAnimals(float dt) {
                 if (alert) {
                     if (agg) {
                         a.st = AS_CHASE;
-                        a.stT = 12;
+                        a.stT = ambush ? 1.5f : 12;  // (an ambusher's chase is a single lunge)
                         ftext(a.pos + V2(0, -a.bodyH - 12), "!", C_RED, 0.8f);
+                        { const AVoice av = animalVoice(a.kind); animalSfx(a, av.alert, av.vol, av.pitch); }
                         if (a.pack >= 0) {  // the pack joins in (and the one that saw you gives a howl)
                             packAlert(a);
-                            if (howlCool <= 0) { howl(a.pos, 0.55f); howlCool = 14.f; }
+                            if (howlCool <= 0) { howl(a.pos, 0.55f, a.kind); howlCool = 14.f; }
                         }
                     } else {
                         a.st = AS_FLEE;
                         a.stT = rng.range(2.5f, 4.f);
                         alarmHerd(a);
-                        if (const AnimalClips* ac = animalClips(a.kind))
+                        if (const AnimalClips* ac = animClipsFor(a.kind))
                             if (ac->poses[AN_ALERT] > 0) a.alertT = ac->clip[AN_ALERT].total();  // a moment of alert before it bolts
                         ftext(a.pos + V2(0, -a.bodyH - 12), "!", C_TEXT, 0.7f);
+                        { const AVoice av = animalVoice(a.kind); animalSfx(a, av.alert, av.vol, av.pitch); }
                     }
                     break;
                 }
@@ -867,8 +995,8 @@ void Game::updateAnimals(float dt) {
                 }
                 if (a.idleT > 0) {
                     a.idleT -= dt;
-                    // in a blizzard the prey huddle down: they rest far more, graze hardly at all, and stay down longer
-                    const bool huddle = !D.aggro && wxKind == WX_BLIZZARD && rainK() > 0.2f;
+                    // in a blizzard or a sandstorm the prey huddle down: they rest far more, graze hardly at all, and stay down longer
+                    const bool huddle = !D.aggro && (wxKind == WX_BLIZZARD || wxKind == WX_SANDSTORM) && rainK() > 0.2f;
                     Animal* HL = herdLeader(a);
                     const float rc = HL ? 0.f : huddle ? std::min(0.95f, D.restChance + 0.55f * rainK()) : D.restChance, fc = huddle ? D.feedChance * (1.f - 0.8f * rainK()) : D.feedChance;
                     if (a.idleT <= 0 && HL && (HL->st == AS_REST || HL->st == AS_FEED) && dist(a.pos, HL->pos) < 110.f) {  // the herd lies down and grazes together
@@ -878,7 +1006,7 @@ void Game::updateAnimals(float dt) {
                     } else if (a.idleT <= 0 && rc > 0 && frng.chance(rc + fc)) {
                         bool rest = frng.chance(rc / (rc + fc));
                         a.st = rest ? AS_REST : AS_FEED;
-                        a.stT = frng.range(4.f, 9.f) * (huddle && rest ? 1.f + 1.5f * rainK() : 1.f);
+                        a.stT = frng.range(4.f, 9.f) * (huddle && rest ? 1.f + 1.5f * rainK() : 1.f) * (ambush && rest ? 2.f : 1.f);  // (an ambusher lies coiled twice as long)
                         a.idleT = 0;
                     }
                 } else {
@@ -940,6 +1068,31 @@ void Game::updateAnimals(float dt) {
                         dir = to.norm();
                     }
                 }
+                if (a.backOff) {  // after its strike: a short crawl back from the hunter, then it coils up where it stopped (a skirmisher springs back at speed and returns)
+                    const bool skirm = (D.flags & BH_SKIRMISH) != 0;
+                    stepAnimal(a, away, D.run * T.speed * (skirm ? 0.9f : 0.45f), dt);
+                    if (a.stT <= 0 && skirm) {  // (it goes back for another bite if the hunter is still about, and loses interest if not)
+                        a.backOff = false;
+                        if (dd < notice * 1.6f) {
+                            a.st = AS_CHASE;
+                            a.stT = 8.f;
+                            a.chasing = false;
+                        } else {
+                            a.st = AS_WANDER;
+                            a.idleT = 0.3f;
+                            a.target = a.pos;
+                            a.actArrived = true;
+                        }
+                    } else if (a.stT <= 0) {
+                        a.backOff = false;
+                        a.st = AS_REST;
+                        a.stT = frng.range(6.f, 12.f);
+                        a.warned = true;  // (it has just warned you with its bite: no second rattle at once)
+                        a.target = a.pos;
+                        a.actArrived = true;
+                    }
+                    break;
+                }
                 stepAnimal(a, dir, D.run * T.speed * (a.hp < a.maxhp ? 1.08f : 1.f), dt);
                 if (a.stT <= 0 && (a.fleeAnimal ? !hunted : dd > notice * 1.4f)) {
                     a.st = AS_WANDER;
@@ -985,8 +1138,8 @@ void Game::updateAnimals(float dt) {
                             pr.bleedByHunter = false;
                             if (pr.bleedTick <= 0) pr.bleedTick = 1.f;
                         }
-                        if (const AnimalClips* ac = animalClips(a.kind)) a.atkT = ac->clip[AN_ATTACK].total();
-                        if (const AnimalClips* pc = animalClips(pr.kind)) {
+                        if (const AnimalClips* ac = animClipsFor(a.kind)) a.atkT = ac->clip[AN_ATTACK].total();
+                        if (const AnimalClips* pc = animClipsFor(pr.kind)) {
                             pr.hurtT = pc->clip[AN_HURT].total();
                             pr.anim.play(AN_HURT, &pc->clip[AN_HURT], true);
                         }
@@ -1001,7 +1154,7 @@ void Game::updateAnimals(float dt) {
                             fleePredator(pr, a.pos);
                     }
                 } else
-                    stepAnimal(a, toPrey, D.run * T.speed * 0.92f, dt);
+                    stepAnimal(a, toPrey, D.run * T.speed * 0.92f * (ambush ? (bd < 34.f ? 1.8f : 0.4f) : 1.f), dt);  // (an ambusher creeps up on its prey and lunges)
                 break;
             }
             case AS_CHASE: {
@@ -1009,9 +1162,73 @@ void Game::updateAnimals(float dt) {
                 if (!a.chasing) {
                     a.chasing = true;
                     a.chaseFrom = a.pos;
+                    if (D.flags & BH_DIVEBOMB) {
+                        a.divePh = 0;
+                        a.diveT = frng.range(1.2f, 2.2f);
+                        a.diveSide = frng.chance(0.5f) ? 1.f : -1.f;
+                    }
+                }
+                if (D.flags & BH_DIVEBOMB) {  // the eagle: circles above the hunter, screeches, dives at it and climbs away again; nothing on foot can reach it in the air
+                    if (a.stT <= 0 || dd > 400.f) {
+                        a.st = AS_WANDER;
+                        a.calmT = CHASE_COOLDOWN;
+                        a.chasing = false;
+                        a.divePh = 0;
+                        break;
+                    }
+                    const float flyV = D.run * T.speed;
+                    a.diveT -= dt;
+                    if (a.divePh == 0) {
+                        const V2 r = a.pos - p.pos;
+                        const float rd = std::max(r.len(), 1.f);
+                        const V2 tang = V2(-r.y, r.x) * (a.diveSide / rd);
+                        const V2 radial = r * (1.f / rd) * clampf((105.f - rd) / 60.f, -1.f, 1.f);
+                        stepAnimal(a, (tang + radial).norm(), flyV * 0.55f, dt);
+                        if (a.diveT <= 0 && a.atkCd <= 0) {
+                            a.divePh = 1;
+                            a.diveT = 1.0f;
+                            a.diveTo = p.pos;
+                            ftext(a.pos + V2(0, -a.bodyH - a.air - 12), "SCREE!", C_GOLD, 1.f);
+                            a.sfxCd = 0.f;
+                            animalSfx(a, S_SCREECH, 0.7f, 1.f);  // (the cry that comes with the dive)
+                        }
+                    } else if (a.divePh == 1) {
+                        const V2 to = a.diveTo - a.pos;
+                        stepAnimal(a, to.norm(), flyV * 1.9f, dt);
+                        if (dd < D.hitR + 9.f && a.air < 6.f && a.atkCd <= 0) {
+                            const bool landed = p.invuln <= 0 && !p.dead;
+                            { const AVoice av = animalVoice(a.kind); a.sfxCd = 0.f; animalSfx(a, av.attack, av.vol, av.pitch * 0.95f); }
+                            hurtPlayer(D.dmg * T.dmg, a.pos, a.kind);
+                            if (landed) animalBiteEffect(a);
+                            if (const AnimalClips* ac = animClipsFor(a.kind)) a.atkT = ac->clip[AN_ATTACK].total();
+                            a.atkCd = D.atkCd;
+                            a.divePh = 2;
+                            a.diveT = 1.5f;
+                        } else if (a.diveT <= 0 || to.len() < 6.f) {  // it missed: it pulls up
+                            a.divePh = 2;
+                            a.diveT = 1.4f;
+                        }
+                    } else {
+                        stepAnimal(a, (a.pos - p.pos).norm(), flyV * 0.9f, dt);
+                        if (a.diveT <= 0) {
+                            a.divePh = 0;
+                            a.diveT = frng.range(2.f, 3.6f);
+                            a.diveSide = -a.diveSide;
+                        }
+                    }
+                    break;
                 }
                 // a chase has limits: it ends when its timer runs out or CHASE_RANGE pixels from where it began, and the animal then
                 // loses interest for CHASE_COOLDOWN seconds
+                if (ambush && (a.stT <= 0 || dist(a.pos, a.chaseFrom) > AMBUSH_LUNGE)) {  // the lunge missed or ran out: back off and coil up again
+                    a.st = AS_FLEE;
+                    a.backOff = true;
+                    a.fleeAnimal = false;
+                    a.stT = AMBUSH_BACKOFF;
+                    a.chasing = false;
+                    a.calmT = AMBUSH_CALM;
+                    break;
+                }
                 if (a.stT <= 0 || dist(a.pos, a.chaseFrom) > CHASE_RANGE) {
                     a.st = AS_WANDER;
                     a.chasing = false;
@@ -1036,10 +1253,30 @@ void Game::updateAnimals(float dt) {
                 a.face = dp.x > 0 ? 1 : -1;
                 if (dd < D.hitR + 9) {
                     if (a.atkCd <= 0) {
+                        const bool landed = p.invuln <= 0 && !p.dead;  // (a bite that is dodged or lands in the hunter's recovery does nothing more)
+                        { const AVoice av = animalVoice(a.kind); a.sfxCd = 0.f; animalSfx(a, av.attack, av.vol, av.pitch * 0.95f); }  // (the cry of the bite, whether it lands or not)
                         hurtPlayer(D.dmg * T.dmg, a.pos, a.kind);
-                        if (const AnimalClips* ac = animalClips(a.kind)) a.atkT = ac->clip[AN_ATTACK].total();
+                        if (landed) animalBiteEffect(a);
+                        if (const AnimalClips* ac = animClipsFor(a.kind)) a.atkT = ac->clip[AN_ATTACK].total();
                         a.atkCd = D.atkCd;
                         a.kb = toP * -70;
+                        if (ambush) {  // hit and run: one bite, then it slides back
+                            a.st = AS_FLEE;
+                            a.backOff = true;
+                            a.fleeAnimal = false;
+                            a.stT = AMBUSH_BACKOFF;
+                            a.chasing = false;
+                            a.calmT = AMBUSH_CALM;
+                            break;
+                        } else if (D.flags & BH_SKIRMISH) {  // hit and run: after the bite it breaks away for a moment, then comes back for more
+                            a.st = AS_FLEE;
+                            a.backOff = true;
+                            a.fleeAnimal = false;
+                            a.stT = 1.1f;
+                            a.chasing = false;
+                            a.calmT = 1.2f;
+                            break;
+                        }
                     }
                 } else {
                     V2 goal = toP;
@@ -1047,7 +1284,7 @@ void Game::updateAnimals(float dt) {
                         const V2 side(-toP.y, toP.x);
                         goal = (p.pos + side * (a.flankSide * 85.f) - a.pos).norm();
                     }
-                    stepAnimal(a, goal, D.run * T.speed * (dd < 50 ? 1.12f : 1.f), dt);
+                    stepAnimal(a, goal, D.run * T.speed * (ambush ? 1.7f : dd < 50 ? 1.12f : 1.f), dt);  // (an ambusher's lunge is much faster than its crawl)
                 }
                 break;
             }
@@ -1113,7 +1350,7 @@ void Game::updateAnimals(float dt) {
         a.noticeT += dt;
         const int prevAnim = a.anim.state;
         updateAnimalAnim(a, dt);
-        if (animalClips(a.kind) && a.air < 1.f) {  // dust kicked up by a running animal, and a puff as a bird launches itself
+        if (animClipsFor(a.kind) && a.air < 1.f) {  // dust kicked up by a running animal, and a puff as a bird launches itself
             if (a.anim.state == AN_RUN && rng.chance(dt * 9.f)) puff(a.pos + V2(-a.vel.x * 0.04f, -1), 1, HEX(0xcdb98f));
             if (a.anim.state == AN_TAKEOFF && prevAnim != AN_TAKEOFF) puff(a.pos + V2(0, -1), 4, HEX(0xd8c8a8));
         }
@@ -1125,7 +1362,7 @@ void Game::updateAnimals(float dt) {
 // only reads it: death, a fresh hit, a bite landing, running (fleeing / charging), walking, idling. Walk and run play at the pace
 // of the animal's real speed so the feet do not slide.
 void Game::updateAnimalAnim(Animal& a, float dt) {
-    const AnimalClips* ac = animalClips(a.kind);
+    const AnimalClips* ac = animClipsFor(a.kind);
     if (!ac) return;
     const AnimalDef& D = ANIMAL[a.kind];
     const float spd = a.vel.len();
@@ -1137,15 +1374,17 @@ void Game::updateAnimalAnim(Animal& a, float dt) {
     int flight = 0;  // 1 climbing, 2 cruising, 3 descending
     if ((D.flags & BH_FLIES) && !a.dead && a.alertT <= 0) {
         const bool soar = (D.flags & BH_SOARS) && a.st != AS_REST && a.st != AS_FEED && (spd > 1.f || a.st == AS_CHASE);
-        const float goal = (a.st == AS_FLEE || soar) ? FLY_HEIGHT : 0.f;
+        const bool diving = a.st == AS_CHASE && a.divePh == 1;  // (a dive-bomber comes down almost to the ground, fast)
+        const float goal = (a.st == AS_FLEE || soar) ? (diving ? 2.f : FLY_HEIGHT) : 0.f;
         if (a.air < goal) a.air = std::min(goal, a.air + FLY_CLIMB * dt);
-        else if (a.air > goal) a.air = std::max(goal, a.air - FLY_DESCEND * dt);
+        else if (a.air > goal) a.air = std::max(goal, a.air - FLY_DESCEND * (diving ? 3.f : 1.f) * dt);
         flight = a.air < goal ? 1 : (a.air > goal ? 3 : (a.air > 0.5f ? 2 : 0));
     }
     if (a.dead) st = AN_DEATH;
     else if (a.hurtT > 0) st = AN_HURT;
     else if (a.atkT > 0) st = AN_ATTACK;
     else if (a.alertT > 0) st = AN_ALERT;
+    else if ((D.flags & BH_DIVEBOMB) && a.st == AS_CHASE && a.air > 0.5f) st = AN_FLY;  // (a dive-bomber keeps its flying pose through the dive and the climb: no landing or take-off crouch in mid-air)
     else if (flight == 1) st = (a.anim.state == AN_TAKEOFF && a.anim.done) ? AN_FLY : AN_TAKEOFF;
     else if (flight == 2) st = AN_FLY;
     else if (flight == 3) st = AN_LAND;  // holds its last pose until the feet touch down
@@ -1164,13 +1403,77 @@ void Game::updateAnimalAnim(Animal& a, float dt) {
     a.anim.update(dt * rate);
 }
 
+bool Game::animalSfx(Animal& a, int sfx, float vol, float pitch) {
+    if (sfx < 0 || a.sfxCd > 0.f) return false;
+    const float att = clampf(1.15f - dist(a.pos, p.pos) / 480.f, 0.f, 1.f);  // (softer with distance, silent beyond about 550 px)
+    if (att < 0.06f) return false;
+    a.sfxCd = 0.3f;
+    audio.playPitch((Sfx)sfx, vol * att, pitch * (1.f + rng.range(-0.07f, 0.07f)));
+    return true;
+}
+
+// The mark of a bite or a blow on the hunter, drawn with a few short-lived specks round `at` (the middle of the body): the kind of animal decides what it looks like.
+void Game::biteFx(V2 at, V2 dir, int kind) {
+    auto speck = [&](float x, float y, u32 col, float life) { parts.push_back({at.x + x, at.y + y, 0.f, 0.f, 0.f, 0.f, life, life, col, 2, false}); };  // (size 2: a speck of the usual size is only half a screen pixel, too thin to read as a streak)
+    const V2 d = dir.len() > 0.01f ? dir.norm() : V2(1, 0);
+    const V2 perp(-d.y, d.x);
+    const u32 white = HEX(0xfff6e8), pale = HEX(0xffd9c4);
+    switch (kind) {
+        case A_PANTHER: case A_LYNX: case A_MTLION: case A_DUNELION: case A_POLARBEAR: case A_EAGLE: {  // three claw streaks, slanting across the body
+            const V2 slant = (perp * 0.9f + d * 0.45f).norm(), across(-slant.y, slant.x);  // (the streaks run along `slant`, side by side across it)
+            for (int c = -1; c <= 1; c++)
+                for (int i = -5; i <= 5; i++) {
+                    const V2 q = across * (c * 3.2f) + slant * (float)i;
+                    speck(q.x, q.y, (i == -5 || i == 5) ? pale : white, 0.24f);
+                }
+            break;
+        }
+        case A_RATTLER: case A_MOCCASIN: {  // two fang punctures, a drop of venom
+            const V2 a1 = perp * 2.2f, a2 = perp * -2.2f;
+            for (const V2& q : {a1, a2}) {
+                speck(q.x, q.y, HEX(0xb52a2e), 0.4f);
+                speck(q.x + 1, q.y, HEX(0xb52a2e), 0.4f);
+                speck(q.x, q.y - 1, white, 0.14f);
+            }
+            speck(0, 3, HEX(0x9be15d), 0.45f);
+            break;
+        }
+        case A_GATOR: case A_WOLF: case A_COYOTE: case A_FENNEC: case A_LIZARD: {  // a chomp: the two jaws closing on the middle
+            for (int i = -4; i <= 4; i++) {  // an upper and a lower arc facing each other, with tooth marks pointing in
+                const float arc = 4.f - (float)(i * i) * 0.18f;
+                const V2 up = d * (float)i + perp * arc, dn = d * (float)i + perp * -arc;
+                speck(up.x, up.y, white, 0.22f);
+                speck(dn.x, dn.y, white, 0.22f);
+                if (i % 2 == 0) {
+                    const V2 tu = up - perp * 1.6f, td = dn + perp * 1.6f;
+                    speck(tu.x, tu.y, pale, 0.2f);
+                    speck(td.x, td.y, pale, 0.2f);
+                }
+            }
+            break;
+        }
+        case A_BOAR: case A_MOOSE: case A_BIGHORN: {  // an impact star where it struck, and a ring of dust
+            for (int k = 0; k < 8; k++) {
+                const float an = k * 0.785f;
+                for (int r = 2; r <= 5; r++) speck(cosf(an) * r, sinf(an) * r * 0.8f, r < 5 ? white : pale, 0.2f);
+            }
+            for (int k = 0; k < 10; k++) {
+                const float an = k * 0.628f;
+                speck(cosf(an) * 8.f, sinf(an) * 6.f + 5.f, HEX(0xe8dcc4), 0.3f);
+            }
+            break;
+        }
+        default: break;
+    }
+}
+
 void Game::hitAnimal(Animal& a, float dmg, V2 dir, bool crit, int wpn) {
     int d = std::max(1, (int)roundf(dmg));
     a.hp -= d;
     a.alertT = 0;  // a hit ends any startle: it bolts at once
     a.flash = 0.16f;
     a.hpShow = 3.0f;
-    if (const AnimalClips* ac = animalClips(a.kind)) {
+    if (const AnimalClips* ac = animClipsFor(a.kind)) {
         a.hurtT = ac->clip[AN_HURT].total();
         a.atkT = 0;
         a.anim.play(AN_HURT, &ac->clip[AN_HURT], true);  // every hit restarts the flinch
@@ -1184,6 +1487,8 @@ void Game::hitAnimal(Animal& a, float dmg, V2 dir, bool crit, int wpn) {
     }
     ftext(a.pos + V2(0, -a.bodyH - 10), (crit ? std::string("CRIT ") : std::string()) + S(d), crit ? C_ORANGE : C_TEXT, 0.9f);
     audio.play(crit ? S_CRIT : S_HIT);
+    if (crit) hitStop = std::max(hitStop, 0.05f);  // a strong hit stops the world for a moment
+    if (a.hp > 0) { const AVoice av = animalVoice(a.kind); a.sfxCd = 0.f; animalSfx(a, av.hurt, av.vol, av.pitch * 1.12f); }
     shakeAmt = std::max(shakeAmt, crit ? 3.f : 1.5f);
     decals.push_back({a.pos + V2(rng.range(-5, 5), rng.range(0, 4)), 0, 0, 40});
     const AnimalDef& D = ANIMAL[a.kind];
@@ -1227,6 +1532,7 @@ void Game::killAnimal(Animal& a, bool byHunter) {
     a.dead = true;
     a.deadT = 0;
     a.hp = 0;
+    fxAnimalDeath(a, byHunter);  // dust, tufts, and a glint for the rare and the legendary (game_event_fx.cpp)
     {  // the death slide: the killing blow's push plus what is left of the animal's own run carries the body along
         const V2 carry = a.vel * 0.7f;
         V2 m = a.kb + carry;
@@ -1289,6 +1595,8 @@ void Game::killAnimal(Animal& a, bool byHunter) {
         msg("A BABY " + std::string(ANIMAL[a.kind].name) + " WAS NEARBY!", C_GREEN);
     }
     audio.play(S_KILL);
+    hitStop = std::max(hitStop, a.boss ? 0.14f : 0.08f);
+    { const AVoice av = animalVoice(a.kind); a.sfxCd = 0.f; animalSfx(a, av.death, av.vol, av.pitch * 0.85f); }
     shakeAmt = std::max(shakeAmt, 4.f);
     ftext(a.pos + V2(0, -a.bodyH - 18), "HUNTED!", C_GOLD, 1.4f);
     // skill XP for a completed kill (every kill is made with a thrown weapon or a launcher); bigger and rarer game pays more
@@ -1296,4 +1604,47 @@ void Game::killAnimal(Animal& a, bool byHunter) {
     const int rec = 5 + (int)(D.hp / 3);  // level at which this animal is no longer a challenge
     grantXp(SK_HUNTING, std::max(1, (int)lroundf((3 + D.hp / 6.f) * tierMul * xpFalloff(p.sk.level(SK_HUNTING), rec))));
     grantXp(SK_RANGED, std::max(1, (int)lroundf((2 + D.hp / 8.f) * tierMul * xpFalloff(p.sk.level(SK_RANGED), rec))));
+}
+
+// what a wild animal's bite does besides the damage: the snakes' venom, the big cats' bleeding, the rammers' stun, the alligator's hold, the dune lion's weakness
+void Game::animalBiteEffect(const Animal& a) {
+    if (a.boss || p.dead) return;  // (a boss's moves have their own effects)
+    const V2 at = p.pos + V2(0, -34);
+    auto note = [&](const char* what, u32 col) { ftext(at, what, col, 0.8f); };
+    switch (a.kind) {
+        case A_RATTLER:
+        case A_MOCCASIN:
+            if (pPoisonT <= 0) note("VENOM", HEX(0x7ad04a));
+            playerPoison(a.kind == A_RATTLER ? 6.f : 5.f);  // (snake-proof wraps halve it)
+            break;
+        case A_PANTHER:
+        case A_MTLION:
+            if (pBleedT <= 0) note("BLEEDING", C_RED);
+            pBleedT = std::max(pBleedT, 4.f);
+            break;
+        case A_EAGLE:  // (its talons)
+            if (pBleedT <= 0) note("BLEEDING", C_RED);
+            pBleedT = std::max(pBleedT, 3.f);
+            break;
+        case A_BOAR:
+        case A_BIGHORN:
+        case A_MOOSE:
+            if (pRootT <= 0) note("STUNNED", C_GOLD);
+            pRootT = std::max(pRootT, a.kind == A_MOOSE ? 0.7f : 0.5f);  // (no walking and no dodge for a moment)
+            break;
+        case A_GATOR:
+            if (pRootT <= 0) note("HELD", C_GOLD);
+            pRootT = std::max(pRootT, 1.f);
+            break;
+        case A_POLARBEAR:
+            if (pSlowT <= 0) note("CHILLED", HEX(0x9fd8ff));
+            pSlowT = std::max(pSlowT, 2.f);  // (its bite slows the hunter)
+            addFrostZone(a.pos + (p.pos - a.pos).norm() * 20.f, 26.f, 5.f);  // ...and leaves a patch of frost between the two that keeps on slowing for a few seconds
+            break;
+        case A_DUNELION:
+            if (pWeakT <= 0) note("WEAKENED", C_GOLD);
+            pWeakT = std::max(pWeakT, 5.f);  // (the hunter takes more damage)
+            break;
+        default: break;
+    }
 }

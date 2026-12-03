@@ -1,6 +1,7 @@
 // game_hud.cpp - biome atmosphere, prompts, minimap, the HUD (hotbar, bars) and the reticle.
 #include <cstdio>
 #include "core/game.hpp"
+#include "core/status_fx.hpp"
 #include "npcs/town.hpp"
 #include "core/logic_util.hpp"
 
@@ -282,11 +283,17 @@ void Game::drawHud() {
     // ---- timed effects under the vitals
     {
         int ty = 46;
-        if (p.warmT > 0) text(6, ty, "WARM BREW " + S((int)p.warmT) + "S", C_ORANGE), ty += 8;
-        if (p.coolT > 0) text(6, ty, "REFRESHED " + S((int)p.coolT) + "S", C_BLUE), ty += 8;
-        if (galeNow() > 0.3f) text(6, ty, curBiome == B_DESERT ? "SANDSTORM" : "BLIZZARD", curBiome == B_DESERT ? C_ORANGE : C_BLUE), ty += 8;
-        if (warmthAt(p.pos) > 0.35f) text(6, ty, "BY THE FIRE", C_ORANGE), ty += 8;
-        else if (rainK() > 0.3f && warmthAt(p.pos) < 0.3f) text(6, ty, "SOAKED", C_BLUE), ty += 8;
+        // what is hurting or holding the hunter comes first (each with its icon, its colour and the seconds left: see status_fx.hpp), then the brews and the weather
+        auto secs = [](float t) { return S((int)std::ceil(t)) + "S"; };
+        if (pPoisonT > 0) statusChip(6, ty, ICON_DROP, SC_POISON, "POISONED " + secs(pPoisonT)), ty += 8;
+        if (pSlowT > 0) statusChip(6, ty, ICON_SNOW, SC_FROST, "CHILLED " + secs(pSlowT)), ty += 8;
+        if (pWeakT > 0) statusChip(6, ty, ICON_DOWN, SC_WEAK, "WEAKENED " + secs(pWeakT)), ty += 8;
+        if (pRootT > 0) statusChip(6, ty, ICON_RING, SC_HELD, "HELD"), ty += 8;
+        if (p.warmT > 0) statusChip(6, ty, ICON_FLAME, C_ORANGE, "WARM BREW " + S((int)p.warmT) + "S"), ty += 8;
+        if (p.coolT > 0) statusChip(6, ty, ICON_DROP, C_BLUE, "REFRESHED " + S((int)p.coolT) + "S"), ty += 8;
+        if (galeNow() > 0.3f) statusChip(6, ty, ICON_WIND, curBiome == B_DESERT ? C_ORANGE : C_BLUE, curBiome == B_DESERT ? "SANDSTORM" : "BLIZZARD"), ty += 8;
+        if (warmthAt(p.pos) > 0.35f) statusChip(6, ty, ICON_FLAME, C_ORANGE, "BY THE FIRE"), ty += 8;
+        else if (rainK() > 0.3f && warmthAt(p.pos) < 0.3f) statusChip(6, ty, ICON_DROP, C_BLUE, "SOAKED"), ty += 8;
     }
     // ---- weight meter (the material counters are gone from the screen: materials live in the pack, press I)
     const int stripY = LH - 4;

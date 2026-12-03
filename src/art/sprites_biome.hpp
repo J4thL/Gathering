@@ -14,10 +14,37 @@ inline Img mkSpeckleTile(u32 base, u32 dark, u32 light, int nd, int nl, Rng& r) 
     return im;
 }
 inline Img mkSand(int v, Rng& r) {
-    Img im = mkSpeckleTile(HEX(0xdfc582), HEX(0xcdb06a), HEX(0xeed998), 16, 12, r);
-    for (int i = 0; i < 2 + v; i++) {  // tiny wind ripples
-        int x = r.irange(1, 11), y = r.irange(2, 14);
-        for (int k = 0; k < 4; k++) im.set(x + k, y + (k == 1 || k == 2 ? 0 : 1), HEX(0xd2b874));
+    // (a quiet, seamless tile: every mark wraps round the tile edge, so neighbours never show a seam. A slow two-tone mottling, fine grain in short grains and pairs,
+    //  and, on some variants, a soft wind ripple with a lit lip or a pebble. The ripples, the light and the ground colour are laid over it by the baked detail.)
+    Img im(16, 16);
+    auto put = [&](int x, int y, u32 c) { im.set(x & 15, y & 15, c); };
+    // 1) the body: the plain sand colour, with a scatter of faint grains one step off it (a low-contrast under-texture; the big soft variation across the desert is the baked ground colour's job,
+    //    and a mottling painted into a 16-pixel tile only shows up as a repeating grid)
+    im.fill(HEX(0xdfc582));
+    for (int i = 0; i < 26; i++) put(r.irange(0, 15), r.irange(0, 15), i & 1 ? HEX(0xe2c98a) : HEX(0xdcc17a));
+    // 2) fine grain: single grains and short pairs, dark ones a little commoner than light ones
+    const int nd = 8 + (v & 1), nl = 5 + (v >> 1 & 1);
+    for (int i = 0; i < nd + nl; i++) {
+        const u32 c = i < nd ? HEX(0xd3b86f) : HEX(0xe9d595);
+        const int x = r.irange(0, 15), y = r.irange(0, 15);
+        put(x, y, c);
+        if (r.chance(0.30f)) put(x + 1, y, c);
+        else if (r.chance(0.12f)) put(x, y + 1, c);
+    }
+    // 3) variants 0 and 2 carry a tiny wind ripple: a shaded dash with a lit lip just above it, bent a pixel in the middle
+    if (v == 0 || v == 2) {
+        const int x = r.irange(0, 15), y = r.irange(0, 15), n = 4 + (v == 2);
+        for (int k = 0; k < n; k++) put(x + k, y + (k == 1 || k == 2 ? 0 : 1), HEX(0xd6bc78));
+        put(x + 1, y - 1, HEX(0xe8d392));
+        put(x + 2, y - 1, HEX(0xe8d392));
+    }
+    // 4) variant 3 carries a pebble or two: a dark grain with a pale glint up and to the left
+    if (v == 3) {
+        for (int k = 0; k < 2; k++) {
+            const int x = r.irange(0, 15), y = r.irange(0, 15);
+            put(x, y, HEX(0xcdb06a));
+            put(x - 1, y - 1, HEX(0xeedaa2));
+        }
     }
     return im;
 }
@@ -96,6 +123,18 @@ inline void snowTexture(Img& im, int variant, bool packed) {
         im.set(x, y, glint);
     }
 }
+// A calmer snow tile: part of the one-pixel speckle (the dark and light grains and the brown trampled-earth dots) goes back to the tile's body colour, picked by a hash of the
+// pixel (no random stream is used, so no other tile's art moves). The sparkles and the drifted blobs stay: they are what gives the ground its texture.
+inline void snowCalm(Img& im, int variant, bool packed) {
+    const u32 body = packed ? HEX(0xcad7e5) : HEX(0xeef3f8);
+    const u32 g1 = packed ? HEX(0xb6c7d9) : HEX(0xd0dcea), g2 = packed ? HEX(0xdde8f2) : HEX(0xfffdf6), earth = HEX(0x9d8f7c);
+    for (int y = 0; y < im.h; y++)
+        for (int x = 0; x < im.w; x++) {
+            const u32 c = im.get(x, y);
+            const uint32_t h = hash2(x, y, 6901u + (uint32_t)variant * 13u + (packed ? 7u : 0u)) & 255u;
+            if ((c == g1 && h < 150u) || (c == g2 && !packed && h < 110u) || (c == earth && h < 128u)) im.set(x, y, body);
+        }
+}
 inline Img mkSnowPacked(int v, Rng& r) {
     Img im = mkSpeckleTile(HEX(0xcad7e5), HEX(0xb6c7d9), HEX(0xdde8f2), 14, 8, r);
     for (int i = 0; i < 3 + v; i++) im.set(r.irange(0, 15), r.irange(0, 15), HEX(0x9d8f7c));  // trampled earth
@@ -106,14 +145,20 @@ inline Img mkIce(int v, Rng& r) {
     im.fill(HEX(0xa6d6ee));
     for (int i = 0; i < 10; i++) im.set(r.irange(0, 15), r.irange(0, 15), HEX(0x93c8e4));
     for (int i = 0; i < 4; i++) im.set(r.irange(0, 15), r.irange(0, 15), HEX(0xdff4ff));
-    int x = r.irange(2, 6), y = r.irange(2, 8);  // crack
-    for (int k = 0; k < 8 + v * 2; k++) {
-        im.set(x, y, HEX(0xe9f9ff));
-        x += (k % 3 == 2) ? 1 : 1;
-        y += (k % 2);
-        if (x > 15 || y > 15) break;
+    (void)r.irange(2, 6), (void)r.irange(2, 8);  // (the random stream is stepped as before; but the old per-tile crack is gone: one in every tile made a lake a grid of diagonal lines like rain. The snowfield's cracks are baked in world pixels now, see snowToneChunk)
+    return im;
+}
+// The desert's stone ground: sandstone hardpan, not the grey rock of the mountains. A dusty rose-buff a step darker and redder than the sand (so a rocky zone still shows
+// against it), speckled, with the short dark seams of the plates it splits into and a few rust flecks where iron has stained it.
+inline Img mkDesertStone(int v, Rng& r) {
+    Img im = mkSpeckleTile(HEX(0xbd9873), HEX(0xa8825f), HEX(0xcfae8b), 18, 12, r);
+    for (int i = 0; i < 2 + v; i++) {
+        int x = r.irange(1, 11), y = r.irange(1, 13);
+        im.set(x, y, HEX(0x8c6448));
+        im.set(x + 1, y + 1, HEX(0x8c6448));
+        im.set(x + 2, y + 1, HEX(0x8c6448));
     }
-    for (int k = 0; k < 5; k++) im.set(2 + k * 2, 14 - k, HEX(0xcdeeff));  // glare streak
+    for (int i = 0; i < 3; i++) im.set(r.irange(1, 14), r.irange(1, 14), HEX(0xa86a4c));  // rust
     return im;
 }
 inline Img mkStone(int v, Rng& r) {
@@ -1179,7 +1224,7 @@ inline Img mkFog() {
 
 // ================================================================= bank
 struct BiomeAssets {
-    Spr sand[3], dune[2], mud[2], murk[4], bog[4], snow[3], snowp[2], ice[2], stone[3], cliff[3], snowCliff[3], snowCliffCap[3], lookout, fishRack, firewood, tentOld[2], ashRing, fishHole, snowSign[4], snowLamp, snowFence, snowStump[3], snowman[4], snowFire[3], snowTent, snowTentSnowy, snowLog[3], frostCrack[4], tracks[4], buriedRock[4], leafyBirch[LEAFY_BIRCH_FRAMES], youngPine;
+    Spr sand[4], dune[2], mud[2], murk[4], bog[4], snow[3], snowp[2], ice[2], stone[3], dstone[3], cliff[3], snowCliff[3], snowCliffCap[3], lookout, fishRack, firewood, tentOld[2], ashRing, fishHole, snowSign[4], snowLamp, snowFence, snowStump[3], snowman[4], snowFire[3], snowTent, snowTentSnowy, snowLog[3], frostCrack[4], tracks[4], buriedRock[4], leafyBirch[LEAFY_BIRCH_FRAMES], youngPine;
     Spr cactus[2], palm, column, ruinwall, arch;
     Spr deadtree[2], log, stilthut, witchtree, grave;
     Spr snowpine, baretree, crystal, icehut, cairn;
@@ -1191,12 +1236,17 @@ struct BiomeAssets {
 
 inline void buildBiomeAssets(SDL_Renderer* r, BiomeAssets& b, TileBlend* tb = nullptr) {
     Rng rg(7654321);
-    for (int i = 0; i < 3; i++) {
-        const Img im = mkSand(i, rg);
-        b.sand[i] = makeSpr(r, im, 0, 0);
-        if (tb) tb->src[BL_SAND][i] = im;
+    {
+        Rng sr(0x5a4d0000u);  // (the sand has its own stream, and the shared one is stepped as the old tiles stepped it, so the dune, mud and snow tiles keep the exact pixels they always had)
+        for (int i = 0; i < 4; i++) {
+            const Img im = mkSand(i, sr);
+            b.sand[i] = makeSpr(r, im, 0, 0);
+            if (tb) tb->src[BL_SAND][i] = im;
+        }
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 38 + 2 * (1 + i); k++) rg.next();
     }
-    if (tb) tb->nvar[BL_SAND] = 3;
+    if (tb) tb->nvar[BL_SAND] = 4;
     for (int i = 0; i < 2; i++) {
         const Img im = mkDune(i, rg);
         b.dune[i] = makeSpr(r, im, 0, 0);
@@ -1214,6 +1264,7 @@ inline void buildBiomeAssets(SDL_Renderer* r, BiomeAssets& b, TileBlend* tb = nu
     for (int i = 0; i < 3; i++) {
         Img im = mkSnow(i, rg);
         snowTexture(im, i, false);
+        snowCalm(im, i, false);
         b.snow[i] = makeSpr(r, im, 0, 0);
         if (tb) tb->src[BL_SNOW][i] = im;
     }
@@ -1221,6 +1272,7 @@ inline void buildBiomeAssets(SDL_Renderer* r, BiomeAssets& b, TileBlend* tb = nu
     for (int i = 0; i < 2; i++) {
         Img im = mkSnowPacked(i, rg);
         snowTexture(im, i, true);
+        snowCalm(im, i, true);
         b.snowp[i] = makeSpr(r, im, 0, 0);
         if (tb) tb->src[BL_SNOWP][i] = im;
     }
@@ -1262,6 +1314,15 @@ inline void buildBiomeAssets(SDL_Renderer* r, BiomeAssets& b, TileBlend* tb = nu
         }
     }
     if (tb) tb->nvar[BL_STONE] = 3;
+    {
+        Rng ds(0x5d570000u);  // (its own random numbers, so nothing else on the sheet moves)
+        for (int i = 0; i < 3; i++) {
+            const Img im = mkDesertStone(i, ds);
+            b.dstone[i] = makeSpr(r, im, 0, 0);
+            if (tb) tb->src[BL_DSTONE][i] = im;
+        }
+        if (tb) tb->nvar[BL_DSTONE] = 3;
+    }
     for (int i = 0; i < 3; i++) b.cliff[i] = makeSpr(r, mkCliff(i, rg), 0, 0);
     {
         Rng sc(20241122);  // the snowfields' cliffs, with their own random numbers

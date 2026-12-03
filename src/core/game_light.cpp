@@ -3,6 +3,9 @@
 // crystals and ore, heat shimmer in the desert, and storms with rain and lightning. (The delves keep their own darkness, delve_render.cpp.)
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <unordered_map>
 #include "core/game.hpp"
 #include "core/logic_util.hpp"
 #include "core/shadow_casters.hpp"
@@ -10,18 +13,107 @@
 #include "npcs/town.hpp"
 
 namespace {
-// a fire's light is drawn in a few steps with an ordered dither between them (pixel-art style): LightSrc::edge = 1 asks for it
-constexpr float FIRE_EDGE = 1.f;
-constexpr float LIGHT_REACH = 1.f;  // listed radius x this = the real reach of every light (0.88 was the old flicker's average, so lights were 12% smaller than listed)
-constexpr int FIRE_BANDS = 4;  // steps from full light to none
-constexpr float FIRE_BREATH = 0.01f;  // how far the steps drift in and out (fraction of the radius); 0 = perfectly steady
-constexpr float FIRE_SWAY = 0.026f;   // how far a fire's shadows sway, in radians (about 1.5 degrees); 0 = steady
+// a fire's pool of light with a readable edge (LightSrc::edge): how crisp the rim is, and how strong the warm tint of the pool is by day / at night
+constexpr float FIRE_EDGE = 0.85f;
+constexpr float FIRE_POOL_DAY = 0.10f, FIRE_POOL_NIGHT = 0.30f;  // alpha of the warm tint inside the rim
+constexpr float FIRE_RIM_DAY = 0.22f, FIRE_RIM_NIGHT = 0.42f;    // alpha of the thin bright rim itself
 inline float flick(float t, float seed) {  // a flame's brightness: slow breathing, quick flutter, and a rare pop
     return 0.88f + 0.08f * sinf(t * 9.f + seed) + 0.04f * sinf(t * 23.f + seed * 1.7f) + 0.03f * sinf(t * 41.f + seed * 0.3f);
 }
 inline float smooth01(float a, float b, float x) {
     const float t = clampf((x - a) / (b - a), 0.f, 1.f);
     return t * t * (3.f - 2.f * t);
+}
+
+// The visibility tables of the fixed lights (fires, lanterns, lamps) are kept from frame to frame. Gathering the outlines near a light is cheap; casting the
+// 128 rays against them is the costly part. So the outlines are gathered every frame and fingerprinted, and the rays are cast again only when the fingerprint
+// differs (a tree was felled, a rock broken, a wall placed). Nothing has to tell the cache that the world changed.
+struct VisCacheEntry {
+    VisEntry v;
+    uint64_t sig = 0;
+    uint32_t frame = 0;  // the last frame this light was checked
+};
+inline uint64_t visSig(const std::vector<VisSeg>& segs) {
+    uint64_t h = 1469598103934665603ull;  // FNV-1a style, one 32-bit word at a time
+    for (const VisSeg& sg : segs) {
+        const float f[4] = {sg.x0, sg.y0, sg.x1, sg.y1};
+        uint32_t w[4];
+        std::memcpy(w, f, sizeof f);
+        for (int i = 0; i < 4; i++) {
+            h ^= w[i];
+            h *= 1099511628211ull;
+            h ^= h >> 29;
+        }
+    }
+    return h ^ ((uint64_t)segs.size() << 48);
+}
+// the kept tables, shared by drawLighting and lampLight (so a monster is judged lit or unlit by the very same shadows you see)
+std::unordered_map<uint64_t, VisCacheEntry> g_visCache;
+std::vector<VisSeg> g_visSegs;
+uint32_t g_visFrame = 0;  // counts drawn frames: a light is checked against the world once per frame
+// gather(Rg) must fill g_visSegs with the outlines within Rg of (x, y)
+template <typename Gather>
+const VisEntry* visCachedWith(Gather gather, float x, float y, float R) {
+    R = std::ceil(R / 8.f) * 8.f;  // rounded up, so a flickering radius asks for the same table every frame
+    const uint64_t key = ((uint64_t)(uint32_t)(int)floorf(x * 2.f) << 32) | (uint32_t)(int)floorf(y * 2.f);
+    auto it = g_visCache.find(key);
+    const bool known = it != g_visCache.end();
+    if (known && it->second.frame == g_visFrame && it->second.v.R >= R - 0.01f) return &it->second.v;  // already checked this frame
+    VisCacheEntry& e = known ? it->second : g_visCache[key];
+    const float Rg = known ? std::max(R, e.v.R) : R;  // (a table only ever grows: a later, bigger glow does not make the light cast twice)
+    gather(Rg);
+    const uint64_t sig = visSig(g_visSegs);
+    if (!known || Rg != e.v.R || sig != e.sig) {  // new, bigger, or something near it changed: cast again
+        visCast(g_visSegs, x, y, Rg, e.v);
+        e.sig = sig;
+    }
+    e.frame = g_visFrame;
+    return &e.v;
+}
+template <typename Alive>
+const VisEntry* visCached(const World& w, Alive alive, float x, float y, float R) {
+    return visCachedWith([&](float Rg) { visGather(w, alive, x, y, Rg, g_visSegs); }, x, y, R);
+}
+
+// the walls of a delve (the rock mass, the carved cave walls, the ice walls): the outline of every wall tile that has floor beside it
+inline bool delveWallAt(const World& w, int x, int y) {
+    if (x < 0 || y < 0 || x >= MW || y >= MH) return true;
+    const uint8_t t = w.tile[y][x];
+    return t == T_VOID || t == T_CWALL || t == T_IWALL;
+}
+inline void visGatherWalls(const World& w, float lx, float ly, float R, std::vector<VisSeg>& out) {
+    out.clear();
+    const int tx0 = std::max(0, (int)((lx - R) / TS) - 1), tx1 = std::min(MW - 1, (int)((lx + R) / TS) + 1);
+    const int ty0 = std::max(0, (int)((ly - R) / TS) - 1), ty1 = std::min(MH - 1, (int)((ly + R) / TS) + 1);
+    for (int ty = ty0; ty <= ty1; ty++)
+        for (int tx = tx0; tx <= tx1; tx++) {
+            if (!delveWallAt(w, tx, ty)) continue;
+            const float x0 = tx * (float)TS, y0 = ty * (float)TS, x1 = x0 + TS, y1 = y0 + TS;
+            const float nx = std::max(x0, std::min(lx, x1)), ny = std::max(y0, std::min(ly, y1));
+            if ((nx - lx) * (nx - lx) + (ny - ly) * (ny - ly) < 20.f * 20.f) continue;  // a torch or a crystal set in a wall lights outwards
+            if (!delveWallAt(w, tx, ty - 1)) out.push_back({x0, y0, x1, y0});
+            if (!delveWallAt(w, tx, ty + 1)) out.push_back({x0, y1, x1, y1});
+            if (!delveWallAt(w, tx - 1, ty)) out.push_back({x0, y0, x0, y1});
+            if (!delveWallAt(w, tx + 1, ty)) out.push_back({x1, y0, x1, y1});
+        }
+}
+
+// what colour a light is: the one it was given, else by its kind
+inline void lightRGB(const LightSrc& l, float& r, float& g, float& b) {
+    if (l.cr >= 0.f) r = l.cr, g = l.cg, b = l.cb;                 // a colour the light was given (a shop's window, a crystal)
+    else if (l.tone == 1) r = 0.55f, g = 0.62f, b = 1.00f;         // the homestead portal: cool violet-blue
+    else if (l.south) r = 1.00f, g = 0.86f, b = 0.55f;             // a lit window: pale lamp yellow
+    else if (l.tone == 2) r = 1.00f, g = 0.86f, b = 0.62f;         // the hunter's torch: softer, lighter
+    else r = 1.00f, g = 0.74f, b = 0.42f;                          // a fire or a lantern: deep orange
+}
+// how bright a light is at t (1 at the light, 0 at its rim): a smooth profile, and a fire's crisp-rimmed one
+inline float lightProfile(float t, float edge) {
+    float p = t * t * (3.f - 2.f * t);
+    if (edge > 0.f) {
+        const float u = clampf(t / 0.22f, 0.f, 1.f), crisp = u * u * (3.f - 2.f * u) * (0.8f + 0.2f * t);
+        p += (crisp - p) * edge;
+    }
+    return p;
 }
 
 // When the lights are on in a town building (0..1): they come on at dusk and go out at bedtime, which differs from shop to shop
@@ -107,11 +199,12 @@ void Game::updateLight(float dt) {
     if (!outside) return;
     if (world.mapId == B_HOME) {
         lampList.push_back({world.fire.x, world.fire.y - 12.f, 84.f, 1.f, 0, true, false, false, FIRE_EDGE});
-        for (int wx : {-19, 13}) lampList.push_back({world.hut.x + wx, world.hut.y - 20.f, 30.f, 0.9f, 0, true, true});
+        lampList.back().glow = 1.f, lampList.back().glowDay = 0.28f;  // the village fire still glows a little by day
+        for (int wx : {-19, 13}) {
+            lampList.push_back({world.hut.x + wx, world.hut.y - 20.f, 30.f, 0.9f, 0, true, true});
+            lampList.back().glow = 0.75f;  // the hut's windows: night only
+        }
     }
-    if (world.mapId == B_SNOW)  // the ice huts light the snow round them (cold light, in dithered steps like a fire)
-        for (const Prop& pr : world.props)
-            if (pr.kind == P_ICEHUT) lampList.push_back({pr.x, pr.y - 10.f, 60.f, 0.8f, 1, true, false, false, FIRE_EDGE});
     winList.clear();
     if (world.mapId == B_HOME) {  // the town: every house has a window each side of its door, lit by routine
         const float night = 1.f - daylight(), tt = tod();
@@ -124,14 +217,28 @@ void Game::updateLight(float dt) {
                 for (int side : {-32, 32}) {  // the glass is 12 x 10 px, 32 px left and right of the door, 29 px above the foot
                     winList.push_back({pr.x + side, pr.y - 29.f, 0.f, lit, bk, false, false});
                     lampList.push_back({pr.x + side, pr.y - 27.f, bk == BLD_SALON ? 44.f : 38.f, 0.85f * lit, 0, false, false, true});
+                    // the colour of the glass: the salon is warmest, the flower shop rosy, the smithy orange
+                    const bool salon = bk == BLD_SALON, flower = bk == BLD_FLOWER, smith = bk == BLD_SMITH;
+                    lampList.back().cr = (salon ? 255 : flower ? 255 : smith ? 255 : 255) / 255.f;
+                    lampList.back().cg = (salon ? 176 : flower ? 198 : smith ? 150 : 214) / 255.f;
+                    lampList.back().cb = (salon ? 150 : flower ? 176 : smith ? 70 : 128) / 255.f;
                 }
             }
     }
-    for (auto& lt : world.lanterns) lampList.push_back({lt.x, lt.y, 34.f + 22.f * clampf(lt.r, 0.f, 1.5f), 0.95f, 0, true, true});
+    for (auto& lt : world.lanterns) {
+        lampList.push_back({lt.x, lt.y, 34.f + 22.f * clampf(lt.r, 0.f, 1.5f), 0.95f, 0, true, true});
+        lampList.back().glow = clampf(lt.r, 0.f, 1.5f), lampList.back().glowDay = 0.3f;
+    }
     for (auto& c : world.camps)  // a lit camp is a fire like any lantern
-        if (c.lit && !c.warm) lampList.push_back({c.x, c.y - 8.f, 34.f + 22.f * 1.3f, 0.95f, 0, true, true, false, FIRE_EDGE});
+        if (c.lit && !c.warm) {
+            lampList.push_back({c.x, c.y - 8.f, 34.f + 22.f * 1.3f, 0.95f, 0, true, true, false, FIRE_EDGE});
+            lampList.back().glow = 1.3f, lampList.back().glowDay = 0.3f;
+        }
     for (auto& st : structs)
-        if (st.kind == PL_CAMPFIRE) lampList.push_back({st.pos().x, st.pos().y - 8.f, 62.f * (1.f - 0.25f * rainK()), 1.f - 0.3f * rainK(), 0, true, false, false, FIRE_EDGE});
+        if (st.kind == PL_CAMPFIRE) {
+            lampList.push_back({st.pos().x, st.pos().y - 8.f, 62.f * (1.f - 0.25f * rainK()), 1.f - 0.3f * rainK(), 0, true, false, false, FIRE_EDGE});
+            lampList.back().glow = 1.f, lampList.back().glowDay = 0.4f;
+        }
     if (inHomestead())
         for (auto& pc : hs.pieces) {
             const HPieceDef& D = HPDEF[pc.kind];
@@ -147,12 +254,70 @@ float Game::lampLight(V2 pos) const {
     if (interior >= 0 || delve >= 0) return 0.f;
     const float night = 1.f - daylight();
     float lit = 0.f;
+    auto propUp = [&](size_t i) {  // felled and broken things cast nothing
+        const int rs = propRsId[i];
+        return !(rs >= 0 && (propSt[i].gone || propSt[i].fade > 0));
+    };
     for (const LightSrc& l : lampList) {
         if (l.night && night < 0.3f) continue;
         const float d = dist(pos, V2(l.x, l.y));
-        if (d < l.r * 0.8f) lit += (1.f - d / (l.r * 0.8f)) * l.k;
+        if (d >= l.r * 0.8f) continue;
+        // a spot behind a wall, a rock or a trunk is not lit: the same shadows that are drawn (the tables are shared, so this costs almost nothing)
+        if (visLights && l.occl && l.r > 30.f && d >= visCached(world, propUp, l.x, l.y, l.r * 1.04f + 6.f)->reach(pos.x, pos.y)) continue;
+        lit += (1.f - d / (l.r * 0.8f)) * l.k;
     }
     return std::min(1.f, lit);
+}
+
+// ================================================================== light shafts
+// Low sun through the trees: a few soft, slanted beams of warm light, in the morning and the evening, where there are woods and the sky is not overcast.
+// They lean away from the sun (it rises on the right and sets on the left), breathe slowly, and are fixed to the land so they slide past as you walk.
+void Game::drawLightShafts() {
+    if (interior >= 0 || delve >= 0 || state == ST_TITLE) return;
+    const float sun = sinf(tod() * 6.2832f);
+    const bool rising = cosf(tod() * 6.2832f) > 0;
+    const float golden = rising ? smooth01(0.55f, 0.18f, sun) * 0.6f : smooth01(0.5f, 0.2f, sun);
+    const float trees = clampf(bw[B_HOME] + bw[B_HOMESTEAD] + bw[B_SWAMP] * 0.8f + bw[B_MOUNTAIN] * 0.5f, 0.f, 1.f);
+    const float k = golden * smooth01(0.f, 0.1f, sun) * (1.f - stormK) * (1.f - 0.5f * skyCover()) * trees;
+    if (k < 0.02f) return;
+    constexpr float SPACING = 120.f;
+    const float slope = rising ? -0.42f : 0.42f;  // sideways travel per px down the screen
+    const float reachX = fabsf(slope) * (LH + 16.f);
+    SDL_BlendMode oldBm = SDL_BLENDMODE_NONE;
+    SDL_GetRenderDrawBlendMode(ren, &oldBm);
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_ADD);
+    static const int idx[6] = {0, 1, 2, 1, 3, 2};
+    const int i0 = (int)floorf((camX - reachX - 80.f) / SPACING), i1 = (int)ceilf((camX + LW + reachX + 80.f) / SPACING);
+    for (int i = i0; i <= i1; i++) {
+        const uint32_t h = hash2(i, 77, 9001);
+        if ((h & 3) == 0) continue;  // a gap now and then: beams are not evenly spaced
+        const float x0 = i * SPACING + (float)(h & 63) - 20.f - camX;
+        const float w = 12.f + (float)((h >> 6) & 15);
+        const float pulse = 0.68f + 0.32f * sinf(timeAcc * 0.35f + i * 1.7f + (float)((h >> 10) & 7));
+        for (int layer = 0; layer < 2; layer++) {  // a wide faint halo, and a narrower core
+            const float ww = layer == 0 ? w * 2.4f : w, a = k * pulse * (layer == 0 ? 32.f : 70.f);
+            const Uint8 aTop = (Uint8)clampf(a, 0.f, 255.f);
+            const float cx = x0 + w * 0.5f;
+            SDL_Vertex v[4];
+            v[0] = SDL_Vertex{SDL_FPoint{cx - ww * 0.5f, -8.f}, SDL_Color{255, 218, 150, aTop}, SDL_FPoint{0, 0}};
+            v[1] = SDL_Vertex{SDL_FPoint{cx + ww * 0.5f, -8.f}, SDL_Color{255, 218, 150, aTop}, SDL_FPoint{0, 0}};
+            v[2] = SDL_Vertex{SDL_FPoint{cx - ww * 0.5f + slope * (LH + 16.f), (float)LH + 8.f}, SDL_Color{255, 218, 150, 0}, SDL_FPoint{0, 0}};
+            v[3] = SDL_Vertex{SDL_FPoint{cx + ww * 0.5f + slope * (LH + 16.f), (float)LH + 8.f}, SDL_Color{255, 218, 150, 0}, SDL_FPoint{0, 0}};
+            SDL_RenderGeometry(ren, nullptr, v, 4, idx, 6);
+        }
+    }
+    SDL_SetRenderDrawBlendMode(ren, oldBm);
+}
+
+// ================================================================== the moon and the sky
+float Game::moonK() const {
+    const float cyc = fmodf((float)(dayT / DAY_LEN), 8.f) / 8.f;  // eight days from new moon to new moon
+    return 0.5f - 0.5f * cosf(cyc * 6.2831853f);
+}
+float Game::skyCover() const {
+    const float x = (float)(dayT / DAY_LEN);  // two slow waves added: clear for a day or two, then cloudy, now and then a short change
+    const float v = 0.5f + 0.5f * (0.6f * sinf(x * 1.9f + 1.3f) + 0.4f * sinf(x * 4.3f + 4.1f));
+    return smooth01(0.4f, 0.85f, v);
 }
 
 // ================================================================== sun, moon and cloud shadows
@@ -247,7 +412,7 @@ void Game::drawGroundShadows(int pass) {
         alpha = std::min(0.95f, std::min(0.55f, alphaBase * (1.f + 0.3f * golden)) * 0.9f * smooth01(0.02f, 0.16f, sun) * shadowBoost);
     } else {
         // moonlight: faint, and only once it is properly dark (the dusk shadows of the sun have just faded out)
-        alpha = std::min(0.5f, 0.34f * smooth01(0.3f, 0.85f, night) * smooth01(0.02f, 0.2f, sun) * (1.f - 0.7f * stormK) * shadowBoost);
+        alpha = std::min(0.5f, 0.34f * smooth01(0.3f, 0.85f, night) * smooth01(0.02f, 0.2f, sun) * (1.f - 0.7f * stormK) * (0.5f + 0.5f * moonK()) * (1.f - 0.5f * skyCover()) * shadowBoost);  // (a new moon or a cloudy night: fainter shadows)
     }
     float lightTint[3] = {0.10f, 0.07f, 0.16f};  // what a torch shadow multiplies the ground by: a deep, slightly violet dark
     if (lightPass) {
@@ -562,7 +727,7 @@ void Game::drawGroundShadows(int pass) {
 
     // ---- the things that stand in the world: trees, rocks and buildings first
     // (sun pass: all of them in view, once; light pass: the ones near one light, each cast straight away from it)
-    auto propShadows = [&](bool forLight, V2 lw, float lr, float lk, bool fire = false) {
+    auto propShadows = [&](bool forLight, V2 lw, float lr, float lk) {
         const float yLo = forLight ? lw.y - lr * 1.1f : camY - 170.f, yHi = forLight ? lw.y + lr * 1.1f : camY + LH + 40.f;  // (the sun's shadows only ever fall down the screen, so nothing below the view can reach it)
         auto first = std::lower_bound(world.props.begin(), world.props.end(), yLo, [](const Prop& a, float y) { return a.y < y; });
         for (auto it = first; it != world.props.end() && it->y <= yHi; ++it) {
@@ -572,15 +737,9 @@ void Game::drawGroundShadows(int pass) {
                 const float ex = pr.x - lw.x, ey = pr.y - lw.y, dd = sqrtf(ex * ex + ey * ey);
                 if (dd > lr * 1.1f || dd < 6.f) continue;
                 const float gy = ey / SQ, gl = std::max(1.f, sqrtf(ex * ex + gy * gy));  // the ground vector away from the light (undo the squash)
-                dx = ex / gl, dy = gy / gl;
-                if (fire) {  // firelight is low and unsteady: the shadows lean a little back and forth, and lengthen and shorten with the flames
-                    const float w = FIRE_SWAY * sinf(timeAcc * 1.6f + lw.x * 0.2f + pr.x * 0.05f);  // a gentle sway (~0.25 Hz)
-                    const float cw = cosf(w), sw = sinf(w), nx = dx * cw - dy * sw, ny = dx * sw + dy * cw;
-                    dx = nx, dy = ny;
-                }
-                px = dy, py = -dx;
-                K = (fire ? 1.4f * (1.f + 0.03f * sinf(timeAcc * 2.4f + lw.x)) * (1.f - 0.4f * dd / lr) : 0.95f * (1.f - 0.45f * dd / lr));
-                aScale = std::pow(std::max(0.f, 1.f - dd / (lr * 1.1f)), fire ? 0.35f : 0.5f) * lk * (fire ? 1.15f : 1.f);
+                dx = ex / gl, dy = gy / gl, px = dy, py = -dx;
+                K = 0.95f * (1.f - 0.45f * dd / lr);
+                aScale = std::pow(std::max(0.f, 1.f - dd / (lr * 1.1f)), 0.5f) * lk;
             }
             const float fx = pr.x - camX, fy = pr.y + 1.f - camY;
             if (fx < -200 || fx > LW + 200) continue;
@@ -614,19 +773,19 @@ void Game::drawGroundShadows(int pass) {
     };
     if (!lightPass) propShadows(false, V2(0, 0), 0.f, 1.f);
     else {
-        struct PtLight { V2 w; float r, k; bool fire; };
+        struct PtLight { V2 w; float r, k; };
         std::vector<PtLight> pls;
-        pls.push_back({p.pos, 44.f * (p.has(CG_LANTERN) ? 1.6f : 1.f) * (p.nightT > 0 ? 1.35f : 1.f), 1.f, false});  // the hunter's own torch
+        pls.push_back({p.pos, 44.f * (p.has(CG_LANTERN) ? 1.6f : 1.f) * (p.nightT > 0 ? 1.35f : 1.f), 1.f});  // the hunter's own torch
         for (const LightSrc& l : lampList)  // fires and lanterns (not windows)
-            if (l.occl && l.r >= 34.f && l.k > 0.3f) pls.push_back({V2(l.x, l.y + 10.f), l.r, l.k, l.edge > 0.f});
+            if (l.occl && l.r >= 34.f && l.k > 0.3f) pls.push_back({V2(l.x, l.y + 10.f), l.r, l.k});
         for (const PtLight& L : pls) {
             if (L.w.x < camX - L.r || L.w.x > camX + LW + L.r || L.w.y < camY - L.r || L.w.y > camY + LH + L.r) continue;
-            propShadows(true, L.w, L.r, L.k, L.fire);
+            propShadows(true, L.w, L.r, L.k);
         }
     }
     // ---- the snow plateaus: a raised block of ground casts a shadow from every edge that looks away from the sun. Its south wall (the face), and its east or
     // west side (the side the sun is not on), are swept along the sun by the plateau's height, exactly like a rock's or a building's shadow, into the same layer.
-    if (!lightPass && world.mapId == B_SNOW) {
+    if (!lightPass && (world.mapId == B_SNOW || world.mapId == B_DESERT)) {
         constexpr float PLAT_H = 46.f;  // how far the plateau reaches up (its 2-tile wall and the top behind it); it is a big thing, so its shadow is longer than a building of the same wall height
         const float Lp = K * PLAT_H;
         const float sx = dx * Lp, sy = dy * Lp * SQ;
@@ -769,6 +928,7 @@ void Game::drawGroundShadows(int pass) {
         const AnimalDef& D = ANIMAL[a.kind];
         const float spd = a.vel.len();
         const RichAnimal* rich = A.rich[a.kind].get();
+        const CrawlerBank* crawlB = A.crawl[a.kind].get();
         float air = a.air, hop = (D.hop && spd > 1) ? fabsf(sinf(a.animT * 3.14159f * 2)) * 3.f : 0.f;
         const Spr* sp;
         bool mirror = a.face < 0;
@@ -779,6 +939,12 @@ void Game::drawGroundShadows(int pass) {
             mirror = false;
             hop = 0.f;
             if (!(D.flags & BH_FLIES)) air = 0.f;
+        } else if (crawlB && crawlB->built[a.variant + 2 * a.tier]) {
+            const AnimalClips* cc = crawlerClips(a.kind);
+            const int st = std::max(0, std::min((int)AN_COUNT - 1, a.anim.state));
+            sp = &crawlB->s[a.variant + 2 * a.tier][std::max(0, std::min(CV_VIEWS - 1, a.face8))][st][std::max(0, std::min(a.anim.frame(), cc->poses[st] - 1))];
+            mirror = false;
+            hop = 0.f;
         } else {
             const int fr = (a.st == AS_REST || a.st == AS_FEED) ? 0 : (spd > 1 ? ((int)a.animT) & 3 : 0);
             sp = &A.animal[a.kind][a.variant + 2 * a.tier][fr];
@@ -834,7 +1000,7 @@ void Game::drawGroundShadows(int pass) {
     constexpr bool CLOUD_SHADOWS = true;
     if (CLOUD_SHADOWS && !lightPass && cloudTex && !moonLit && shadowBoost == 1.f) {
         const float cover = clampf(bw[B_HOME] + bw[B_HOMESTEAD] + bw[B_SWAMP] + bw[B_MOUNTAIN] * 0.9f + bw[B_SNOW] * 0.7f + bw[B_DESERT] * 0.2f, 0.f, 1.f);
-        const float cs = 0.17f * cover * (1.f - stormK) * smooth01(0.05f, 0.35f, sun);
+        const float cs = 0.17f * cover * (0.5f + skyCover()) * (1.f - stormK) * smooth01(0.05f, 0.35f, sun);  // (more cloud shadow on a cloudy day)
         if (cs > 0.01f) {
             constexpr float TILE = 384.f;  // world px: one 128 x 128 picture drawn at 3x
             const float ox = fmodf(cloudOfs.x - camX, TILE), oy = fmodf(cloudOfs.y - camY, TILE);
@@ -855,44 +1021,268 @@ void Game::drawGroundShadows(int pass) {
         }
     }
     SDL_SetRenderTarget(ren, prevTarget);
-    SDL_RenderSetScale(ren, (float)LS, (float)LS);  // switching targets reset the scale to 1; the canvas wants LS again
+    if (prevTarget == canvas) SDL_RenderSetScale(ren, (float)LS, (float)LS);  // (back on the canvas: the hi-res scale again)
     SDL_Rect whole{0, 0, LW, LH};
     SDL_RenderCopy(ren, shadowModTex, nullptr, &whole);  // multiplied over the ground (the texture's blend mode is MOD)
 }
 
 // ================================================================== darkness, pools of light, colour, glows
+// ================================================================== the lightmap (the darkness, made on the GPU)
+// A small texture (half the screen) is filled with the ambient grey (1 - how dark it is), then every light adds its colour to it with ADD blending, as a fan of
+// rings that follows the light's visibility table: bright and tinted in the middle, smoothly fading, stopped hard by a wall or a trunk. Finally the texture is
+// MULTIPLIED over the world: white where it is lit, the ambient where it is dark, in between a mix.
+// A second small texture holds "how dark is it here" (white, with every light drawn on it as black): the colour of the night (blue, violet...) is ADDED through it,
+// so the dark parts take on the night's colour (a multiplier alone cannot: green grass stays green) and the lit parts do not.
+void Game::drawLightmap(const std::vector<LightSrc>& ls, const std::vector<const VisEntry*>& lv, float a, const float night[3], float squash, float colourAmount) {
+    if (!lightTex) {
+        lightTex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, LW * LS / 2, LH * LS / 2);  // (2 x 2 logical px per texel; with hi-res on, 1 x 1: finer edges)
+        if (lightTex) {
+            SDL_SetTextureScaleMode(lightTex, SDL_ScaleModeLinear);  // stretched 2x with a smooth filter: soft edges
+            SDL_SetTextureBlendMode(lightTex, SDL_BLENDMODE_MOD);    // drawn over the world as a multiplier
+        }
+    }
+    if (!lightTex) return;
+    const float H = 0.5f * LS;  // lightmap texels per logical px: half at normal resolution, one with hi-res on
+    constexpr int RINGS = 9;
+    static const float FR[RINGS + 1] = {0.f, 0.2f, 0.4f, 0.6f, 0.78f, 0.84f, 0.9f, 0.95f, 0.98f, 1.f};  // where the rings are, as a fraction of the radius: close together near the rim, so a fire's edge stays crisp
+    static SDL_Vertex vt[1 + VIS_N * RINGS];
+    static int idx[VIS_N * 3 + VIS_N * (RINGS - 1) * 6];
+    static bool built = false;
+    auto vid = [&](int i, int j) { return 1 + (i % VIS_N) * RINGS + (j - 1); };  // ray i, ring j (1..RINGS)
+    if (!built) {  // the triangles are the same for every light: build them once
+        int n = 0;
+        for (int i = 0; i < VIS_N; i++) {
+            idx[n++] = 0, idx[n++] = vid(i, 1), idx[n++] = vid(i + 1, 1);
+            for (int j = 1; j < RINGS; j++) {
+                const int a0 = vid(i, j), b0 = vid(i, j + 1), a1 = vid(i + 1, j), b1 = vid(i + 1, j + 1);
+                idx[n++] = a0, idx[n++] = b0, idx[n++] = a1;
+                idx[n++] = a1, idx[n++] = b0, idx[n++] = b1;
+            }
+        }
+        built = true;
+    }
+    static SDL_Texture* darkTexB = nullptr;  // "how dark is it here": white, with every light drawn on it as black
+    if (!darkTexB) {
+        darkTexB = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, LW * LS / 2, LH * LS / 2);
+        if (darkTexB) {
+            SDL_SetTextureScaleMode(darkTexB, SDL_ScaleModeLinear);
+            SDL_SetTextureBlendMode(darkTexB, SDL_BLENDMODE_ADD);  // added over the world, tinted with the night's colour
+        }
+    }
+    SDL_Texture* prev = SDL_GetRenderTarget(ren);
+    const float sq2 = squash * squash;
+    SDL_BlendMode oldBm = SDL_BLENDMODE_NONE;
+    SDL_GetRenderDrawBlendMode(ren, &oldBm);
+    // one pass over the lights: pass 0 draws them in their colour (added) into the lightmap, pass 1 draws them black (blended) into the darkness mask
+    for (int pass = 0; pass < 2; pass++) {
+        SDL_Texture* tgt = pass == 0 ? lightTex : darkTexB;
+        if (!tgt) continue;
+        SDL_SetRenderTarget(ren, tgt);
+        if (pass == 0) {
+            const Uint8 amb = (Uint8)(255.f * clampf(1.f - a, 0.f, 1.f));  // the ambient: how much of the world is left in the dark
+            SDL_SetRenderDrawColor(ren, amb, amb, amb, 255);
+        } else
+            SDL_SetRenderDrawColor(ren, 255, 255, 255, 255);
+        SDL_RenderClear(ren);
+        SDL_SetRenderDrawBlendMode(ren, pass == 0 ? SDL_BLENDMODE_ADD : SDL_BLENDMODE_BLEND);  // untextured geometry: vertex colour x vertex alpha (+ what is there / over it)
+        for (size_t li = 0; li < ls.size(); li++) {
+            const LightSrc& l = ls[li];
+            if (l.k < 0.02f) continue;
+            float cr, cg, cb;
+            lightRGB(l, cr, cg, cb);
+            cr = 1.f + (cr - 1.f) * colourAmount, cg = 1.f + (cg - 1.f) * colourAmount, cb = 1.f + (cb - 1.f) * colourAmount;  // towards white where the dark is nearly black
+            // The ambient is 1 - a, so a light has a (the darkness) to take away: it adds a x its colour x how lit the spot is. A fully lit spot is then the world's own
+            // colour (the old overlay left 7% of the dark, LEFT) and a half lit spot is half way, as before. (Added at full colour it brightened the pools about twice too fast.)
+            const Uint8 R = pass == 0 ? (Uint8)(255.f * clampf(a * cr, 0.f, 1.f)) : 0, G = pass == 0 ? (Uint8)(255.f * clampf(a * cg, 0.f, 1.f)) : 0, B = pass == 0 ? (Uint8)(255.f * clampf(a * cb, 0.f, 1.f)) : 0;
+            constexpr float LEFT = 0.93f;
+            const VisEntry* v = li < lv.size() ? lv[li] : nullptr;  // null for windows, small lights, or when nothing should stop the light
+            vt[0] = SDL_Vertex{SDL_FPoint{(l.x - camX) * H, (l.y - camY) * H}, SDL_Color{R, G, B, (Uint8)(255.f * LEFT * clampf(l.k, 0.f, 1.f))}, SDL_FPoint{0, 0}};
+            for (int i = 0; i < VIS_N; i++) {
+                const float ang = (i + 0.5f) * 6.2831853f / VIS_N, ca = cosf(ang), sa = sinf(ang);
+                // the pools are ovals: along this ray the light reaches r / m
+                const float m = sqrtf(ca * ca + sq2 * sa * sa), rmax = l.r / m;
+                float dmax = v ? v->d[i] : 1e9f;  // where a trunk, rock or wall stops this ray
+                if (l.south && sa < 0.f) dmax = 0.f;  // a window lights the ground in front of the house, not behind it
+                for (int j = 1; j <= RINGS; j++) {
+                    const float s = std::min(FR[j] * rmax, dmax);  // rings behind the obstacle pile up on it: a hard edge
+                    const float t = 1.f - s / rmax;
+                    const float br = clampf(lightProfile(t, l.edge) * l.k, 0.f, 1.f) * LEFT;
+                    vt[vid(i, j)] = SDL_Vertex{SDL_FPoint{(l.x + ca * s - camX) * H, (l.y + sa * s - camY) * H}, SDL_Color{R, G, B, (Uint8)(255.f * br)}, SDL_FPoint{0, 0}};
+                }
+            }
+            SDL_RenderGeometry(ren, nullptr, vt, 1 + VIS_N * RINGS, idx, VIS_N * 3 + VIS_N * (RINGS - 1) * 6);
+        }
+    }
+    SDL_SetRenderDrawBlendMode(ren, oldBm);
+    // ---- over the world
+    SDL_SetRenderTarget(ren, prev);
+    targetCanvas();  // (switching target resets the scale: this puts the canvas's logical scale back)
+    const SDL_Rect whole{0, 0, LW, LH};
+    SDL_RenderCopy(ren, lightTex, nullptr, &whole);
+    if (darkTexB) {  // the colour of the night, added where it is dark
+        SDL_SetTextureColorMod(darkTexB, (Uint8)clampf(night[0] * a, 0.f, 255.f), (Uint8)clampf(night[1] * a, 0.f, 255.f), (Uint8)clampf(night[2] * a, 0.f, 255.f));
+        SDL_RenderCopy(ren, darkTexB, nullptr, &whole);
+    }
+}
+
+// a warm glow sprite, `size` px wide and centred on (cx, cy), as a fan of triangles over a light's visibility table (the sprite is mapped on to it), so it
+// stops where a trunk or a wall stops the light instead of leaking into the shadow. The alpha and the colour are carried by the vertices.
+void Game::drawGlowFan(SDL_Texture* tex, const VisEntry* v, float cx, float cy, float size, int alpha, int r, int g, int b) {
+    const Uint8 al = (Uint8)clampf((float)alpha, 0.f, 255.f);
+    if (!v) {
+        SDL_SetTextureColorMod(tex, (Uint8)r, (Uint8)g, (Uint8)b);
+        SDL_SetTextureAlphaMod(tex, al);
+        SDL_Rect d{(int)cx - camX - (int)size / 2, (int)cy - camY - (int)size / 2, (int)size, (int)size};
+        SDL_RenderCopy(ren, tex, nullptr, &d);
+        SDL_SetTextureColorMod(tex, 255, 255, 255);
+        SDL_SetTextureAlphaMod(tex, 255);
+        return;
+    }
+    const float half = size * 0.5f;
+    static SDL_Vertex vt[VIS_N + 1];
+    static int idx[VIS_N * 3];
+    const SDL_Color col{(Uint8)r, (Uint8)g, (Uint8)b, al};
+    vt[0] = SDL_Vertex{SDL_FPoint{cx - camX, cy - camY}, col, SDL_FPoint{0.5f, 0.5f}};
+    for (int i = 0; i < VIS_N; i++) {
+        const float a = (i + 0.5f) * 6.2831853f / VIS_N, rr = v->open(i) ? half : std::min(half, v->d[i]);
+        const float ox = cosf(a) * rr, oy = sinf(a) * rr;
+        vt[1 + i] = SDL_Vertex{SDL_FPoint{cx + ox - camX, cy + oy - camY}, col, SDL_FPoint{0.5f + ox / size, 0.5f + oy / size}};
+        idx[i * 3] = 0, idx[i * 3 + 1] = 1 + i, idx[i * 3 + 2] = 1 + (i + 1) % VIS_N;
+    }
+    SDL_SetTextureColorMod(tex, 255, 255, 255);
+    SDL_SetTextureAlphaMod(tex, 255);  // (the alpha is in the vertices)
+    SDL_RenderGeometry(ren, tex, vt, VIS_N + 1, idx, VIS_N * 3);
+}
+
+// ================================================================== the darkness of a delve
+// The same lightmap as outdoors, with the delve's own ambient (almost black), its torches coloured (warm torches, cold ice crystals, violet braziers) and the
+// walls stopping the light. The torches are kept in the shared table cache (they never move); the hunter's own torch is cast fresh each frame.
+void Game::drawDelveDark() {
+    const bool frost = delveIsFrost(delve);
+    static std::vector<LightSrc> dl;
+    static std::vector<const VisEntry*> dv;
+    static VisEntry playerVis;
+    dl.clear();
+    dv.clear();
+    g_visFrame++;
+    if (g_visCache.size() > 512) g_visCache.clear();
+    auto cold = [](LightSrc& l) { l.cr = 0.5f, l.cg = 0.75f, l.cb = 1.f; };
+    constexpr float GLOWA = 110.f / 255.f;  // how strong a delve glow is (the old fixed alpha)
+    for (const DLight& l : world.lights)
+        if (l.x > camX - l.rad && l.x < camX + LW + l.rad && l.y > camY - l.rad && l.y < camY + LH + l.rad) {
+            // every kind shimmers: the flames the most, the crystals only a little
+            const float fl = l.tone == 0 ? 0.88f + 0.12f * sinf(timeAcc * 9.f + l.x * 0.7f) + 0.04f * sinf(timeAcc * 23.f + l.y) : 0.96f + 0.04f * sinf(timeAcc * 2.3f + l.x * 0.7f);
+            LightSrc c{l.x, l.y - 14.f, l.rad * fl, 1.f, 0, true, false};
+            c.r0 = l.rad;
+            if (l.tone == 1) cold(c);
+            else if (l.tone == 2) c.cr = 0.72f, c.cg = 0.45f, c.cb = 1.f;  // violet
+            c.glow = GLOWA;
+            dl.push_back(c);
+        }
+    const float pr = 74.f * (p.has(CG_LANTERN) ? 1.6f : 1.f) * (p.nightT > 0 ? 1.4f : 1.f);
+    {
+        LightSrc c{p.pos.x + 1.0f * sinf(timeAcc * 13.1f), p.pos.y - 8.f + 0.7f * sinf(timeAcc * 17.3f + 1.f), pr, 1.f, 2, true, false};
+        c.r0 = pr;
+        dl.push_back(c);
+    }
+    auto cool = [&](float x, float y, float r, float k) {  // the cold flash of a trap, a bolt, an eye
+        LightSrc c{x, y, r, k, 1, false, false};
+        cold(c);
+        c.glow = GLOWA * k;
+        dl.push_back(c);
+    };
+    for (const Hazard& h : hazards)
+        if (h.fired && h.t < h.delay + 0.25f) cool(h.pos.x, h.pos.y, h.r * 2.4f, 0.8f);
+    for (const MProj& b : mprojs) cool(b.pos.x, b.pos.y, 34.f, 0.9f);
+    for (const Monster& m : mons)  // the glowing eyes and cores
+        if (m.state != MN_DEAD && (m.kind == MK_KING || m.kind == MK_MAGE)) cool(m.pos.x, m.pos.y - 14.f, m.kind == MK_KING ? 70.f : 34.f, 0.8f);
+    // ---- what stops each light
+    for (const LightSrc& l : dl) {
+        const VisEntry* v = nullptr;
+        if (l.occl && l.r0 > 30.f && visLights) {
+            if (l.tone == 2) {  // the hunter's torch: a new place every frame
+                visGatherWalls(world, l.x, l.y, std::ceil((l.r0 * 1.04f + 6.f) / 8.f) * 8.f, g_visSegs);
+                visCast(g_visSegs, l.x, l.y, std::ceil((l.r0 * 1.04f + 6.f) / 8.f) * 8.f, playerVis);
+                v = &playerVis;
+            } else
+                v = visCachedWith([&](float Rg) { visGatherWalls(world, l.x, l.y, Rg, g_visSegs); }, l.x, l.y, l.r0 * 1.04f + 6.f);
+        }
+        dv.push_back(v);
+    }
+    const float base = frost ? 0.84f : 0.88f;
+    const float nightRGB[3] = {frost ? 4.f : 6.f, frost ? 8.f : 5.f, frost ? 22.f : 12.f};
+    drawLightmap(dl, dv, base, nightRGB, 1.25f, 0.3f);  // (0.3: the torch colour is only eased in: full colour made the delves about 8% darker than before, and bare rock would turn orange)
+    // ---- the warm / cold glows of the torches, braziers and crystals on top
+    SDL_Texture* g = A.glowWarm.t;
+    for (size_t i = 0; i < dl.size(); i++) {
+        const LightSrc& l = dl[i];
+        if (l.glow <= 0.f) continue;
+        const bool warm = l.cr < 0.f, violet = l.cr > 0.6f && l.cg < 0.5f;
+        drawGlowFan(g, dv[i], l.x, l.y, l.r * 1.5f, (int)(255.f * l.glow), warm ? 255 : violet ? 200 : 120, warm ? 255 : violet ? 150 : 190, 255);
+    }
+}
+
 void Game::drawLighting(float night) {
     const bool outdoors = interior < 0;
+    // Every colour wash over the whole screen (the season, dawn, sunset, dusk, golden hour, blue hour) is added to one accumulated layer and drawn with a single
+    // fillRect at the end of the block. Layering them one by one gives exactly the same picture (the maths below is the "over" operator), but each full-screen blend
+    // costs a pass over every pixel.
+    float washC[3] = {0.f, 0.f, 0.f}, washA = 0.f;  // premultiplied colour (0..255) and alpha (0..1) of everything washed so far
+    auto wash = [&](int r, int g, int b, int a) {   // a: 0..255, like RGBA()
+        if (a <= 0) return;
+        const float k = std::min(1.f, a / 255.f);
+        washC[0] = r * k + washC[0] * (1.f - k);
+        washC[1] = g * k + washC[1] * (1.f - k);
+        washC[2] = b * k + washC[2] * (1.f - k);
+        washA = k + washA * (1.f - k);
+    };
     if (outdoors && delve < 0) {  // the season's light: a faint wash over the world
-        static const u32 WASH[SEASON_COUNT] = {0, RGBA(255, 210, 90, 18), RGBA(230, 120, 40, 34), RGBA(180, 210, 255, 44)};
-        if (WASH[season()]) fillRect(0, 0, LW, LH, WASH[season()]);
+        static const int WASH[SEASON_COUNT][4] = {{0, 0, 0, 0}, {255, 210, 90, 18}, {230, 120, 40, 34}, {180, 210, 255, 44}};
+        wash(WASH[season()][0], WASH[season()][1], WASH[season()][2], WASH[season()][3]);
     }
     const float flash = flashT > 0 ? clampf(flashT / 0.45f, 0.f, 1.f) : 0.f;
     // nightsight tonic turns night into dusk; storms darken the day
     float dark = p.nightT > 0 ? night * 0.3f : night;
     const float night2 = dark;
     dark = clampf(dark + stormK * 0.32f * (1.f - dark * 0.5f), 0.f, 1.f);
+    // the moon and the clouds: a full moon lifts the night a little, a new moon or an overcast sky deepens it
+    // (the darkest night is dark = 1, so a new moon or cloud could only ever add nothing: the limit is 1.12 here, a night a little darker than before)
+    if (outdoors && delve < 0) dark = clampf(dark + smooth01(0.5f, 0.9f, night) * ((0.5f - moonK()) * 0.2f + skyCover() * 0.08f) * (p.nightT > 0 ? 0.3f : 1.f), 0.f, 1.12f);
+    const float darkOver = dark;  // (a little over 1 on a moonless, cloudy night: only the strength of the dark itself uses this; the glows and lamps keep the 0..1 value)
+    dark = std::min(dark, 1.f);
 
     // ---- dawn / dusk colour, and the colour of the night in each part of the world
     const float sun = sinf(tod() * 6.2832f);
     const bool rising = cosf(tod() * 6.2832f) > 0;
     const float warm = outdoors ? clampf(1.f - fabsf(sun) * 3.2f, 0.f, 1.f) * (1.f - 0.6f * stormK) : 0.f;
     if (warm > 0.01f) {
-        if (rising) fillRect(0, 0, LW, LH, RGBA(255, 150, 140, (int)(warm * 40)));                          // dawn: rose and gold
+        if (rising) wash(255, 150, 140, (int)(warm * 40));                          // dawn: rose and gold
         else {
-            fillRect(0, 0, LW, LH, RGBA(255, 112, 44, (int)(warm * 50)));                                  // sunset: orange
+            wash(255, 112, 44, (int)(warm * 50));                                  // sunset: orange
             const float dusk = smooth01(0.f, -0.32f, sun);
-            if (dusk > 0.01f) fillRect(0, 0, LW, LH, RGBA(120, 56, 150, (int)(dusk * warm * 46)));          // then violet
+            if (dusk > 0.01f) wash(120, 56, 150, (int)(dusk * warm * 46));          // then violet
         }
     }
     // golden hour: low sun, a rich amber over everything before the sunset colours take over; blue hour: the cold light just after
     if (outdoors) {
         const float golden = rising ? smooth01(0.55f, 0.18f, sun) * 0.6f : smooth01(0.5f, 0.2f, sun);
         const float goldMask = smooth01(0.f, 0.1f, sun);  // only while the sun is above the horizon
-        if (golden * goldMask > 0.01f) fillRect(0, 0, LW, LH, RGBA(255, 196, 96, (int)(30 * golden * goldMask * (1.f - stormK))));
+        if (golden * goldMask > 0.01f) wash(255, 196, 96, (int)(30 * golden * goldMask * (1.f - stormK)));
         const float blueHr = smooth01(-0.02f, -0.12f, sun) * (1.f - smooth01(-0.3f, -0.5f, sun));
-        if (blueHr > 0.01f) fillRect(0, 0, LW, LH, RGBA(40, 76, 180, (int)((rising ? 28 : 46) * blueHr * (1.f - stormK))));
+        if (blueHr > 0.01f) wash(40, 76, 180, (int)((rising ? 28 : 46) * blueHr * (1.f - stormK)));
     }
+    // the snowfield's own grade: white ground shows every change of light, so on top of the world's grade it has a faint cream at midday, rose at the low sun, and a blue-violet
+    // afterglow in the dusk (the plain colours above leave the snow a flat grey-white then)
+    if (outdoors && delve < 0 && bw[B_SNOW] > 0.02f) {
+        const float k = bw[B_SNOW] * (1.f - 0.7f * stormK);
+        const float noon = smooth01(0.45f, 0.9f, sun);
+        if (noon * k > 0.01f) wash(255, 238, 200, (int)(9 * noon * k));
+        if (warm * k > 0.01f && !rising) wash(255, 120, 150, (int)(16 * warm * k));  // sunset: rose over the white
+        const float afterglow = smooth01(0.02f, -0.18f, sun) * (1.f - smooth01(-0.3f, -0.5f, sun));
+        if (afterglow * k > 0.01f && !rising) wash(104, 92, 200, (int)(26 * afterglow * k));
+    }
+    if (washA > 1.f / 255.f)  // all of the above, as one layer: the colour is the premultiplied sum divided back by the alpha
+        fillRect(0, 0, LW, LH, RGBA((int)(washC[0] / washA + 0.5f), (int)(washC[1] / washA + 0.5f), (int)(washC[2] / washA + 0.5f), (int)(washA * 255.f + 0.5f)));
     float nr = 14, ng = 22, nb = 70, wsum = bw[B_HOME] + 1e-4f;
     auto mixNight = [&](int b, float r, float g, float bl) { nr += bw[b] * (r - 14); ng += bw[b] * (g - 22); nb += bw[b] * (bl - 70); };
     mixNight(B_SNOW, 22, 46, 112);    // cold deep blue
@@ -908,51 +1298,58 @@ void Game::drawLighting(float night) {
     for (const LightSrc& l : lampList) {
         if (!onScr(l)) continue;
         LightSrc c = l;
+        c.r0 = l.r;  // the radius before the flicker: the visibility table is cut at this, so it can be kept between frames
         if (c.night) c.k *= smooth01(0.15f, 0.55f, dark);  // windows and lamps come on as it gets dark
-        if (l.edge > 0.f) c.r *= LIGHT_REACH;
-        else {  // lanterns, windows...: the reach only breathes a little and slowly ; the quick flutter is in the brightness
-            const float sd = l.x * 0.7f + l.y * 0.3f;
-            c.r *= LIGHT_REACH + 0.025f * sinf(timeAcc * 2.4f + sd);
-            c.k *= 0.96f + 0.025f * sinf(timeAcc * 9.f + sd) + 0.015f * sinf(timeAcc * 23.f + sd * 1.7f);
-        }
+        c.r *= flick(timeAcc, l.x * 0.7f + l.y * 0.3f);
         ls.push_back(c);
     }
+    const float torchJx = 1.0f * sinf(timeAcc * 13.1f) + 0.5f * sinf(timeAcc * 31.7f), torchJy = 0.7f * sinf(timeAcc * 17.3f + 1.f);  // the flame never quite holds still: its shadows shimmer
     if (outdoors && state != ST_TITLE) {
         // the hunter carries a light at night: wider with a lantern or a nightsight tonic
         float pr = 44.f * (p.has(CG_LANTERN) ? 1.6f : 1.f) * (p.nightT > 0 ? 1.35f : 1.f);
-        ls.push_back({p.pos.x, p.pos.y - 8.f, pr * (0.97f + 0.03f * sinf(timeAcc * 5.f)), 0.9f, 2, true, false});
+        ls.push_back({p.pos.x + torchJx, p.pos.y - 8.f + torchJy, pr * (0.97f + 0.03f * sinf(timeAcc * 5.f)), 0.9f, 2, true, false});
+        ls.back().r0 = pr;
     }
 
     // ---- visibility polygons (world/light_vis.hpp): the fires, lanterns and the hunter's torch are stopped by trunks, rocks and walls, per ray, at their real outline
-    static std::deque<VisEntry> visList;  // (a deque: the entries must not move while the glows point at them)
+    static std::deque<VisEntry> visList;  // the tables of things that move (the hunter's torch): made fresh every frame (a deque: the entries must not move while the glows point at them)
     static std::vector<VisSeg> visSegs;
     visList.clear();
+    g_visFrame++;
+    if (g_visCache.size() > 512) g_visCache.clear();  // a safety net: it only grows with the number of different lights ever seen
     const bool useVis = visLights && outdoors && delve < 0;
     auto propUp = [&](size_t i) {  // felled and broken things cast nothing
         const int rs = propRsId[i];
         return !(rs >= 0 && (propSt[i].gone || propSt[i].fade > 0));
     };
-    auto visFor = [&](float x, float y, float R) -> const VisEntry* {
-        for (const VisEntry& v : visList)
-            if (fabsf(v.x - x) < 0.5f && fabsf(v.y - y) < 0.5f && v.R >= R - 0.01f) return &v;
-        visGather(world, propUp, x, y, R, visSegs);
-        visList.emplace_back();
-        visCast(visSegs, x, y, R, visList.back());
-        return &visList.back();
+    auto visFor = [&](float x, float y, float R, bool moving = false) -> const VisEntry* {
+        R = std::ceil(R / 8.f) * 8.f;  // rounded up, so a flickering radius asks for the same table every frame
+        if (moving) {                  // the hunter's torch: a new place every frame, nothing to keep
+            for (const VisEntry& v : visList)
+                if (fabsf(v.x - x) < 0.5f && fabsf(v.y - y) < 0.5f && v.R >= R - 0.01f) return &v;
+            visGather(world, propUp, x, y, R, visSegs);
+            visList.emplace_back();
+            visCast(visSegs, x, y, R, visList.back());
+            return &visList.back();
+        }
+        return visCached(world, propUp, x, y, R);
     };
     std::vector<const VisEntry*> lv(ls.size(), nullptr);
     if (useVis)
         for (size_t i = 0; i < ls.size(); i++)
-            if (ls[i].occl && ls[i].r > 30.f) lv[i] = visFor(ls[i].x, ls[i].y, ls[i].r + 6.f);
+            if (ls[i].occl && ls[i].r > 30.f) lv[i] = visFor(ls[i].x, ls[i].y, (ls[i].r0 > 0.f ? ls[i].r0 : ls[i].r) * 1.04f + 6.f, ls[i].tone == 2);  // (the flicker never takes a radius past 1.03 x)
 
     // ---- the darkness map: one cell is 2 x 2 px (so the edge of a shadow is crisp), smoothly scaled up
     constexpr int CS = 2;
     constexpr int GW = LW / CS, GH = (LH + CS - 1) / CS;
-    const float baseA = outdoors ? dark * 150.f : 0.f;
-    if (baseA * (1.f - 0.9f * flash) > 2.f) {
+    const float baseA = outdoors ? darkOver * 150.f : 0.f;
+    if (baseA * (1.f - 0.9f * flash) > 2.f && gpuLightmap) {
+        const float nightRGB[3] = {nr, ng, nb};
+        drawLightmap(ls, lv, baseA * (1.f - 0.85f * flash) / 255.f, nightRGB, 1.2f, 0.55f);  // the same strength the CPU grid used (a0 / 255)
+    } else if (baseA * (1.f - 0.9f * flash) > 2.f) {  // the old CPU darkness grid, kept to compare
         if (!darkTex) {
             const std::string old = SDL_GetHint(SDL_HINT_RENDER_SCALE_QUALITY) ? SDL_GetHint(SDL_HINT_RENDER_SCALE_QUALITY) : "0";  // a copy: SDL frees its own string when the hint changes
-            SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");  // nearest: a fire's dithered steps stay crisp pixels
+            SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
             darkTex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, GW, GH);
             SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, old.c_str());
             if (darkTex) SDL_SetTextureBlendMode(darkTex, SDL_BLENDMODE_BLEND);
@@ -976,15 +1373,9 @@ void Game::drawLighting(float night) {
                         } else if (l.occl && l.r > 30.f && world.lightBlocked(l.x, l.y, wx, wy)) continue;  // (in the shadow of a building or a rock, on the coarse grid)
                         const float t = 1.f - sqrtf(d2) / l.r;
                         float prof = t * t * (3.f - 2.f * t);
-                        if (l.edge > 0.f) {  // a fire: FIRE_BANDS steps of light, the steps blended by a 4x4 Bayer dither fixed to the world (it does not swim as you walk)
-                            static const uint8_t BAYER[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
-                            const int gx = (int)floorf(wx / CS), gy = (int)floorf(wy / CS);
-                            const float thr = (BAYER[(gy & 3) * 4 + (gx & 3)] + 0.5f) / 16.f;
-                            const float tf = clampf(t + FIRE_BREATH * sinf(timeAcc * 3.1f + l.x * 0.31f), 0.f, 1.f);  // one slow breath (~0.5 Hz): the steps barely drift, the quick flicker lives in the glow
-                            const float sc = clampf(tf * 1.25f, 0.f, 1.f) * FIRE_BANDS;  // (the top step reaches a little way out from the fire)
-                            const int bnd = (int)sc;
-                            const float stepped = ((float)bnd + ((sc - bnd) > thr ? 1.f : 0.f)) / FIRE_BANDS;
-                            prof = prof + (std::min(1.f, stepped) * (1.f - 0.15f * (1.f - t)) - prof) * l.edge;
+                        if (l.edge > 0.f) {  // a fire's pool: full light almost to the rim, then a short fall-off (the rim reads like a shadow's edge)
+                            const float u = clampf(t / 0.22f, 0.f, 1.f), crisp = u * u * (3.f - 2.f * u) * (0.8f + 0.2f * t);
+                            prof += (crisp - prof) * l.edge;
                         }
                         lit += prof * l.k;
                     }
@@ -997,6 +1388,42 @@ void Game::drawLighting(float night) {
         }
     }
 
+    // ---- the visible pool of every fire: a warm tint inside a clear rim at the light's real radius (it follows the visibility polygon, so a trunk or a wall
+    // cuts it like a shadow). Drawn by day too (faint), so you can see how far a fire's light, and its safe ground, reaches.
+    if (outdoors && delve < 0) {
+        SDL_BlendMode oldBm = SDL_BLENDMODE_NONE;
+        SDL_GetRenderDrawBlendMode(ren, &oldBm);
+        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+        static SDL_Vertex pv[1 + VIS_N * 2];
+        static int pi[VIS_N * 9];
+        const float nightK = smooth01(0.1f, 0.6f, dark);
+        for (const LightSrc& l : ls) {
+            if (l.edge <= 0.f || l.k < 0.3f) continue;
+            const float fl = 0.9f + 0.1f * sinf(timeAcc * 9.f + l.x * 0.7f);
+            const float aIn = (FIRE_POOL_DAY + (FIRE_POOL_NIGHT - FIRE_POOL_DAY) * nightK) * l.k * (1.f - 0.8f * flash) * fl;
+            const float aRim = (FIRE_RIM_DAY + (FIRE_RIM_NIGHT - FIRE_RIM_DAY) * nightK) * l.k * (1.f - 0.8f * flash) * fl;
+            const float R = l.r * 0.97f;
+            const VisEntry* v = useVis ? visFor(l.x, l.y, (l.r0 > 0.f ? l.r0 : l.r) * 1.04f + 6.f, l.tone == 2) : nullptr;
+            pv[0] = SDL_Vertex{SDL_FPoint{l.x - camX, l.y - camY}, SDL_Color{255, 170, 80, (Uint8)(aIn * 0.35f * 255)}, SDL_FPoint{0, 0}};
+            for (int i = 0; i < VIS_N; i++) {  // two vertices per direction: the inside of the rim (the tint), and the rim itself
+                const float a = (i + 0.5f) * 6.2831853f / VIS_N;
+                const float rr = v ? std::min(R, v->d[i]) : R;
+                const float ox = cosf(a) * rr, oy = sinf(a) * rr / 1.2f;  // (the darkness map measures y 1.2 times, so a pool is an oval)
+                const float ix = ox * 0.9f, iy = oy * 0.9f;
+                pv[1 + i * 2] = SDL_Vertex{SDL_FPoint{l.x + ix - camX, l.y + iy - camY}, SDL_Color{255, 176, 88, (Uint8)(aIn * 255)}, SDL_FPoint{0, 0}};
+                pv[2 + i * 2] = SDL_Vertex{SDL_FPoint{l.x + ox - camX, l.y + oy - camY}, SDL_Color{255, 214, 130, (Uint8)(aRim * 255)}, SDL_FPoint{0, 0}};
+            }
+            int n = 0;
+            for (int i = 0; i < VIS_N; i++) {
+                const int a0 = 1 + i * 2, b0 = 2 + i * 2, a1 = 1 + ((i + 1) % VIS_N) * 2, b1 = 2 + ((i + 1) % VIS_N) * 2;
+                pi[n++] = 0, pi[n++] = a0, pi[n++] = a1;                          // the pool
+                pi[n++] = a0, pi[n++] = b0, pi[n++] = a1, pi[n++] = a1, pi[n++] = b0, pi[n++] = b1;  // the band out to the rim
+            }
+            SDL_RenderGeometry(ren, nullptr, pv, 1 + VIS_N * 2, pi, n);
+        }
+        SDL_SetRenderDrawBlendMode(ren, oldBm);
+    }
+
     // ---- warm glows on top of the pools (additive)
     SDL_Texture* g = A.glowWarm.t;
     Uint8 glowA = 255;  // the alpha the glow texture was last given (the triangle fans carry it in their vertex colours: not every renderer applies a texture's alpha to triangles)
@@ -1006,52 +1433,36 @@ void Game::drawLighting(float night) {
     };
     // the warm glow of a light, `size` px wide and centred on (cx, cy): with visibility polygons it is a fan of triangles over the light's table (the
     // glow's picture is mapped on to it), so it stops where a trunk or a wall stops the light instead of leaking into the shadow
-    auto litGlow = [&](float cx, float cy, float size) {
-        if (!useVis) {
-            SDL_Rect d{(int)cx - camX - (int)size / 2, (int)cy - camY - (int)size / 2, (int)size, (int)size};
-            SDL_RenderCopy(ren, g, nullptr, &d);
-            return;
-        }
-        const float half = size * 0.5f;
-        const VisEntry* v = visFor(cx, cy, half + 4.f);
-        static SDL_Vertex vt[VIS_N + 1];
-        static int idx[VIS_N * 3];
-        const SDL_Color white{255, 255, 255, glowA};
-        vt[0] = SDL_Vertex{SDL_FPoint{cx - camX, cy - camY}, white, SDL_FPoint{0.5f, 0.5f}};
-        for (int i = 0; i < VIS_N; i++) {
-            const float a = (i + 0.5f) * 6.2831853f / VIS_N, r = v->open(i) ? half : std::min(half, v->d[i]);
-            const float ox = cosf(a) * r, oy = sinf(a) * r;
-            vt[1 + i] = SDL_Vertex{SDL_FPoint{cx + ox - camX, cy + oy - camY}, white, SDL_FPoint{0.5f + ox / size, 0.5f + oy / size}};
-            idx[i * 3] = 0, idx[i * 3 + 1] = 1 + i, idx[i * 3 + 2] = 1 + (i + 1) % VIS_N;
-        }
-        SDL_SetTextureAlphaMod(g, 255);  // (the alpha is in the vertices)
-        SDL_RenderGeometry(ren, g, vt, VIS_N + 1, idx, VIS_N * 3);
+    auto litGlow = [&](float cx, float cy, float size, bool moving = false) {
+        drawGlowFan(g, useVis ? visFor(cx, cy, size * 0.5f + 4.f, moving) : nullptr, cx, cy, size, glowA);
         SDL_SetTextureAlphaMod(g, glowA);
     };
-    const float strength = 0.28f + 0.72f * night2;
     {
-        const float fl = 0.85f + 0.15f * sinf(timeAcc * 11.f) + 0.05f * sinf(timeAcc * 27.f);
-        setGlowA((int)((Uint8)(255 * clampf(strength * fl, 0, 1))));
-        const int sz = (int)(150 * fl);
-        litGlow(world.fire.x, world.fire.y - 12.f, (float)sz);
-        if (night2 > 0.05f) {
-            SDL_SetTextureAlphaMod(g, (Uint8)(190 * night2));
-            for (int wx : {-19, 13}) {
-                SDL_Rect w{(int)world.hut.x + wx - camX - 22, (int)world.hut.y - 20 - camY - 22, 44, 44};
-                SDL_RenderCopy(ren, g, nullptr, &w);
+        // every light that has a glow is drawn from this one loop. The glow is as wide as the light reaches (GLOW_K times its radius, which already flickers),
+        // so the sprite and the real light stay in step.
+        constexpr float GLOW_K = 1.8f;
+        auto glowOf = [&](const LightSrc& l, float rad) {
+            const float lf = 0.85f + 0.15f * sinf(timeAcc * 10.f + l.x) + 0.05f * sinf(timeAcc * 23.f);
+            const float a = l.glow * (l.glowDay + (1.f - l.glowDay) * night2) * lf;
+            if (a < 0.01f) return;
+            setGlowA((int)(255.f * clampf(a, 0.f, 1.f)));
+            litGlow(l.x, l.y, rad * GLOW_K);
+        };
+        for (const LightSrc& l : ls)
+            if (l.glow > 0.f) glowOf(l, l.r);
+        if (state == ST_TITLE && world.mapId == B_HOME) {  // (there is no lamp list on the title screen: the village fire and the lanterns still glow)
+            LightSrc f{world.fire.x, world.fire.y - 12.f, 84.f, 1.f, 0, true, false};
+            f.glow = 1.f, f.glowDay = 0.28f;
+            glowOf(f, 84.f);
+            for (const Lantern& lt : world.lanterns) {
+                LightSrc l{lt.x, lt.y, 34.f + 22.f * clampf(lt.r, 0.f, 1.5f), 1.f, 0, true, true};
+                l.glow = clampf(lt.r, 0.f, 1.5f), l.glowDay = 0.3f;
+                if (onScr(l)) glowOf(l, l.r);
             }
-            setGlowA((int)((Uint8)(110 * night2)));
-            if (state != ST_TITLE) litGlow(p.pos.x, p.pos.y - 8.f, 68.f);
         }
-        std::vector<Lantern> glowL = world.lanterns;  // the lanterns' warm glow, and the lit camps' fires
-        for (auto& c : world.camps)
-            if (c.lit && !c.warm) glowL.push_back({c.x, c.y - 8.f, 1.3f});
-        for (auto& lt : glowL) {
-            if (lt.x < camX - 60 || lt.x > camX + LW + 60 || lt.y < camY - 60 || lt.y > camY + LH + 60) continue;
-            float lf = 0.85f + 0.15f * sinf(timeAcc * 9.f + lt.x);
-            setGlowA((int)((Uint8)(clampf(lt.r * lf * (0.3f + 0.7f * night2), 0, 1) * 255)));
-            int sz = (int)(78 * lf);
-            litGlow(lt.x, lt.y, (float)sz);
+        if (night2 > 0.05f && state != ST_TITLE) {  // the hunter's own glow
+            setGlowA((int)((Uint8)(110 * night2)));
+            litGlow(p.pos.x + torchJx, p.pos.y - 8.f + torchJy, 68.f, true);
         }
         if (world.mapId == B_SNOW) {  // warm light lying on the snow: under the lamps, round the campfires, in front of the hut's door
             auto pool = [&](float x, float y, int w, int h, u32 col, float a) {
@@ -1072,16 +1483,8 @@ void Game::drawLighting(float night) {
             SDL_SetTextureColorMod(g, 255, 255, 255);
             SDL_SetTextureAlphaMod(g, 255);
         }
-        for (auto& st : structs) {  // placed campfires light the night
-            if (st.kind != PL_CAMPFIRE) continue;
-            const V2 c = st.pos();
-            if (c.x < camX - 70 || c.x > camX + LW + 70 || c.y < camY - 70 || c.y > camY + LH + 70) continue;
-            float lf = 0.85f + 0.15f * sinf(timeAcc * 10.f + c.x) + 0.05f * sinf(timeAcc * 23.f);
-            setGlowA((int)((Uint8)(clampf((0.4f + 0.6f * night2) * lf, 0, 1) * 255)));
-            int sz = (int)(120 * lf);
-            litGlow(c.x, c.y - 8.f, (float)sz);
-        }
-        drawHsLights(night2);
+        const std::function<void(float, float, float, int)> hsGlow = [&](float cx, float cy, float size, int a) { setGlowA(a); litGlow(cx, cy, size); };
+        drawHsLights(night2, &hsGlow);  // (the glows of houses and lamps stop at the walls, like their light does)
         // lit windows: the glass glows and a halo spills out of it; the salon is warmest, the flower shop rosy
         for (const LightSrc& w : winList) {
             if (w.x < camX - 40 || w.x > camX + LW + 40 || w.y < camY - 40 || w.y > camY + LH + 40) continue;
@@ -1123,6 +1526,7 @@ void Game::drawLighting(float night) {
                 if (it->kind == P_SNOWCAMPFIRE) sparks(it->x, it->y - 8.f, it->x * 0.37f + it->y, 8, 30.f);
     }
     if (!outdoors) return;
+    drawLightShafts();
 
     // ---- things that glow on their own: crystals, rune stones, cave mouths, rich ore, items lying on the ground
     const float need = 0.3f + 0.7f * clampf(dark * 1.2f, 0.f, 1.f);  // easier to spot in the dark, but still a little glow by day
@@ -1178,7 +1582,7 @@ void Game::drawLighting(float night) {
                         {50.3f, 126.0f, 6},
                         {77.7f, 126.0f, 6}};
                     for (int i = 0; i < (int)(sizeof(CRY) / sizeof(CRY[0])); i++) {
-                        const float n = CRY[i][2], pu = 0.8f + 0.2f * sinf(timeAcc * 1.6f + i * 2.3f);
+                        const float n = CRY[i][2], pu = 0.78f + 0.22f * sinf(timeAcc * 1.6f + i * 2.3f) + 0.06f * sinf(timeAcc * 5.1f + i * 1.1f);
                         const float cx = pr.x - 128.f + CRY[i][0] * 2.f + 1.f, cy = pr.y - 192.f + CRY[i][1] * 2.f + 1.f;
                         glow(cx, cy, 20.f + 3.2f * sqrtf(n), HEX(0x3fd8ff), dark * 0.42f * pu, false);  // the halo
                         glow(cx, cy, 8.f + 1.6f * sqrtf(n), HEX(0xbff6ff), dark * 0.5f * pu, false);    // the bright heart
@@ -1189,7 +1593,7 @@ void Game::drawLighting(float night) {
                     static const float WIN[6][2] = {{45.5f, 32}, {28.5f, 55.5f}, {51.5f, 39}, {37.5f, 55.5f}, {51.5f, 47}, {48.5f, 113}};  // tower, wing, facade (upper), beside the wing, facade (lower), stair tower
                     for (int i = 0; i < 12; i++) {
                         const float sx = i < 6 ? WIN[i][0] : 128.f - WIN[i - 6][0], sy = WIN[i % 6][1];
-                        const float fl = 0.86f + 0.14f * sinf(timeAcc * 2.2f + i * 1.9f);  // (slow: cold light does not flutter)
+                        const float fl = 0.82f + 0.12f * sinf(timeAcc * 3.1f + i * 1.9f) + 0.06f * sinf(timeAcc * 11.f + i * 4.3f);
                         const float wsc = (i % 6 == 1) ? 1.85f : 1.f;  // the outermost windows (left and right) glow a little bigger
                         const float wx = pr.x - 128.f + sx * 2.f + 1.f, wy = pr.y - 192.f + sy * 2.f + 1.f;
                         glow(wx, wy, 44 * wsc, HEX(0x8fd4ff), dark * 0.4f * fl, false);   // a wide halo, the same blue as the door
@@ -1216,10 +1620,10 @@ void Game::drawLighting(float night) {
             default: continue;
         }
         if (!harvestUp(true, (int)i)) continue;
-        glow(n.x, n.y - 6, 30, col, need * (0.82f + 0.18f * sinf(timeAcc * 1.5f + n.x)), rs != RS_CRYSTAL);
+        glow(n.x, n.y - 6, 30, col, need * (0.7f + 0.3f * sinf(timeAcc * 3.f + n.x)), rs != RS_CRYSTAL);
     }
     for (const GroundItem& gi : items)
-        if (gi.item >= 0) glow(gi.pos.x, gi.pos.y - 3, 20, HEX(0xfff0b0), (0.25f + 0.75f * dark) * (0.82f + 0.18f * sinf(timeAcc * 1.5f + gi.pos.x)), false);
+        if (gi.item >= 0) glow(gi.pos.x, gi.pos.y - 3, 20, HEX(0xfff0b0), (0.25f + 0.75f * dark) * (0.7f + 0.3f * sinf(timeAcc * 4.f + gi.pos.x)), false);
     SDL_SetTextureColorMod(gc, 255, 255, 255);
     SDL_SetTextureColorMod(A.glowWarm.t, 255, 255, 255);
     SDL_SetTextureAlphaMod(gc, 255);

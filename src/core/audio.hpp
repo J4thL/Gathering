@@ -9,7 +9,9 @@
 #include <vector>
 
 enum Sfx { S_THROW, S_HIT, S_CRIT, S_KILL, S_PICKUP, S_COIN, S_GATHER, S_HURT, S_CLICK, S_CRAFT, S_ERROR, S_BREAK, S_CHOP, S_MINE, S_RUSTLE, S_FELL, S_SMELT,
-           S_STEP_GRASS, S_STEP_STONE, S_STEP_WOOD, S_STEP_SAND, S_STEP_SNOW, S_STEP_MUD, S_HOWL, S_COUNT };
+           S_STEP_GRASS, S_STEP_STONE, S_STEP_WOOD, S_STEP_SAND, S_STEP_SNOW, S_STEP_MUD, S_HOWL,
+           S_BITE, S_GROWL, S_HISS, S_RATTLE, S_SCREECH, S_SQUEAL, S_ROAR, S_CROAK, S_BARK,  // the animals' voices
+           S_COUNT };
 
 // Ambient beds (one plays at a time, synthesised live in the audio callback, cross-faded when the scene changes)
 enum Ambience { AMB_NONE, AMB_DAY, AMB_NIGHT, AMB_DESERT, AMB_SWAMP, AMB_SNOW, AMB_MOUNTAIN, AMB_CAVE, AMB_COUNT };
@@ -19,6 +21,8 @@ struct Audio {
         int snd;
         size_t pos;
         float vol;
+        float fpos = 0;   // the read position (a fraction: a sound can be played higher or lower)
+        float step = 1;   // samples per output sample: 1 plays it as it was made, 2 an octave higher
     };
     SDL_AudioDeviceID dev = 0;
     bool ok = false;
@@ -231,6 +235,89 @@ struct Audio {
             const float env = std::min(1.f, u / 0.12f) * (1.f - u * u * u);
             return ((sinf(hph) * 0.7f + sinf(2 * hph) * 0.22f + sinf(3 * hph) * 0.08f) * 0.4f + noise() * 0.02f) * env;
         });
+        // ---- the animals' voices: each a base sound, played at the pitch that suits the animal (a small cat's growl is a bear's, higher)
+        gen(S_BITE, 0.16f, [&](float t, float u) {  // the snap of jaws: a click, and a short low thump
+            return noise() * expf(-t * 85.f) * 0.7f + sinf(2 * PI * (260.f * expf(-t * 25.f) + 90.f) * t) * expf(-t * 28.f) * 0.55f;
+        });
+        float gph = 0, glp = 0, gv = 0, gn = 0;
+        gen(S_GROWL, 0.95f, [&](float t, float u) {  // a low growl: a rough throaty buzz (the harmonics filtered down) with a fast tremble
+            const float env = std::min(1.f, u / 0.12f) * (1.f - u * u);
+            const float f = 88.f - 22.f * u + 5.f * sinf(2 * PI * 6.f * t);
+            gph += 2 * PI * f / rate;
+            const float am = 0.55f + 0.45f * sinf(2 * PI * (26.f + 6.f * u) * t);
+            const float saw = fmodf(gph / (2 * PI), 1.f) * 2.f - 1.f;
+            gv += (saw - gv) * 0.07f;   // (the throat: only the lowest harmonics get through)
+            glp += (noise() - glp) * 0.05f;
+            gn += (glp - gn) * 0.3f;
+            return (gv * 1.6f + sinf(gph) * 0.45f + gn * 1.2f) * am * env;
+        });
+        float hlp = 0, hbp = 0;
+        gen(S_HISS, 0.8f, [&](float t, float u) {  // a hiss: noise with the lows and the very highs taken out, swelling and fading
+            const float env = std::min(1.f, u / 0.08f) * (1.f - u) * (0.8f + 0.2f * sinf(2 * PI * 9.f * t));
+            const float n = noise();
+            hlp += (n - hlp) * 0.18f;
+            const float hp = n - hlp;
+            hbp += (hp - hbp) * 0.5f;
+            return hbp * env;
+        });
+        float rlp = 0, rbp = 0;
+        gen(S_RATTLE, 1.1f, [&](float t, float u) {  // a rattle: a burst of bright (not harsh) noise thirty times a second
+            const float ph = fmodf(t * 30.f, 1.f);
+            const float burst = expf(-ph * 9.f);
+            const float env = std::min(1.f, u / 0.06f) * (1.f - u * u * 0.6f);
+            const float n = noise();
+            rlp += (n - rlp) * 0.3f;
+            const float hp = n - rlp;
+            rbp += (hp - rbp) * 0.45f;
+            return (rbp + sinf(2 * PI * 3400.f * t) * 0.08f) * burst * env;
+        });
+        float sph = 0;
+        gen(S_SCREECH, 0.75f, [&](float t, float u) {  // a raptor's scream: a high sweep that falls, with a flutter
+            const float f = 2300.f - 1000.f * u + 160.f * sinf(2 * PI * 14.f * t);
+            sph += 2 * PI * f / rate;
+            const float env = std::min(1.f, u / 0.04f) * (1.f - u) * (1.f - u);
+            return (sinf(sph) * 0.5f + sinf(2 * sph) * 0.2f + noise() * 0.1f) * env;
+        });
+        float qph = 0;
+        gen(S_SQUEAL, 0.38f, [&](float t, float u) {  // a squeal: a high wavering note that drops
+            const float f = 1500.f - 650.f * u + 90.f * sinf(2 * PI * 17.f * t);
+            qph += 2 * PI * f / rate;
+            const float env = std::min(1.f, u / 0.05f) * expf(-u * 3.2f);
+            return (sinf(qph) * 0.6f + sinf(2 * qph) * 0.15f) * env;
+        });
+        float oph = 0, olp = 0, on = 0, ov = 0;
+        gen(S_ROAR, 1.25f, [&](float t, float u) {  // a roar: a deep rough voice (filtered down) with a rasp that fades
+            const float env = std::min(1.f, u / 0.1f) * (1.f - powf(u, 2.5f));
+            const float f = 130.f - 55.f * u + 8.f * sinf(2 * PI * 5.f * t);
+            oph += 2 * PI * f / rate;
+            olp += (noise() - olp) * 0.08f;
+            on += (olp - on) * 0.35f;
+            const float am = 0.7f + 0.3f * sinf(2 * PI * 34.f * t);
+            const float saw = fmodf(oph / (2 * PI), 1.f) * 2.f - 1.f;
+            ov += (saw - ov) * 0.09f;
+            return ((ov * 1.4f + sinf(oph) * 0.4f + sinf(2 * oph) * 0.2f) * am + on * 1.3f) * env;
+        });
+        gen(S_CROAK, 0.4f, [&](float t, float u) {  // a croak: a throaty note that pulses
+            const float pulses = 0.5f + 0.5f * sinf(2 * PI * 62.f * t);
+            const float env = std::min(1.f, u / 0.05f) * expf(-u * 3.5f);
+            const float f = 190.f + 60.f * sinf(PI * u);
+            return (sinf(2 * PI * f * t) * 0.7f + sinf(2 * PI * 2.f * f * t) * 0.2f) * pulses * env;
+        });
+        float bph = 0, bv = 0;
+        gen(S_BARK, 0.32f, [&](float t, float u) {  // a bark: a short hoarse note that drops
+            const float f = 420.f - 160.f * u;
+            bph += 2 * PI * f / rate;
+            const float env = std::min(1.f, u / 0.03f) * expf(-u * 7.f);
+            const float saw = fmodf(bph / (2 * PI), 1.f) * 2.f - 1.f;
+            bv += (saw - bv) * 0.3f;
+            return (bv * 0.8f + sinf(bph) * 0.35f + noise() * 0.15f * expf(-u * 12.f)) * env;
+        });
+        // the voices are made at different strengths: bring them to a common level (the animals' own loudness is set where they are played)
+        for (int sid : {S_BITE, S_GROWL, S_HISS, S_RATTLE, S_SCREECH, S_SQUEAL, S_ROAR, S_CROAK, S_BARK}) {
+            float pk = 0.f;
+            for (float x : bank[sid]) pk = std::max(pk, fabsf(x));
+            if (pk > 1e-4f) for (float& x : bank[sid]) x *= 0.78f / pk;
+        }
     }
 
     static void cb(void* ud, Uint8* stream, int len) {
@@ -248,7 +335,17 @@ struct Audio {
         }
         for (auto& v : a->voices) {
             const auto& b = a->bank[v.snd];
-            for (int i = 0; i < n && v.pos < b.size(); i++, v.pos++) out[i] += b[v.pos] * v.vol;
+            for (int i = 0; i < n; i++) {
+                const size_t i0 = (size_t)v.fpos;
+                if (i0 + 1 >= b.size()) {
+                    v.fpos = (float)b.size();
+                    break;
+                }
+                const float fr = v.fpos - (float)i0;
+                out[i] += (b[i0] * (1.f - fr) + b[i0 + 1] * fr) * v.vol;
+                v.fpos += v.step;
+            }
+            v.pos = (size_t)v.fpos;
         }
         for (int i = 0; i < n; i++) out[i] = std::max(-1.f, std::min(1.f, out[i]));
         a->voices.erase(std::remove_if(a->voices.begin(), a->voices.end(), [&](const Voice& v) { return v.pos >= a->bank[v.snd].size(); }),
@@ -272,9 +369,17 @@ struct Audio {
     }
     void play(Sfx s, float vol = 0.7f, float pitchJitter = 0) {
         (void)pitchJitter;
+        playPitch(s, vol, 1.f);
+    }
+    // the same sound higher (pitch > 1) or lower (pitch < 1): a growl from a small cat or a big bear is one sound at two pitches
+    void playPitch(Sfx s, float vol, float pitch) {
         if (!ok || muted) return;
         SDL_LockAudioDevice(dev);
-        if (voices.size() < 24) voices.push_back({(int)s, 0, vol * sfxVol});
+        if (voices.size() < 24) {
+            Voice v{(int)s, 0, vol * sfxVol};
+            v.step = std::max(0.4f, std::min(3.f, pitch));
+            voices.push_back(v);
+        }
         SDL_UnlockAudioDevice(dev);
     }
     // choose the ambient bed (AMB_*) and its volume (0..1); the callback cross-fades to it

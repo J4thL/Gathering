@@ -79,6 +79,7 @@ bool Game::craft(int r) {
     // results (weapons, gear, structures) hand back one of the first ingredient instead. Never when it would not fit.
     if (rng.chance(skillBonus(R.skill))) {
         if (!itemIsGear(out) && item(out).stack > 1 && p.inv.add(out, 1, q) == 1) {
+            fxSparkle(p.pos, C_GREEN, 6, 18);
             ftext(p.pos + V2(0, -18), "EXTRA!", C_GREEN, 1.1f);
         } else if (item(out).stack == 1 && R.n[0] >= 2 && p.inv.add(itemMat(R.mat[0]), 1) == 1) {
             ftext(p.pos + V2(0, -18), "SAVED A MATERIAL!", C_GREEN, 1.1f);
@@ -87,6 +88,8 @@ bool Game::craft(int r) {
     audio.play(S_CRAFT);
     if (R.cat == RC_MATERIALS && R.station == STN_FIRE) audio.play(S_SMELT, 0.6f);
     msg(made, C_GOLD);
+    fxSparkle(p.pos, q > Q_NORMAL ? qualityCol(q) : C_GOLD, 8 + 3 * (int)q, 22);  // better quality, more sparkle, and a ring from the second grade up
+    if (q > Q_NORMAL) fxRing(p.pos, qualityCol(q), 14 + 4 * (int)q, 22);
     ftext(p.pos + V2(0, -26), "+" + qtag + recipeName(R), q > Q_NORMAL ? qualityCol(q) : C_GOLD, 1.2f);
     grantXp(R.skill, recipeXp(R));  // only reached after the result was delivered and the ingredients were spent
     const bool isTool = R.kind == RK_ITEM && item(R.out).kind == IK_TOOL;

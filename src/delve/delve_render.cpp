@@ -93,6 +93,19 @@ void Game::drawMonster(const Monster& m) {
         case MN_HURT: st = MS_HURT; fr = 0; break;
         case MN_DEAD: st = MS_DEATH; fr = std::min(3, (int)(m.deadT / 0.16f)); break;
     }
+    if (m.dormant) {  // a low mound of rock or of ice: nothing to say what lies under it
+        const bool iceM = (D.flags & MF_ICE) != 0;
+        const u32 hi = iceM ? HEX(0xeaf6ff) : HEX(0xa09680), base = iceM ? HEX(0xbcdcec) : HEX(0x77705f), lo = iceM ? HEX(0x7ea8c2) : HEX(0x4d483c);
+        const int cx = (int)m.pos.x - camX, cy = (int)m.pos.y - camY;
+        for (int r = 0; r < 9; r++) {
+            const float t = (r - 4.f) / 4.5f;
+            const int hw = (int)(8.f * sqrtf(std::max(0.f, 1.f - t * t)));
+            fillRect(cx - hw, cy - 9 + r, hw * 2 + 1, 1, r < 3 ? hi : r < 6 ? base : lo);
+        }
+        fillRect(cx - 3, cy - 7, 2, 1, hi);
+        fillRect(cx + 2, cy - 4, 2, 2, lo);
+        return;
+    }
     if (!A.M.built) return;
     const Spr& s = A.M.get(m.kind, std::max(0, std::min((int)F_COUNT - 1, m.face8)), st, fr);
     if (!s.ok()) return;
@@ -118,73 +131,19 @@ void Game::drawMonster(const Monster& m) {
 // things that hang or fly above the hunter's head: the support beams and the ice bolts
 void Game::drawDelveOverlay() {
     for (const MProj& b : mprojs) {
+        if (b.kind == 1) {  // the spider's spit: a green glob
+            const int bx = (int)b.pos.x - camX, by = (int)b.pos.y - camY;
+            fillRect(bx - 1, by - 1, 3, 3, HEX(0x9be15d));
+            fillRect(bx, by - 2, 1, 5, HEX(0xc4f08f));
+            fillRect(bx - 2, by, 5, 1, HEX(0xc4f08f));
+            continue;
+        }
         sprW(A.D.iceBolt, b.pos.x, b.pos.y, false, 1.f, atan2f(b.dir.y, b.dir.x) * 57.2958, true);
         sprS(A.glowCool, (int)b.pos.x - camX, (int)b.pos.y - camY, false, 0.7f);
     }
 }
 
 // ------------------------------------------------------------------ the dark
-void Game::drawDelveDark() {
-    constexpr int CS = 4;
-    constexpr int GW = LW / CS, GH = (LH + CS - 1) / CS;
-    if (!darkTex) {
-        const std::string old = SDL_GetHint(SDL_HINT_RENDER_SCALE_QUALITY) ? SDL_GetHint(SDL_HINT_RENDER_SCALE_QUALITY) : "0";  // a copy: SDL frees its own string when the hint changes
-        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");  // smooth up-scaling: the light fades instead of showing blocks
-        darkTex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, GW, GH);
-        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, old.c_str());
-        if (darkTex) SDL_SetTextureBlendMode(darkTex, SDL_BLENDMODE_BLEND);
-    }
-    if (!darkTex) return;
-    const bool frost = delveIsFrost(delve);
-    struct L { float x, y, r, k; int tone; };
-    static std::vector<L> ls;
-    ls.clear();
-    for (const DLight& l : world.lights)
-        if (l.x > camX - l.rad && l.x < camX + LW + l.rad && l.y > camY - l.rad && l.y < camY + LH + l.rad) {
-            const float fl = 0.88f + 0.12f * sinf(timeAcc * 9.f + l.x * 0.7f) + 0.04f * sinf(timeAcc * 23.f + l.y);
-            ls.push_back({l.x, l.y - 14.f, l.rad * (l.tone == 0 ? fl : 1.f), 1.f, l.tone});
-        }
-    float pr = 74.f * (p.has(CG_LANTERN) ? 1.6f : 1.f) * (p.nightT > 0 ? 1.4f : 1.f);
-    ls.push_back({p.pos.x, p.pos.y - 8.f, pr, 1.f, 2});
-    for (const Hazard& h : hazards)
-        if (h.fired && h.t < h.delay + 0.25f) ls.push_back({h.pos.x, h.pos.y, h.r * 2.4f, 0.8f, 1});
-    for (const MProj& b : mprojs) ls.push_back({b.pos.x, b.pos.y, 34.f, 0.9f, 1});
-    for (const Monster& m : mons)  // the glowing eyes and cores
-        if (m.state != MN_DEAD && (m.kind == MK_KING || m.kind == MK_MAGE)) ls.push_back({m.pos.x, m.pos.y - 14.f, m.kind == MK_KING ? 70.f : 34.f, 0.8f, 1});
-    const float base = frost ? 0.84f : 0.88f;
-    static uint32_t px[GW * GH];
-    for (int cy = 0; cy < GH; cy++)
-        for (int cx = 0; cx < GW; cx++) {
-            const float wx = camX + cx * CS + CS / 2, wy = camY + cy * CS + CS / 2;
-            float lit = 0.f;
-            for (const L& l : ls) {
-                const float dx = wx - l.x, dy = (wy - l.y) * 1.25f;
-                const float d2 = dx * dx + dy * dy, r2 = l.r * l.r;
-                if (d2 >= r2) continue;
-                const float t = 1.f - sqrtf(d2) / l.r;
-                lit += t * t * (3.f - 2.f * t) * l.k;
-            }
-            lit = std::min(1.f, lit);
-            const int a = (int)(255.f * base * (1.f - lit * 0.97f));
-            px[cy * GW + cx] = frost ? (((uint32_t)a << 24) | (4u << 16) | (8u << 8) | 22u) : (((uint32_t)a << 24) | (6u << 16) | (5u << 8) | 12u);
-        }
-    SDL_UpdateTexture(darkTex, nullptr, px, GW * 4);
-    SDL_Rect dst{0, 0, GW * CS, GH * CS};
-    SDL_RenderCopy(ren, darkTex, nullptr, &dst);
-    // the warm / cold glows of the torches, braziers and crystals on top
-    SDL_Texture* g = A.glowWarm.t;
-    for (const L& l : ls) {
-        if (l.tone == 2) continue;
-        const int sz = (int)(l.r * 1.5f);
-        SDL_SetTextureColorMod(g, l.tone == 0 ? 255 : 120, l.tone == 0 ? 255 : 190, l.tone == 0 ? 255 : 255);
-        SDL_SetTextureAlphaMod(g, (Uint8)(110 * l.k));
-        SDL_Rect d{(int)l.x - camX - sz / 2, (int)l.y - camY - sz / 2, sz, sz};
-        SDL_RenderCopy(ren, g, nullptr, &d);
-    }
-    SDL_SetTextureColorMod(g, 255, 255, 255);
-    SDL_SetTextureAlphaMod(g, 255);
-}
-
 // ------------------------------------------------------------------ HUD pieces
 void Game::drawBossBar() {
     if (delve == DV_ENDLESS && (bossIdx < 0 || bossIdx >= (int)mons.size() || mons[bossIdx].state == MN_DEAD || !mons[bossIdx].awake) && !p.dead)

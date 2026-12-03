@@ -23,6 +23,9 @@ set(WILDWOOD_CORE
     src/core/game_render.cpp
     src/core/game_render_world.cpp
     src/core/game_light.cpp
+    src/core/game_post.cpp
+    src/core/game_status_fx.cpp
+    src/core/game_event_fx.cpp
     src/core/game_hud.cpp
     src/core/game_panels.cpp
     src/core/game_amount.cpp
@@ -67,6 +70,7 @@ set(WILDWOOD_TESTS
     src/tests/selftest_world.cpp
     src/tests/selftest_weather.cpp
     src/tests/selftest_snow.cpp
+    src/tests/selftest_desert.cpp
     src/tests/selftest_skills.cpp
     src/tests/selftest_town.cpp
     src/tests/delve_tests.cpp

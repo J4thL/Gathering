@@ -49,7 +49,7 @@ void Game::resetDelveRuntime() {
     flow.clear();
     flowTx = flowTy = -1;
     bossIdx = -1;
-    pSlowT = pPoisonT = 0;
+    pSlowT = pPoisonT = pBleedT = 0;
     delveBanT = bossBanT = 0;
 }
 
@@ -66,7 +66,7 @@ void Game::spawnDelve() {
     DelveMem& dm = delveMem[delve];
     for (size_t i = 0; i < world.dsp.size(); i++) {
         const DSpawn& s = world.dsp[i];
-        if (s.type == DS_MONSTER) spawnMonster(s.kind, V2(s.x, s.y), s.depth, s.elite, (int)i);
+        if (s.type == DS_MONSTER) spawnDelveMonster(s.kind, V2(s.x, s.y), s.depth, s.elite, (int)i);
         else if (s.type == DS_BOSS) {
             if (!dm.bossDead) spawnMonster(MK_KING, V2(s.x, s.y), 1.f, false, (int)i);
         } else if (s.type == DS_TRAP) {
@@ -120,7 +120,7 @@ bool Game::enterDelve(int id) {
     p.charging = false;
     p.gathering = false;
     p.gatherT = 0;
-    pSlowT = pPoisonT = 0;
+    pSlowT = pPoisonT = pBleedT = 0;
     hvKey = -1;
     bldCd = 0.5f;
     travelFade = 0.8f;
@@ -155,7 +155,7 @@ bool Game::leaveDelve() {
     extAnimals.clear();
     delve = -1;
     bossIdx = -1;
-    pSlowT = pPoisonT = 0;
+    pSlowT = pPoisonT = pBleedT = 0;
     p.pos = extPos;
     p.kb = V2();
     p.iceV = V2();
@@ -213,7 +213,7 @@ bool Game::delveGo(int id, bool down) {
     p.charging = false;
     p.gathering = false;
     hvKey = -1;
-    pSlowT = pPoisonT = 0;
+    pSlowT = pPoisonT = pBleedT = 0;
     bldCd = 0.5f;
     travelFade = 0.6f;
     delveBanT = 3.5f;

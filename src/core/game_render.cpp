@@ -12,6 +12,13 @@ void Game::fillRect(int x, int y, int w, int h, u32 c) {
     SDL_RenderFillRect(ren, &r);
 }
 
+void Game::fillRectF(float x, float y, float w, float h, u32 c) {
+    SDL_SetRenderDrawBlendMode(ren, cA(c) == 255 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(ren, cR(c), cG(c), cB(c), cA(c));
+    SDL_FRect r{x, y, w, h};
+    SDL_RenderFillRectF(ren, &r);
+}
+
 void Game::sprS(const Spr& s, int sx, int sy, bool flip, float alpha, double angle, bool pivot) {
     if (!s.t) return;
     int ax = flip ? s.w - 1 - s.ax : s.ax;
@@ -299,7 +306,7 @@ void Game::targetCanvas() {
 }
 
 void Game::render() {
-    targetCanvas();  // (not a bare SDL_SetRenderTarget: that leaves the scale at 1 and hi-res draws into the top-left quarter)
+    targetCanvas();  // the canvas, with the hi-res scale: every frame starts here (SDL resets the scale to 1 whenever the target changes)
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
     SDL_RenderClear(ren);
@@ -349,7 +356,10 @@ void Game::render() {
     if (travelFade > 0) fillRect(0, 0, LW, LH, RGBA(0, 0, 0, (int)(255.f * std::min(1.f, travelFade / 0.6f))));  // fade in after a trip
 }
 
-void Game::present() {
+// The canvas on to the window. With hi-res on, a window that is not a whole multiple of the canvas used to be filtered straight from the canvas, which softens every
+// edge. Now the canvas is first enlarged by the next whole number with the nearest filter (every pixel stays a crisp block), and that is scaled down smoothly: the
+// "sharp bilinear" way. Edges stay sharp, and only the thin seams between blocks are blended.
+void Game::blitCanvas() {
     SDL_SetRenderTarget(ren, nullptr);
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
@@ -370,14 +380,42 @@ void Game::present() {
     offY = (float)((wh - dh) / 2);
     presScale = sc;
     SDL_Rect dst{(int)offX, (int)offY, dw, dh};
+    const float perCanvasPx = (float)dw / (float)(LW * LS);  // window pixels for each canvas pixel
+    if (perCanvasPx > 1.05f && fabsf(perCanvasPx - roundf(perCanvasPx)) > 0.02f) {
+        const int k = std::min(6, (int)ceilf(perCanvasPx));
+        if (!sharpTex || sharpK != k) {  // (made once, and again only if the window moves to another whole number)
+            if (sharpTex) SDL_DestroyTexture(sharpTex);
+            sharpTex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, LW * LS * k, LH * LS * k);
+            sharpK = k;
+            if (sharpTex) SDL_SetTextureScaleMode(sharpTex, SDL_ScaleModeLinear);
+        }
+        if (sharpTex) {
+            SDL_ScaleMode oldMode = SDL_ScaleModeNearest;
+            SDL_GetTextureScaleMode(canvas, &oldMode);
+            SDL_SetTextureScaleMode(canvas, SDL_ScaleModeNearest);
+            SDL_SetRenderTarget(ren, sharpTex);
+            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+            SDL_RenderCopy(ren, canvas, nullptr, nullptr);
+            SDL_SetTextureScaleMode(canvas, oldMode);
+            SDL_SetRenderTarget(ren, nullptr);
+            SDL_RenderCopy(ren, sharpTex, nullptr, &dst);
+            return;
+        }
+    }
     SDL_RenderCopy(ren, canvas, nullptr, &dst);
+}
+
+void Game::present() {
+    blitCanvas();
     devui::draw(*this);  // the F1 developer panel, over the window (nothing unless built with GATHERING_DEV_UI)
     SDL_RenderPresent(ren);
 }
 
 void Game::saveCanvas(const char* path) {
     SDL_SetRenderTarget(ren, canvas);
-    SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, LW, LH, 32, SDL_PIXELFORMAT_ARGB8888);
+    int cw = LW, ch = LH;
+    SDL_QueryTexture(canvas, nullptr, nullptr, &cw, &ch);  // (the canvas is drawn LS times as big as the logical size: the surface must be as big as what is read into it)
+    SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, cw, ch, 32, SDL_PIXELFORMAT_ARGB8888);
     SDL_RenderReadPixels(ren, nullptr, SDL_PIXELFORMAT_ARGB8888, s->pixels, s->pitch);
     SDL_SaveBMP(s, path);
     SDL_FreeSurface(s);

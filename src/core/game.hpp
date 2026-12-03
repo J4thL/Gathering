@@ -6,6 +6,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <functional>
 #include <vector>
 #include "core/audio.hpp"
 #include "core/settings.hpp"
@@ -63,7 +64,13 @@ struct Villager {
 
 // chase limits: an aggressive animal gives up after its chase timer (about 12 s) or CHASE_RANGE pixels from where the chase began, then
 // ignores the hunter for CHASE_COOLDOWN seconds; a wounded animal bleeds for BLEED_TIME seconds
-constexpr float CHASE_RANGE = 170.f, CHASE_COOLDOWN = 8.f, BLEED_TIME = 5.f, BLEED_FRAC = 0.04f;  // a bleeding animal loses BLEED_FRAC of its health each second
+constexpr float CHASE_RANGE = 170.f, CHASE_COOLDOWN = 8.f, BLEED_TIME = 5.f, BLEED_FRAC = 0.04f;
+// hit-and-run ambushers (BH_HITRUN, the rattlesnake): the strike goes off inside AMBUSH_STRIKE x its notice range, it warns inside AMBUSH_WARN x, a lunge
+// reaches AMBUSH_LUNGE pixels at most, and after a strike it backs off for AMBUSH_BACKOFF seconds and ignores the hunter for AMBUSH_CALM more
+constexpr float AMBUSH_STRIKE = 0.5f, AMBUSH_WARN = 0.9f, AMBUSH_LUNGE = 70.f, AMBUSH_BACKOFF = 1.4f, AMBUSH_CALM = 3.f;
+// a rattlesnake does not run from a hunting predator (the roadrunner): it lies where it is and strikes at it, every AMBUSH_DEFEND_CD seconds at most; a roadrunner is quick,
+// so only AMBUSH_DEFEND_HIT of the strikes land, and a hunter that is stung breaks off the hunt
+constexpr float AMBUSH_DEFEND_HIT = 0.2f, AMBUSH_DEFEND_CD = 2.f, AMBUSH_DEFEND_REACH = 18.f;  // a bleeding animal loses BLEED_FRAC of its health each second
 
 // A footprint (game_prints.cpp): a fixed pool, at most FOOT_PER_WALKER of them per walker (the hunter is owner 0, an animal its index + 1)
 constexpr int FOOT_POOL = 96, FOOT_PER_WALKER = 10;
@@ -126,12 +133,18 @@ struct Animal {
     int act = 0;              // ACT_*: what it is doing now (the debug overlay shows it)
     bool actArrived = true;   // it has reached the place of the current act (false: still on its way)
     bool leaving = false;     // surplus for this hour: it walks home to its bed and is gone once out of sight
-    // ---- wolf packs (see spawnPack): a pack is 3-5 wolves with one leader; the others keep to it, flank the hunter, and scatter if it falls
+    // ---- wolf and coyote packs (see spawnPack, streamSpawns): a pack is 3-5 wolves (2-3 coyotes) with one leader; the others keep to it, flank the hunter, and scatter if it falls
     int pack = -1;            // the pack's id (-1: a lone wolf, or not a wolf)
     bool leader = false;
     int packSlot = 0;         // its place in the pack (it keeps to this side of the leader)
     float flankSide = 1.f;    // +1 / -1: which side of the hunter it circles to
     float regenAcc = 0;       // a hurt animal asleep at its bed slowly heals
+    bool backOff = false;     // an ambusher (BH_HITRUN) that has struck: it slides back from the hunter at a crawl and coils up again
+    float sfxCd = 0;          // time before this animal makes another sound (so a chase is not one long cry)
+    int divePh = 0;           // a dive-bomber (BH_DIVEBOMB): 0 circling above the hunter, 1 diving at it, 2 climbing away
+    float diveT = 0, diveSide = 1.f;  // time left in the phase, and which way it circles
+    V2 diveTo;                // where the hunter was when the dive began
+    bool warned = false;      // an ambusher has already rattled its warning at the hunter this time (reset when the hunter leaves)
 };
 
 struct Player {
@@ -245,6 +258,12 @@ struct GroundItem {
     float lock = 0; // seconds before a dropped stack can be picked up again (so it is not grabbed back at once)
     int q = 0;      // quality of the item(s)
 };
+// What an animal sounds like (game_animals.cpp): the base sounds for being startled, for biting, for being hurt and for dying (-1: none), and the pitch and loudness that suit it.
+struct AVoice {
+    int alert, attack, hurt, death;
+    float pitch, vol;
+};
+AVoice animalVoice(int kind);
 struct Part {
     float x, y, z, vx, vy, vz, life, max;
     u32 col;
@@ -292,6 +311,8 @@ constexpr size_t TRACK_MAX = 400;
 constexpr int FLAKES_CALM = 110;  // particles in the air on a calm day
 constexpr int FLAKES_MAX = 260;   // ... and in a sandstorm / blizzard (the pool; Game::activeFlakes says how many are in use)
 
+struct VisEntry;  // world/light_vis.hpp
+
 // a source of light for game_light.cpp: pool of light with radius r, strength k (0..1), tint tone (0 = flame, 1 = cold, 2 = player)
 struct LightSrc {
     float x, y, r, k;
@@ -300,6 +321,10 @@ struct LightSrc {
     bool night;  // only lit at night (windows, lamps), otherwise always (fires)
     bool south = false;  // lights only the ground south of it (a window on a house front: nothing leaks through to the back)
     float edge = 0.f;    // 0 = a soft pool; towards 1 = a pool with a clear rim you can read the radius from (fires), drawn by day too
+    float r0 = 0.f;      // the radius before the flicker (set when the frame's lights are gathered; the visibility tables are cut at this and kept between frames)
+    float cr = -1.f, cg = 0.f, cb = 0.f;  // the colour of the light (0..1 each); cr < 0 = chosen from tone (see lightRGB in game_light.cpp)
+    float glow = 0.f;     // > 0: a warm glow sprite is drawn on this light, this strong (0..1); its size follows the light's radius
+    float glowDay = 0.f;  // how much of that glow is still there by day (0 = night only)
 };
 
 // harvest state of one resource (see gathering.cpp): hits already landed, regrow timers, a little shake when struck
@@ -463,6 +488,7 @@ struct Game {
     float stuckCheckT = 0;  // timer for the out-of-weapons safety net
     V2 cam;
     float shakeAmt = 0;
+    float hitStop = 0;  // a strong hit or a kill stops the world for a moment: seconds of that pause left
     int camX = 0, camY = 0;
     int shopTab = 0;
     bool showMap = true;
@@ -591,6 +617,7 @@ struct Game {
     int kingTier = 0;                  // how many times the Frostbound King has fallen (0..KING_TIERS): each return is stronger and pays more
     std::vector<Monster> mons;
     std::vector<Hazard> hazards;
+    std::vector<FrostZone> frostZones;  // frost left on the ground by a polar bear's bite
     std::vector<MProj> mprojs;
     std::vector<DTrap> dtraps;
     std::vector<DChest> dchests;
@@ -599,6 +626,7 @@ struct Game {
     float flowT = 0, rockT = 6, ambT = 0, delveBanT = 0, bossBanT = 0;
     float pWeakT = 0, pRootT = 0;      // the hunter is weakened (takes more damage) / held in place, seconds left (boss roar and grab)
     float pSlowT = 0, pPoisonT = 0, pColdT = 0;  // the hunter's slow (frost) and poison, seconds left
+    float pBleedT = 0;                 // the hunter is bleeding (a big cat's claws), seconds left: it costs a little health every second and never kills on its own
     // ---- light and weather (game_light.cpp)
     // weather: ONE state machine (updateLight) picks what blows; the K values are its smoothed strengths, which everything else reads
     int wxKind = WX_CLEAR;           // WeatherKind now blowing
@@ -661,12 +689,27 @@ struct Game {
     // 8 x 8-tile chunks the first time they are seen; only the picture is cached, so tiles that stop being snow simply stop drawing it.
     SDL_Texture* snowDetailChunk(int cx, int cy);
     void freeSnowDetail();
+    SDL_Texture* snowToneChunk(int cx, int cy);  // the snowfield's loose / packed snow border and its trails, baked per 8 x 8 tiles (nullptr where there is nothing)
+    SDL_Texture* snowFootChunk(int cx, int cy);  // the scree at the foot of a plateau's face and the ice of a gorge floor, baked per 8 x 8 tiles (nullptr where the chunk has none)
     // a snow cliff / plateau-face tile: cobble boulders from a Voronoi field sampled in world pixels (continuous across tiles), snow-capped where nothing
     // is above it, then finished by the 8-neighbour mask (art/tile_edges.hpp). Baked per tile the first time it is seen.
     const Spr* snowFaceSpr(int tx, int ty, bool cap, int cfg);
     std::unordered_map<uint64_t, Spr> snowFaceCache;
     std::unordered_map<int, SDL_Texture*> snowDetTex;
     uint32_t snowDetSeed = 0;
+    // desert dune light (GEN_V2_DESERT): lit slopes towards each crest and the shadow in its lee, read from World::duneTone and baked per 8 x 8-tile chunk.
+    SDL_Texture* desertDetailChunk(int cx, int cy);  // nullptr when this frame's baking budget (desBudget) is spent: the chunk is baked on a later frame
+    int desBudget = 1000;                            // chunks of desert detail still to be baked this frame (renderWorld sets it)
+    void freeDesertDetail();
+    // a sandstone mesa's rock face (the v2 desert): strata of warm rock laid out in world pixels, a sandy cap on the top tile, finished by the same 8-neighbour mask
+    const Spr* mesaFaceSpr(int tx, int ty, bool cap, int cfg);
+    bool mesaFace(int tx, int ty) const;
+    bool mesaRamp(int tx, int ty) const;                       // one of the two-by-two tiles of a way up onto a mesa
+    SDL_Texture* mesaSurfaceChunk(int cx, int cy);             // a mesa top's bare rock, the washed slope of a ramp and the fan of rubble at its foot, baked per 8 x 8 tiles
+    std::unordered_map<uint64_t, Spr> mesaFaceCache;
+    uint32_t mesaFaceGen = 0;
+    std::unordered_map<int, SDL_Texture*> desDetTex;
+    uint32_t desDetGen = 0;
     void climateMods(float& drain, float& regen) const;
     int landmarksFound() const;
     void updateCamps();        // walking up to an abandoned camp's cold fire lights it: the camp is found and becomes a checkpoint
@@ -730,7 +773,7 @@ struct Game {
     void promotePack(int id);        // a pack that has lost its leader picks a new one
     void packAlert(Animal& a);       // one wolf has seen the hunter: the pack joins the chase
     void packLoses(Animal& dead);    // a pack member has died; if it was the leader, the pack scatters
-    void howl(V2 at, float vol);
+    void howl(V2 at, float vol, int kind = A_WOLF);  // a wolf's howl (a coyote's yips): the call of a pack that has seen the hunter, or at dusk
     bool debugAI = false;            // F3: draws every animal's state, route, bed, vision cone and line of sight
     void drawAIDebug();
     int homeTarget(int kind) const;  // how many of a home species are out at this hour (day / night / dawn / dusk)
@@ -754,6 +797,8 @@ struct Game {
     void msg(const std::string& s, u32 col = C_TEXT);
     void ftext(V2 p, const std::string& s, u32 col, float life = 1.1f);
     void bloodBurst(V2 p, V2 dir, int n);
+    void biteFx(V2 at, V2 dir, int kind);  // the mark of a bite or a blow on the hunter: claw streaks, fang punctures, a jaw's chomp, a ram's impact star
+    bool animalSfx(Animal& a, int sfx, float vol, float pitch);  // a sound from an animal: softer with distance, and not more than every 0.3 s from one animal (false: it was too far or too soon, so nothing was started)
     void puff(V2 p, int n, u32 col);
     // ---- the Homestead (homestead.cpp: state and rules, homestead_ui.cpp: menus, homestead_render.cpp: drawing)
     Homestead hs;
@@ -864,7 +909,7 @@ struct Game {
     void drawHsAnimal(const HAnimal& a);
     void drawHsRoofs();
     void drawHsOverlay();                                             // build ghost, grid, demolish highlight
-    void drawHsLights(float night);
+    void drawHsLights(float night, const std::function<void(float, float, float, int)>* litGlow = nullptr);  // litGlow(x, y, size, alpha): a glow that stops at walls and trunks
     void drawHsHud();
     void drawPortalFx();
     void hsRefillCan();
@@ -887,6 +932,8 @@ struct Game {
     std::string delveSaveLines();
     // ---- monsters (monsters.cpp)
     Monster* spawnMonster(int kind, V2 pos, float depth, bool elite, int id);
+    void spawnDelveMonster(int kind, V2 pos, float depth, bool elite, int id);  // a delve's creature: a cave bat comes with two more (a swarm)
+    void updateMonsterRoles(float dt);  // the support and summoner roles: the frost mage mends hurt allies, a badly hurt spider calls its brood
     void updateMonsters(float dt);
     void updateHazards(float dt);
     void updateMProjs(float dt);
@@ -896,21 +943,58 @@ struct Game {
     void monsterAttack(Monster& m, float dt);
     void bossThink(Monster& m, float dt);
     void addHazard(int kind, V2 pos, float r, float delay, float dmg, bool slow = false);
-    void shootBolt(V2 from, V2 dir, float dmg, float speed = 110.f);
+    void shootBolt(V2 from, V2 dir, float dmg, float speed = 110.f, int kind = 0);
     bool monsterStep(Monster& m, V2 dir, float speed, float dt);
     void dropLoot(const Monster& m);
     void playerPoison(float secs);
+    void animalBiteEffect(const Animal& a);  // what a wild animal's bite does besides the damage: venom, bleeding, a stun, a hold, weakness (never a boss's: its moves have their own)
+    void addFrostZone(V2 pos, float r, float life);  // a patch of frost on the ground (at most 6 at a time: the oldest thaws first)
+    void updateFrostZones(float dt);                 // it slows a hunter standing in it, and thaws away
+    void updateWounds(float dt);             // the poison (outside a delve: inside one updateDelve ticks it) and the bleeding of the hunter, a tick a second
     void drawDelveFloor();                       // delve_render.cpp: trap plates and the warning circles
     void drawDChest(const DChest& c);
     void drawMonster(const Monster& m);
     void drawDelveOverlay();                     // ice bolts
     void updateLight(float dt);                  // storms, thunder, and the list of lamps (game_light.cpp)
+    // the darkness as a coloured lightmap on the GPU (game_light.cpp). a = how dark (0..1), night[3] = the colour of the dark (0..255), squash = how much the ground is
+    // flattened on screen (1.2 outdoors), colourAmount = how much of each light's colour shows (1 = all of it, less where the dark is nearly black)
+    void drawLightmap(const std::vector<LightSrc>& ls, const std::vector<const VisEntry*>& lv, float a, const float night[3], float squash, float colourAmount);
+    // a warm glow sprite as a fan over a light's visibility table (so it stops at walls and trunks); v = null: a plain square
+    void drawGlowFan(SDL_Texture* tex, const VisEntry* v, float cx, float cy, float size, int alpha, int r = 255, int g = 255, int b = 255);
     void drawLighting(float night);              // darkness with pools of light, dusk and dawn colour, glows
     int rockTheme() const { return world.mapId >= 0 && world.mapId <= B_MOUNTAIN ? world.mapId : 0; }  // rock colours of the map you are in (the homestead and interiors use the forest's)
     bool visLights = true;                       // (screenshots and tests: false = the old coarse light blocking and plain glows, to compare)
     bool lightShadows = true;                    // (screenshots and tests: switch the torch and fire shadows off to compare)
+    bool gpuLightmap = true;                     // the darkness and coloured light as a GPU lightmap (false = the old CPU grid, to compare)
+    SDL_Texture* lightTex = nullptr;             // half size: the lightmap, multiplied over the world
+    SDL_Texture *ppA = nullptr, *ppB = nullptr, *ppC = nullptr;  // post effects: the frame shrunk once, twice, and its bright parts
+    int ppLS = 0;                                // the hi-res setting the post textures were made for
+    void drawPostFx(float night);                // bloom and tilt-shift (game_post.cpp)
     void drawGroundShadows(int pass = 0);        // tree and rock shadows that swing with the sun (pass 0) / that fall away from the hunter's torch and fires (pass 1)
     void drawSkyFx(float night2);                // aurora, shimmer, wisps, rain, lightning
+    // status effects, made visible (game_status_fx.cpp): a tint on the body, particles, icons on the HUD, a glow at the screen's edge
+    Rng sfxRng{7771};                            // its own random stream: the particles never change the simulation's sequences
+    float sfxAcc[8] = {};                        // time since each kind of particle was last spawned
+    void updateStatusFx(float dt);               // spawns the particles (bubbles, sparkles, sweat drops) from whoever is affected
+    void statusTint(const Spr& s, float x, float y, bool mirror, u32 col, float alpha);  // the sprite's silhouette over the sprite, in a colour
+    void drawHunterStatus(const Spr& s, float x, float y, bool mirror);                  // the hunter: tints, and the ring when held
+    void drawAnimalStatus(const Animal& a, const Spr& s, float y, bool mirror);          // an animal: tints, and the stars of a stun
+    void blitCanvas();                           // the canvas on to the window (present() does this, then the dev panel and the flip)
+    SDL_Texture* sharpTex = nullptr;             // the canvas enlarged by a whole number with the nearest filter: a sharp base for a smooth final scale (blitCanvas)
+    int sharpK = 0;                              // that whole number
+    void drawStatusEdges();                      // the hunter's own poison, frost and weakness colour the edge of the screen
+    // small effects for the moments that used to be only a floating word (game_event_fx.cpp)
+    void fxSparkle(V2 at, u32 col, int n, float height = 14.f);  // sparkles rise off the spot
+    void fxRing(V2 at, u32 col, int n = 18, float radius = 22.f);  // specks spread out along the ground
+    void fxDrops(V2 at, u32 col, int n);                          // droplets fall and splash
+    void fxEmbers(V2 at, int n);                                  // warm embers drift up
+    void fxDust(V2 at, int n, u32 col);                           // a soft puff of dust
+    void fxChips(V2 at, u32 col, int n, float power);             // chips fly up and fall back (soil, leaves, fur)
+    void fxAnimalDeath(const Animal& a, bool byHunter);           // the moment an animal falls
+    void statusChip(int x, int y, const char* const* icon, u32 col, const std::string& label);  // an icon and a line of text on the HUD
+    float moonK() const;                         // 0 = new moon .. 1 = full moon (eight days make a cycle)
+    float skyCover() const;                      // 0 = clear sky .. 1 = overcast: it changes slowly from day to day
+    void drawLightShafts();                      // soft beams of low sun through the trees (golden hour)
     float lampLight(V2 pos) const;               // 0..1: how much a fire, lamp or window lights this spot at night (monsters shy away)
     void drawDelveDark();                        // darkness and light pools
     void drawBossBar();
@@ -1131,6 +1215,8 @@ struct Game {
     void drawPrompt(float wx, float wy, const std::string& key, const std::string& label);
     // 2d primitives on canvas
     void fillRect(int x, int y, int w, int h, u32 c);
+    void fillRectF(float x, float y, float w, float h, u32 c);
+    float fineK() const { return cfg.fineParticles && LS > 1 ? 1.f / (float)LS : 1.f; }  // 1, or one real pixel in logical units when the fine specks option is on  // the same at fractional logical coordinates (with hi-res on, half a pixel is a real pixel)
     void sprS(const Spr& s, int sx, int sy, bool flip = false, float alpha = 1.f, double angle = 0, bool pivot = false);
     // a sprite scaled about its foot (sx wider, sy shorter) and tilted a little: the squash of a bush that was just brushed
     void sprWSquash(const Spr& s, float wx, float wy, float sx, float sy, double angle, float alpha = 1.f);

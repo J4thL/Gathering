@@ -112,6 +112,7 @@ void Game::updateCompanion(float dt, bool forceWilds) {
                 tgt->lock = 0.f;
                 companion.fetching = false;
                 companion.orderT = 0.8f;
+                fxSparkle(pos, C_GREEN, 6, 14);
                 ftext(pos + V2(0, -16), "FETCHED!", C_GREEN, 1.f);
             } else goal = tgt->pos;
         }
@@ -121,6 +122,7 @@ void Game::updateCompanion(float dt, bool forceWilds) {
         int n = 0;
         for (auto& an : animals)
             if (!an.dead && !an.gone && dist(an.pos, p.pos) < R) { an.scoutT = 9.f; n++; }
+        if (n) fxRing(pos, C_GOLD, 14, 20), fxSparkle(pos, C_GOLD, 6, 14);  // it has found something
         ftext(pos + V2(0, -16), n ? "SNIFFS OUT " + S(n) : std::string("NOTHING NEAR"), n ? C_GOLD : C_DIM, 1.2f);
     }
     const float d = dist(pos, goal);
@@ -151,6 +153,7 @@ void Game::updateCompanion(float dt, bool forceWilds) {
         g.wpn = 0;
         g.ammo = -1;
         items.push_back(g);
+        fxSparkle(pos, C_GOLD, 10, 18), fxRing(pos, C_GREEN, 14, 18);
         ftext(pos + V2(0, -16), "FOUND " + std::string(MAT_NAME[mat]), C_GREEN, 1.4f);
         puff(pos, 3, HEX(0xcdb98f));
     }

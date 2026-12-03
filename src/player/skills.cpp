@@ -18,6 +18,7 @@ int Game::grantXp(int skill, int amount) {
         const int now = before + gained;
         msg(std::string(SKILL[skill].name) + " LEVEL " + S(now) + "!", C_GOLD);
         ftext(p.pos + V2(0, -44), "LEVEL UP!", C_GOLD, 1.4f);
+        fxRing(p.pos, C_GOLD, 22, 28), fxSparkle(p.pos, C_GOLD, 18, 34);  // a ring spreads on the ground and sparkles rise
         audio.play(S_CRAFT);
         if (p.sk.rank() > rankBefore) {
             p.syncPack();

@@ -17,10 +17,17 @@ struct VisEntry {
     float x = 0, y = 0, R = 0;  // the light and how far the table looks (a ray that finds nothing stores R)
     float d[VIS_N];
     // the distance the light reaches towards (wx, wy); R when nothing is in the way
+    // (between two rays the distance is blended, so a shadow's edge is smooth; where the two differ a lot it is the edge of an obstacle and stays sharp)
     float reach(float wx, float wy) const {
         float a = atan2f(wy - y, wx - x);
         if (a < 0) a += 6.2831853f;
-        return d[(int)(a * (VIS_N / 6.2831853f)) % VIS_N];
+        const float f = a * (VIS_N / 6.2831853f) - 0.5f;  // ray i points through the middle of its slice: at i + 0.5
+        int i0 = (int)floorf(f);
+        const float t = f - (float)i0;
+        i0 = ((i0 % VIS_N) + VIS_N) % VIS_N;
+        const float d0 = d[i0], d1 = d[(i0 + 1) % VIS_N];
+        if (fabsf(d0 - d1) > 6.f) return t < 0.5f ? d0 : d1;
+        return d0 + (d1 - d0) * t;
     }
     bool open(int i) const { return d[i] >= R - 0.01f; }
 };

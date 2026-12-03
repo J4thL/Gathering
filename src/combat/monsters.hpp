@@ -30,7 +30,7 @@ struct MonsterDef {
 // hp and damage grow with the depth of the room the creature stands in: x(1 + 1.2 d) and x(1 + 0.8 d)
 inline const MonsterDef& MONDEF(int k) {
     static const MonsterDef D[MK_COUNT] = {
-        {"CAVE BAT", 22, 7, 78, 6, 12, 120, 11, 0.30f, 0.45f, 0.9f, 8, 2, MF_FLY, {{M_BATWING, 0.70f, 1, 2}, {M_BONE, 0.15f, 1, 1}, {}, {}}},
+        {"CAVE BAT", 22, 7, 78, 6, 12, 120, 11, 0.30f, 0.45f, 0.9f, 8, 2, MF_FLY | MF_PACK, {{M_BATWING, 0.70f, 1, 2}, {M_BONE, 0.15f, 1, 1}, {}, {}}},
         {"CAVE SPIDER", 40, 9, 58, 7, 5, 110, 13, 0.40f, 0.5f, 1.1f, 12, 3, MF_POISON, {{M_SILK, 0.80f, 1, 3}, {M_SPIDERFANG, 0.35f, 1, 1}, {}, {}}},
         {"ROCK GOLEM", 220, 24, 28, 11, 12, 100, 22, 0.80f, 1.0f, 2.2f, 48, 12, MF_SLAM,
          {{M_GOLEMCORE, 0.40f, 1, 1}, {M_COAL, 0.55f, 1, 3}, {M_IRON, 0.30f, 1, 2}, {M_GEM, 0.05f, 1, 1}}},
@@ -68,6 +68,11 @@ struct Monster {
     int packId = 0;
     float hurtT = 0;
     float bias = 1;
+    bool called = false;  // a spider has called its brood (once), or is itself a spiderling
+    float healT = 4.f;    // the frost mage: time to its next mending of a hurt ally
+    bool dormant = false; // lies as a boulder or a mound of ice until the hunter comes close or strikes it (the rock golem, the ice skeleton)
+    float spitCd = 0.f;   // the cave spider: time to its next spit of venom (it spits at the first sight of a hunter out of its reach)
+    float blinkT = 0;     // the frost mage: time to its next blink away from a hunter that has come too close
 };
 
 enum HazKind { HZ_ROCK, HZ_SLAM, HZ_BURST, HZ_NOVA, HZ_BLIZZ };
@@ -79,10 +84,14 @@ struct Hazard {
     float after = 0.35f;  // seconds the impact lingers
     bool slow = false;    // frost: slows the hunter
 };
+struct FrostZone {  // a patch of frost on the open ground (the polar bear's): it slows a hunter who stands in it, and thaws away
+    V2 pos;
+    float r = 26, t = 0, life = 5.f;
+};
 struct MProj {
     V2 pos, dir;
     float speed = 110, dmg = 10, life = 2.5f, t = 0;
-    int kind = 0;  // 0 ice bolt
+    int kind = 0;  // 0 ice bolt, 1 venom spit (the cave spider's)
 };
 struct DTrap {
     int kind = 0;  // TrapKind

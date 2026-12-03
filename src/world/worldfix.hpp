@@ -20,9 +20,18 @@ inline int World::repairReach() {
     constexpr int CELL = 8, MAX_PASSES = 12;
     const int gw = MW * TS / CELL, gh = MH * TS / CELL;
     std::vector<int> dist((size_t)gw * gh, -1);
-    auto pass = [&](int cx, int cy) { return cx >= 0 && cy >= 0 && cx < gw && cy < gh && !blocked(cx * CELL + CELL / 2.f, cy * CELL + CELL / 2.f, 4.f); };
+    // blocked() is the costly part and a flood asks about every cell up to ten times (each neighbour, each corner), so a flood remembers its answers; the world does not
+    // change during one, only between floods (the memo is cleared at the start of each)
+    std::vector<int8_t> memo((size_t)gw * gh, -1);
+    auto pass = [&](int cx, int cy) {
+        if (cx < 0 || cy < 0 || cx >= gw || cy >= gh) return false;
+        int8_t& m = memo[(size_t)cy * gw + cx];
+        if (m < 0) m = blocked(cx * CELL + CELL / 2.f, cy * CELL + CELL / 2.f, 4.f) ? 0 : 1;
+        return m == 1;
+    };
     auto flood = [&](V2 start) {  // distance in cells from `start`, -1 = unreachable (no corner cutting, like the hunter)
         std::fill(dist.begin(), dist.end(), -1);
+        std::fill(memo.begin(), memo.end(), (int8_t)-1);
         const int sx = (int)(start.x / CELL), sy = (int)(start.y / CELL);
         if (!pass(sx, sy)) return;
         std::queue<std::pair<int, int>> q;
@@ -123,6 +132,12 @@ inline int World::repairReach() {
             if (plat[y][x] == 2 && plat[y + 1][x] != 2) rampFeet.push_back(V2((x + 0.5f) * TS, (y + 1.5f) * TS));
             if (plat[y][x] == 1 && x % 2 == 0 && y % 2 == 0) topPoints.push_back(V2((x + 0.5f) * TS, (y + 0.5f) * TS));
         }
+    // the dry riverbeds and the floors of canyons (desert), the ice floors of the frozen gorges (snow): a lattice of points on the bed (every third tile) is reachable too, a rock that seals a stretch of it is cleared
+    // (also never counted in repairLeft)
+    std::vector<V2> bedPoints;
+    for (int y = 3; y < MH - 3; y += 3)
+        for (int x = 3; x < MW - 3; x += 3)
+            if (((wadi[y][x] >= 128 && tile[y][x] == T_SAND) || (mapId == B_SNOW && tile[y][x] == T_ICE && slotFloor(x, y))) && plat[y][x] == 0) bedPoints.push_back(V2((x + 0.5f) * TS, (y + 0.5f) * TS));
     if (blocked(arrive.x, arrive.y, 4.f)) carve((int)(arrive.x / TS), (int)(arrive.y / TS), groundOf);
 
     for (int round = 0; round < MAX_PASSES; round++) {
@@ -145,6 +160,20 @@ inline int World::repairReach() {
             carvePath((int)(t.x / TS), (int)(t.y / TS), bx, by, ground);
         }
         for (const V2& t : rampFeet) {
+            if (reached(t.x, t.y, 2)) continue;
+            any = true;
+            long long best = -1, bestD2 = 1LL << 60;
+            for (int cy = 0; cy < gh; cy++)
+                for (int cx = 0; cx < gw; cx++) {
+                    if (dist[(size_t)cy * gw + cx] < 0) continue;
+                    const long long dx = cx * CELL + CELL / 2 - (long long)t.x, dy = cy * CELL + CELL / 2 - (long long)t.y;
+                    if (dx * dx + dy * dy < bestD2) bestD2 = dx * dx + dy * dy, best = (long long)cy * gw + cx;
+                }
+            if (best < 0) continue;
+            const int bx = (int)((best % gw) * CELL / TS), by = (int)((best / gw) * CELL / TS);
+            carvePath((int)(t.x / TS), (int)(t.y / TS), bx, by, tileSolid(tile[by][bx]) ? groundOf : tile[by][bx]);
+        }
+        for (const V2& t : bedPoints) {
             if (reached(t.x, t.y, 2)) continue;
             any = true;
             long long best = -1, bestD2 = 1LL << 60;

@@ -200,7 +200,7 @@ void Game::drawHsOverlay() {
     if (D.layer != HL_GROUND && g.kind != HP_ROOF) fillRect(g.tx * TS - camX, g.ty * TS - camY, g.w() * TS, g.h() * TS, col);
 }
 
-void Game::drawHsLights(float night) {
+void Game::drawHsLights(float night, const std::function<void(float, float, float, int)>* litGlow) {
     SDL_Texture* g = A.glowWarm.t;
     const float strength = 0.3f + 0.7f * night;
     if (world.hportal.x > -9999.f && world.hportal.x > camX - 80 && world.hportal.x < camX + LW + 80) {  // the portal always glows
@@ -217,9 +217,13 @@ void Game::drawHsLights(float night) {
         if (D.light <= 0 || !onScreen(pc.tx, pc.ty, pc.w(), pc.h(), camX, camY)) continue;
         const float fl = 0.85f + 0.15f * sinf(timeAcc * 10.f + pc.id) + 0.05f * sinf(timeAcc * 23.f + pc.id);
         const float k = (pc.kind == HP_HOUSE || pc.kind == HP_LAMP) ? 0.25f + 0.75f * night : strength;
-        SDL_SetTextureAlphaMod(g, (Uint8)(255 * clampf(k * fl, 0, 1)));
         const int sz = (int)(D.light * 2.f * fl);
         const float cx = pc.tx * (float)TS + pc.w() * 8.f, cy = pc.ty * (float)TS + pc.h() * 8.f - (pc.kind == HP_LAMP ? 14.f : 2.f);
+        if (litGlow && (pc.kind == HP_HOUSE || pc.kind == HP_LAMP)) {  // these cast shadows in the darkness, so their glow must stop at the walls too
+            (*litGlow)(cx, cy, (float)sz, (int)(255 * clampf(k * fl, 0, 1)));
+            continue;
+        }
+        SDL_SetTextureAlphaMod(g, (Uint8)(255 * clampf(k * fl, 0, 1)));
         SDL_Rect d{(int)cx - camX - sz / 2, (int)cy - camY - sz / 2, sz, sz};
         SDL_RenderCopy(ren, g, nullptr, &d);
     }

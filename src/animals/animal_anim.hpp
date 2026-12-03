@@ -74,7 +74,53 @@ inline const AnimalClips& birdClipSet() {
     return C;
 }
 
-// every species that has a full animation set (all the four-legged ones, the hoppers and the birds; only the crawlers are left)
+// Crawlers (rattlesnake, moccasin, lizard, seal): the quadruped's states and pose counts; what the poses are is the painter's business
+// (sprites_crawler.hpp). Idle: breathing and flicks; walk: a slither or a scuttle; run: faster and lower; attack: wind up, strike, snap, recover.
+inline const AnimalClips& crawlClipSet() {
+    static const AnimalClips C = {
+        {6, 6, 5, 5, 4, 6, 0, 0, 0, 4, 4, 3},
+        {
+            Clip::seq({0, 1, 2, 3, 4, 5}, {0.7f, 0.22f, 0.6f, 0.5f, 0.22f, 0.7f}, true),         // idle: breathing, a tongue flick, a slow sway
+            Clip::run(0, 6, 0.11f, true),                                                       // walk (played at the pace of the animal's speed)
+            Clip::run(0, 5, 0.075f, true),                                                      // run
+            Clip::seq({0, 1, 2, 3, 4}, {0.1f, 0.06f, 0.05f, 0.08f, 0.12f}, false),             // attack: wind up, strike, full stretch, snap, recover
+            Clip::run(0, 4, 0.085f, false),                                                     // hurt: a flinch
+            Clip::seq({0, 1, 2, 3, 4, 5}, {0.1f, 0.1f, 0.12f, 0.14f, 0.16f, 0.2f}, false),    // death: a convulsion, a roll onto the back, a bounce, still
+            Clip(), Clip(), Clip(),
+            EAT_CLIP, REST_CLIP, ALERT_CLIP,
+        }};
+    return C;
+}
+
+// The alligator: the same states, a slower and heavier pace.
+inline const AnimalClips& gatorClipSet() {
+    static const AnimalClips C = {
+        {6, 6, 5, 5, 4, 6, 0, 0, 0, 4, 4, 3},
+        {
+            Clip::seq({0, 1, 2, 3, 4, 5}, {0.8f, 0.5f, 0.7f, 0.4f, 0.6f, 0.5f}, true),            // idle: breathing, the jaw easing open, a blink, the tail's twitch
+            Clip::run(0, 6, 0.13f, true),                                                       // walk: the high walk
+            Clip::run(0, 5, 0.085f, true),                                                      // run: the lizard-gallop
+            Clip::seq({0, 1, 2, 3, 4}, {0.14f, 0.07f, 0.06f, 0.1f, 0.16f}, false),             // attack: the head rears, the jaws gape, the lunge, the snap, recover
+            Clip::run(0, 4, 0.09f, false),                                                      // hurt
+            Clip::seq({0, 1, 2, 3, 4, 5}, {0.12f, 0.12f, 0.14f, 0.16f, 0.18f, 0.2f}, false),   // death
+            Clip(), Clip(), Clip(),
+            EAT_CLIP, REST_CLIP, ALERT_CLIP,
+        }};
+    return C;
+}
+
+// The crawlers: each has a full set of clips, but is drawn by sprites_crawler.hpp rather than by the rig (so they are not in RICH_KINDS).
+constexpr int CRAWLER_KINDS[] = {A_RATTLER, A_MOCCASIN, A_GATOR, A_LIZARD, A_FROG, A_SEAL};
+inline const AnimalClips* crawlerClips(int kind) {
+    switch (kind) {
+        case A_RATTLER: case A_MOCCASIN: case A_LIZARD: case A_SEAL: return &crawlClipSet();
+        case A_GATOR: return &gatorClipSet();
+        case A_FROG: return &hopClipSet();
+        default: return nullptr;
+    }
+}
+
+// every species that has a full animation set (all the four-legged ones, the hoppers and the birds; the crawlers have their own, see crawlerClips)
 constexpr int RICH_KINDS[] = {A_BOAR, A_WOLF, A_DEER, A_RABBIT, A_HARE, A_SNOWHARE, A_ROADRUNNER, A_DUCK, A_EAGLE,
                               A_FENNEC, A_COYOTE, A_DUNELION, A_MARSHDEER, A_PANTHER, A_ARCTICFOX, A_REINDEER, A_MOOSE, A_LYNX, A_POLARBEAR, A_GOAT, A_BIGHORN, A_MARMOT, A_MTLION};
 
@@ -87,4 +133,10 @@ inline const AnimalClips* animalClips(int kind) {
         case A_ROADRUNNER: case A_DUCK: case A_EAGLE: return &birdClipSet();
         default: return nullptr;
     }
+}
+
+// The clips of any species that has an animated body, rig-drawn or crawler: what the AI needs to time its attacks and what the renderer needs to pick a pose.
+inline const AnimalClips* animClipsFor(int kind) {
+    if (const AnimalClips* c = animalClips(kind)) return c;
+    return crawlerClips(kind);
 }
