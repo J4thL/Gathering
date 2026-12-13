@@ -23,6 +23,10 @@ set(WILDWOOD_CORE
     src/core/game_render.cpp
     src/core/game_render_world.cpp
     src/core/game_light.cpp
+    src/core/game_swamp_wildlife.cpp
+    src/core/game_forest_wildlife.cpp
+    src/core/game_forest_atmos.cpp
+    src/core/game_forest_ground.cpp
     src/core/game_post.cpp
     src/core/game_status_fx.cpp
     src/core/game_event_fx.cpp
@@ -78,7 +82,8 @@ set(WILDWOOD_TESTS
     src/tests/boss_tests.cpp
     src/tests/soak_tests.cpp
     src/tests/weapon_tests.cpp
-    src/tests/world_check.cpp)
+    src/tests/world_check.cpp
+    src/tests/sprite_overlap_check.cpp)
 
 add_executable(wildwood ${WILDWOOD_MAIN} ${WILDWOOD_CORE} ${WILDWOOD_PLAYER} ${WILDWOOD_CRAFTING} ${WILDWOOD_GATHERING} ${WILDWOOD_WORLD} ${WILDWOOD_COMBAT} ${WILDWOOD_DELVE} ${WILDWOOD_FARMING} ${WILDWOOD_BUILDINGS} ${WILDWOOD_NPCS} ${WILDWOOD_TESTS})
 target_include_directories(wildwood PRIVATE src)  # includes are written module-relative, e.g. #include "items/items.hpp"
@@ -143,3 +148,6 @@ foreach(suite selftest weapons worldcheck delve homestead soak)
   add_test(NAME ${suite} COMMAND wildwood --headless --${suite})
   set_tests_properties(${suite} PROPERTIES TIMEOUT 900)
 endforeach()
+# no tall picture may be drawn heavily over another one (see src/tests/sprite_overlap_check.cpp)
+add_test(NAME spritecheck COMMAND wildwood --headless --spritecheck --limit 0)
+set_tests_properties(spritecheck PROPERTIES TIMEOUT 900)
