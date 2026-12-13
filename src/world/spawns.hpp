@@ -64,10 +64,13 @@ static const std::vector<SpawnDef> SPAWNS[B_COUNT] = {
     },
     // ---- mountain
     {
-        {A_GOAT, 5, 10, 1.0f, TM(T_STONE) | TM(T_GRASS), 0, false, 0},
-        {A_BIGHORN, 3, 18, 1.0f, TM(T_STONE) | TM(T_GRASS), 0, false, 0},
+        // (the v2 mountains' high ground is snow: the goats, bighorns and eagles live up there too, and the white hare and the arctic fox come down from the snowfields' kind)
+        {A_GOAT, 5, 10, 1.0f, TM(T_STONE) | TM(T_GRASS) | TM(T_SNOWP), 0, false, 0},
+        {A_BIGHORN, 3, 18, 1.0f, TM(T_STONE) | TM(T_GRASS) | TM(T_SNOWP), 0, false, 0},
         {A_DEER, 3, 18, 1.0f, TM(T_GRASS) | TM(T_DARK), 0.4f, false, 0},
-        {A_EAGLE, 2, 20, 1.0f, TM(T_STONE) | TM(T_GRASS), 0, false, 0},
+        {A_EAGLE, 2, 20, 1.0f, TM(T_STONE) | TM(T_GRASS) | TM(T_SNOW) | TM(T_SNOWP), 0, false, 0},
+        {A_SNOWHARE, 3, 8, 0.8f, TM(T_SNOW) | TM(T_SNOWP), 0, false, 0},
+        {A_ARCTICFOX, 2, 24, 0.5f, TM(T_SNOW) | TM(T_SNOWP), 0, false, 0},
         {A_MARMOT, 4, 10, 1.0f, TM(T_STONE) | TM(T_GRASS), 0, false, 0},
         {A_WOLF, 2, 25, 1.0f, TM(T_STONE) | TM(T_GRASS) | TM(T_DARK), 0, false, 2},
         {A_MTLION, 1, 240, 0.12f, TM(T_STONE), 0, false, 0},

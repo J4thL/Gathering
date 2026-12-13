@@ -57,6 +57,26 @@ inline bool tileGrassy(uint8_t t) { return t == T_GRASS || t == T_DARK || tileFo
 inline bool tileSolid(uint8_t t) { return t == T_WATER || t == T_BOG || t == T_CLIFF || t == T_VOID || t == T_WALL || t == T_WALLT || t == T_CWALL || t == T_IWALL; }
 inline bool tileLake(uint8_t t) { return t == T_WATER || t == T_LAKE_SHALLOW || t == T_LAKE_MID; }  // any depth of lake (a brook, T_SHALLOW, is not a lake)
 inline bool tileDeep(uint8_t t) { return t == T_WATER || t == T_BOG; }  // projectiles splash, foam is drawn
+// How loud a footstep is on this ground, as a multiple of an ordinary one (1.0): the radius the hunter is heard in, when the animals listen. Loose rock and splashing are loud,
+// snow and sand are muffled, grass in between. Nothing reads it yet but the dev checks (there is no hearing in the animal code); it is here so that it is one table, not a guess per
+// biome, when there is.
+inline float tileNoise(uint8_t t) {
+    switch (t) {
+        case T_STONE: return 1.25f;
+        case T_SNOW: return 0.50f;
+        case T_SNOWP: return 0.65f;
+        case T_SAND: return 0.70f;
+        case T_DUNE: return 0.60f;
+        case T_GRASS: return 0.80f;
+        case T_DARK: return 0.75f;
+        case T_MUD: return 0.85f;
+        case T_DIRT: return 0.95f;
+        case T_ICE: return 1.20f;
+        case T_SHALLOW: case T_LAKE_SHALLOW: return 1.50f;
+        case T_LAKE_MID: return 1.70f;
+        default: return 1.f;
+    }
+}
 inline float tileSpeed(uint8_t t) {
     switch (t) {
         case T_SAND: return 0.92f;
@@ -93,7 +113,12 @@ enum PropKind {
     P_SNOWCAMPFIRE, P_SNOWTENT, P_SNOWLOG,                                                  // a snowfield campsite (Prop::ph of the fire = its flicker phase)
     P_LOOKOUT, P_FISHRACK, P_FIREWOOD, P_SNOWTENTOLD, P_SNOWASH,                            // the Watch Cairn's lookout tower, the fisher's rack and firewood, a broken tent and a cold fire ring
     P_CAMPFIRE, P_CAMPTENT,                                                                 // the abandoned camps of the other biomes: the fire (Prop::ph = its camp), a fallen tent
-    P_ICESPIKE                                                                              // a cluster of ice spikes (Prop::ph = size 0-4, plus 5 for the sprawling look; art/ice_spike_sprites.hpp)
+    P_ICESPIKE,                                                                             // a cluster of ice spikes (Prop::ph = size 0-4, plus 5 for the sprawling look; art/ice_spike_sprites.hpp)
+    P_MTSIGN,                                                                               // the mountains' signpost (Prop::ph = which text | direction << 3 | snow << 4; art/mountain_landmark_art.hpp)
+    P_MTCAIRN,                                                                              // a small stacked-stone cairn marking a mountain trail (Prop::ph = 1: snow on it)
+    P_MTSUMMIT,                                                                             // the v2 mountains' Summit Cairn: a cone of stones with a pole and a flag (Prop::ph = 1: snow on it)
+    P_CYPRESS0, P_CYPRESS1, P_ELDERCYPRESS, P_GATORDEN, P_DROWNEDCHAPEL, P_TRAPPERSHED, P_PUNT, P_WISPSTONE, P_GLOWCAP,  // the swamp's bald cypress (art/cypress_art.hpp): 0 = the tall old tree, 1 = the younger one; the look (upright / leaning) and the mirror come from where it stands
+    P_TPROP, P_TPOLE, P_TBUNT  // the town's market and yard props (npcs/town_props_def.hpp; Prop::ph = the TownPropId): low and wide, tall and thin, bunting
 };
 struct Prop {
     int kind;
@@ -103,10 +128,11 @@ struct Prop {
 // ---- rocks: the collision follows the size of the sprite (rock_sprites.hpp): tiny rocks, small rocks and boulders each have 5 looks
 // every kind of standing tree (oak, pine, palm, spruce, dead and bare trees)
 inline bool isTreeKind(int k) {
-    return k == P_OAK0 || k == P_OAK1 || k == P_PINE || k == P_PALM || k == P_SNOWPINE || k == P_DEADTREE0 || k == P_DEADTREE1 || k == P_BARETREE;
+    return k == P_OAK0 || k == P_OAK1 || k == P_PINE || k == P_PALM || k == P_SNOWPINE || k == P_DEADTREE0 || k == P_DEADTREE1 || k == P_BARETREE || k == P_CYPRESS0 || k == P_CYPRESS1;
 }
 // Half of the snowfields' bare trees are birches (pale trunks) instead of dead spruces; which, and which of two looks, comes from where they stand.
 inline bool snowBirchAt(float x, float y) { return (hash2((int)x >> 4, (int)y >> 4, 0xB1C4u) & 3) < 2; }
+inline int cypressLook(float x, float y) { return (int)(hash2((int)x, (int)y, 0xC1F5u) & 3u); }  // which of the four looks (upright, leaning, and their mirrors) a cypress at this spot has
 inline int snowBirchLook(float x, float y) { return (int)(hash2((int)x >> 4, (int)y >> 4, 0xB1C5u) & 1u); }
 // about one birch in four is a leafy one: a birch in leaf under a heavy cover of snow (art/leafy_birch_art.hpp), the others stand bare
 inline bool snowBirchLeafy(float x, float y) { return snowBirchAt(x, y) && (hash2((int)x >> 4, (int)y >> 4, 0xB1C6u) & 3) == 0; }
@@ -142,7 +168,7 @@ enum DecorKind {
     D_FLOWER0, D_FLOWER1, D_FLOWER2, D_TUFT, D_MUSHROOM, D_PEBBLES, D_BUSH0, D_BUSH1,  // original (0-7)
     D_DRYBUSH, D_SKULL, D_SANDTUFT, D_REEDS0, D_REEDS1, D_LILY, D_BUBBLES, D_DRIFT, D_FROSTTUFT, D_ALPINE, D_GRAVEL, D_STUMP, D_VIOLET, D_POPPY,
     D_DROCK0, D_DROCK1, D_DROCK2, D_DROCK3,  // desert decor rocks (single rock, slab, stack, spire): scenery only, not minable
-    D_BLADES, D_ICEHOLE, D_DEN, D_FROSTCRACK, D_TRACKS, D_BURIEDROCK, D_YOUNGPINE, D_FISHHOLE, D_COUNT
+    D_BLADES, D_ICEHOLE, D_DEN, D_FROSTCRACK, D_TRACKS, D_BURIEDROCK, D_YOUNGPINE, D_FISHHOLE, D_CYPKNEE0, D_CYPKNEE1, D_CYPKNEE2, D_COUNT
 };
 struct Decor {
     int kind;
@@ -217,7 +243,7 @@ struct Glade {
 // switches that leave a layer out of the home forest (tests and tuning: every layer must leave the others where they are)
 enum GenOff : uint32_t { GEN_NO_STREAMS = 1, GEN_NO_GLADES = 2, GEN_NO_SMOOTH = 4, GEN_NO_FIELDS = 8,
                          GEN_V2 = 16, GEN_V2_SNOW = 32, GEN_V2_PLATEAU = 64,
-                         GEN_FIXED_LANDMARKS = 128, GEN_V2_DESERT = 256, GEN_V2_SWAMP = 512, GEN_V2_MOUNTAIN = 1024 };  // GEN_FIXED_LANDMARKS is an off-switch: the snowfield's Watch Cairn and Frozen Fortress and the desert's oasis, arch and bone field stand where they always stood, for every seed (and the desert gets no outposts)  // GEN_V2 / GEN_V2_SNOW / GEN_V2_DESERT are the odd ones out: opt-ins (the last on by default), not off-switches (the FastNoiseLite terrain of the home forest, the snowfields and the desert)
+                         GEN_FIXED_LANDMARKS = 128, GEN_V2_DESERT = 256, GEN_V2_SWAMP = 512, GEN_V2_MOUNTAIN = 1024 };  // GEN_FIXED_LANDMARKS is an off-switch: the snowfield's Watch Cairn and Frozen Fortress, the desert's oasis, arch and bone field and the (v2) mountains' Echo Cave, Abandoned Mine and Summit Cairn stand where they always stood, for every seed (and the desert gets no outposts)  // GEN_V2 / GEN_V2_SNOW / GEN_V2_DESERT are the odd ones out: opt-ins (the last on by default), not off-switches (the FastNoiseLite terrain of the home forest, the snowfields and the desert)
 // New worlds get the FastNoiseLite terrain (GEN_V2: the home forest). Build with -DFOREST_V2_DEFAULT=0 to generate every seed's forest exactly as it was before.
 #ifndef FOREST_V2_DEFAULT
 #define FOREST_V2_DEFAULT 1
@@ -235,7 +261,10 @@ enum GenOff : uint32_t { GEN_NO_STREAMS = 1, GEN_NO_GLADES = 2, GEN_NO_SMOOTH = 
 #define DESERT_V2_DEFAULT 1
 #endif
 // And -DSWAMP_V2_DEFAULT=0 / -DMOUNTAIN_V2_DEFAULT=0 for the swamp (GEN_V2_SWAMP: lagoons and winding channels, hummock forest, zone-driven plants) and the mountains
-// (GEN_V2_MOUNTAIN: warped meadow / scree / crag zones, noise-shaped massifs and ridge lines, pine, boulder and scree stands).
+// (GEN_V2_MOUNTAIN: warped meadow / scree / crag zones, noise-shaped massifs and ridge lines, pine, boulder and scree stands; a tidy-up that clears stray
+// cliff bits and sealed pockets, landmarks that come from the seed, trails that wind round the massifs and fork off one another, altitude (more crag to the west, snow patches
+// on the high ground, a treeline) cliffs laid as ranges (long spines and broad massifs that run one way, with passes), scree at their foot, water: tarns, a pond by the gate and a meltwater stream between them, and more to find: a Watchtower, a Stone Circle, the pools
+// as places, reeds and lily pads on the shores, cairns along the trails above the treeline).
 #ifndef SWAMP_V2_DEFAULT
 #define SWAMP_V2_DEFAULT 1
 #endif
@@ -292,16 +321,55 @@ struct WorldTune {
     float dRockCut = 0.76f;                        // the rock field's cut outside the badlands (inside them it is lower): higher = fewer outcrops
     // swamp, v2 terrain (GEN_V2_SWAMP)
     float wZoneFreq = 0.03f, wZoneWarp = 10.f;     // the zone fields (open mire / hummock forest / lagoons): frequency (lower = bigger zones), how far they are bent (tiles)
+    float wRegions = 1.f;                          // swamp regions: each seed gets a character (drowned / balanced / dry) and the map wet and dry parts (~100 tiles across) that move the lagoon, pool and forest cuts; 0 = the same mix everywhere
+    float wDepth = 1.f;                            // swamp water depth: murk close to the shore is shallow (faster), murk three or more tiles out is deep (slower); 0 = all murk the same speed
+    float gatorAmbush = 1.f;                       // swamp alligators (not the boss) lie in wait like the rattlesnake: a warning hiss, a strike only when you are right on top of them, one lunge and a bite, then they slide back under; 0 = they charge and keep after the hunter (above 0.5 = on; live)
+    float swampNoise = 1.f;                        // how far the swamp's noise carries: splashing through murk and creaking planks make the hunter heard further (live); 0 = the same as on dry ground
+#ifndef SWAMP_WATER_DEFAULT
+#define SWAMP_WATER_DEFAULT 0.55f  // the usual swamp is wetter than the first generator made it: deep water about 47% more of the map, herb islands on most seeds (-DSWAMP_WATER_DEFAULT=0 = as before)
+#endif
+    float wWater = SWAMP_WATER_DEFAULT;            // the swamp's water level, -1 (drained: mud, few pools, small lagoons) .. 1 (flooded: big lagoons, many pools, less hummock forest); 0 = as generated before (regenerate)
+    float swampAnim = 1.f;                         // the swamp's animated sprites (chapel bell and ivy, rune pulse, shed lantern, gator den, punt, reeds, fern, glow caps, witch tree, stilt hut, bubbles); 0 = each stays on its first frame (drawn only)
+    float swampLurk = 1.f;                         // alligators lie low in the murk, only the eyes and the ridge of the back above the water, and surface with a splash when they hunt (drawn only); 0 = always fully visible
+    float wReedCover = 1.f;                        // swamp reeds hide whoever stands in them from an animal's eyes, as a bush does (not from its ears); 0 = reeds hide nobody
+    float wCypress = 1.f;                          // the swamp's bald cypresses (a share of the dead trees in the hummock forest and the murk become cypresses, and a few more stand in the forest zone, with knees round their feet); 0 = dead trees only
     float wBogCut = 0.64f;                         // the cut on the lagoon field: higher = fewer, smaller deep bogs
-    float wChanAmt = 1.f, wChanW = 0.05f;          // winding murk channels: how many (0 = none), how wide (in noise units)
+    float wLagScale = 0.55f;                       // the lagoon field's frequency against the other zone fields: lower = fewer, bigger lagoons
+    float wSmooth = 2.f;                           // clean-up passes over the raw ground (single-tile specks and one-tile slivers fill in); 0 = the raw noise
+    float wBogMin = 16.f;                          // a deep bog smaller than this many tiles fills in as murk
+    float wStreamN = 14.f;                         // streams: how many of the biggest lagoons they join (0 = no streams; n lagoons give n - 1 streams)
+    float wStreamW = 1.35f;                         // how wide the streams are, half width in tiles
     float wStandFreq = 0.09f, wStandAmt = 1.f;     // the swamp's stands (dead-wood, reed beds, fungus patches, bubbling mud): frequency of their cells, how strongly the plants gather in them (0 = an even scatter)
     // mountains, v2 terrain (GEN_V2_MOUNTAIN)
     float mZoneFreq = 0.03f, mZoneWarp = 10.f;     // the zone fields (alpine meadow / scree / high crags): frequency (lower = bigger zones), how far they are bent (tiles)
     float mMassifCut = 0.66f;                      // the cut on the massif field: higher = fewer cliff masses
     float mRidgeW = 0.035f, mRidgeWarp = 8.f;      // ridge lines: half-width (in noise units), how far they wander (tiles)
+    float mRanges = 1.f, mRangeDir = 72.f;          // the mountains' cliffs as ranges (1, the default) or as the first v2's blobs and thin wandering lines (0); the direction the ranges run in (degrees, 0 = east-west, 90 = north-south: they cross the road, and the passes are where it goes over); mRidgeW then scales how wide the spines are
+    float mTreeLo = 0.50f, mTreeHi = 0.74f;        // the mountains' treeline, as an altitude (0 = the valley by the gate, 1 = the summit): the pines start to thin at the first and are gone at the second; wind-bare trees stand round where they give out and the trail cairns start above the first
+    float mSnowLine = 0.76f, mSnowPack = 0.08f, mSnowWobble = 0.34f;  // snow lies where altitude + wobble * (noise - 0.5) passes the snow line; packed snow in the margin below it; the wobble is how far the line wanders
+    float mAltLean = 0.50f, mAltNoise = 0.30f, mDomeAmp = 0.45f, mDomeSize = 30.f;  // the altitude: the lean towards the west, the broad swells, the dome round the summit and how many tiles wide it is
+    float mAltFreq = 0.02f, mAltOct = 3.f, mAltGain = 0.5f;  // the noise of the swells: frequency, octaves, gain
     float mStandFreq = 0.085f, mStandAmt = 1.f;    // the mountain's stands (pine groves, boulder fields, scree, flower meadows): frequency of their cells, how strongly the plants gather in them (0 = an even scatter)
+    float swampTrail = 1.f;                        // the swamp's trails painted in world pixels (noise edge, sunken rim, ruts, puddles); 0 = the old dirt tiles (changing it needs a regenerate)
+    float swampWater = 1.f;                        // the swamp's water (game_render_world.cpp, drawn only): depth gradient, scrolling surface, bobbing lily pads, bubbles, rings; 0 = the old flat tiles
+    float swampDetail = 1.f;                       // the swamp's ground detail (game_render_world.cpp, drawn only): puddles on the mud, duckweed and lily pads on the murk, roots under the moss, wet patches; 0 = off
+    float swampTile = 1.f;                         // the swamp's drawn layers (shores, trails, water) in the tile art's own look: the noise on 2 x 2 pixel cells (chunkier edges, blotches); below 0.5 = the finer per-pixel wobble
+    float swampDither = 1.f;                       // the swamp's drawn gradients (shores, trails, water): Bayer-dithered like old pixel art (above 0.5) or flat colour bands with hard edges (below)
+    float swampReflect = 1.f;                      // the swamp's trees, witch tree and stilt hut mirrored in the water beside them (game_render_world.cpp, drawn only); 0 = off
+    float swampMist = 1.f;                         // the swamp's mist pools: thicker over the water, thinner over dry ground (game_hud.cpp, drawn only); 0 = the same everywhere
+    float footDecor = 1.f;                         // the ground cover round the foot of crates, barrels, signs, huts, logs, graves, columns, crystals, fires and rocks that stand on mud, sand or bare ground (art/foot_decor_art.hpp, draw only); 0 = off
+    float swampWildlife = 1.f;                     // the swamp's ambient wildlife (game_swamp_wildlife.cpp, live sprites, no loot): a heron, turtles on logs, leaping fish, bats at night, a chorus of frogs; 0 = none
+    float swampDragonflies = 1.f;                  // dragonflies darting over the swamp's water by day (game_render_world.cpp, live sprites); 0 = none
+    float swampGrass = 1.f;                        // the swamp's grass (the forest's dark grass tile) tinted toward a dull, yellowish olive so it sits with the mud and murk (drawn only, edge tiles and the swamp bushes included); 0 = the forest's own green
+    float swampEdge = 1.f;                         // the swamp's shores (game_render_world.cpp, drawn only): strength of the noise-shaped edge where dry ground meets murk, murk meets bog; 0 = the old hard tile edges
+    float forestAtmos = 1.f, forestDapple = 1.f, forestMist = 1.f, forestShafts = 1.f;  // the home forest's light and air (game_forest_atmos.cpp): the master, then dappled light under the canopy, mist, shafts of light; 0 = the old forest
+    float forestGround = 1.f, forestBanks = 1.f, forestCharacter = 1.f;  // the forest floor's life (game_forest_ground.cpp): litter, tufts, ferns, wildflowers and mushrooms; the shores' reeds, pebbles and glints; and how far the wood's regional character (pine, dell, oak, meadow) tints the light and air
+    float forestWildlife = 1.f;                    // the home forest's ambient life (game_forest_wildlife.cpp, live sprites, no loot): butterflies over the meadows, songbirds in the oaks, falling leaves; 0 = none
+    float desertTiles = 1.f;                       // the desert's dunes drawn from tile pieces (art/desert_tiles.hpp: lee shade, lit slope, crest line, ripples; riverbeds as clay tiles) instead of the baked layer below; 0 = the baked layer
     float desertDetail = 1.f;                      // dune light and shade (game_render_world.cpp, drawn only): strength of the lit crests and the lee shadows, 0 = off
     float snowDetail = 1.f;                        // snowfield ground detail (game_render_world.cpp, drawn only, never part of the terrain): strength of the world-space drifts and ripples, 0 = off
+    float mFaces = 1.f;                            // the mountains' rock faces (art/mountain_face.hpp, game_render_world.cpp, drawn only): 1 = baked faces with rounded, ragged ends and a lit top, 0 = the old plain block
+    float mLedges = 0.f, mLedgeCut = 0.48f;        // the mountains' ledges (the plateau pass, worldgen.hpp 5c, on stone and meadow): 0 = none (the default: the ledges need an in-game look before they are switched on), 1 = on; the cut on their shape field (higher = fewer); their size and outlines follow sPlatFreq / sPlatWarp / sPlatMin
 };
 struct World {
     WorldTune tune;  // see WorldTune
@@ -310,6 +378,7 @@ struct World {
     bool solid[MH][MW];
     uint8_t snowTrail[MH][MW];  // the snowfield's trails (1 = a trail tile), kept for the renderer: trampled snow and a berm along its sides
     uint8_t snowForest[MH][MW], snowSlope[MH][MW];  // the snowfield's forest and drifted-slope zone weights (0..255), kept for the renderer: the ground detail and the wind streaks fade in the forest and are strongest on the slopes
+    uint8_t plank[MH][MW];    // the v2 swamp's boardwalks: 1 on a trail tile that crosses water (a stream, a pool, a bog); the tile stays plain trail ground, the renderer lays planks over it
     uint8_t wadi[MH][MW];     // the desert's dry riverbeds (GEN_V2_DESERT): 255 on a bed's centre line, falling to 0 four tiles out; >= 128 is the bed itself (sand, drawn as cracked mud), the rest its banks, which plants favour
     uint8_t desFlat[MH][MW], desRock[MH][MW];  // the v2 desert's hardpan-flat and badlands weights per tile (0..255), for the renderer's ground detail
     float duneAng = 0.f;                       // the direction the dune crests are laid in (radians): the renderer's wind ripples run the same way
@@ -329,6 +398,7 @@ struct World {
                 if (!duneRamp.empty()) duneRamp[k] = 0;
             }
     }  // the desert's dune light (GEN_V2_DESERT): +1..100 = a lit slope towards a crest, -1..-100 = the lee shadow behind it, 0 = flat; read only by the renderer
+    uint8_t mtAlt[MH][MW];  // the v2 mountains' altitude at every tile, 0..255 for 0..1 (the dev UI draws its tree-line / snow-line overlay from it); zero elsewhere
     uint8_t plat[MH][MW];  // snow plateaus (worldgen.hpp, 5c): 1 = raised ground, 2 = a ramp up to it, 0 = everything else
     uint8_t edge[MH][MW];  // the lip of a plateau: bit 0..3 = a strip EDGE_W pixels wide along the north / east / south / west side of the tile that stops walking (blocked)
     bool occ[MH][MW];  // tall things that stop light: buildings, huts, caves, boulders, cliffs (buildOccluders, worldgen.hpp)
@@ -344,6 +414,11 @@ struct World {
     std::vector<Landmark> landmarks;
     std::vector<Lantern> lanterns;
     std::vector<Camp> camps;  // the abandoned camps of this map, lit or not
+    float gladeX = -1.f, gladeY = -1.f;  // the Wisp Glade's stone (the swamp), -1 = none: the wisps drift round it, a cold light stands on it at night
+    std::vector<Lantern> glowCaps;       // the glade's luminous toadstools (x, y of the glow, strength): their night glow is drawn live
+    std::vector<int> pierTiles;  // the Trapper's dock: the tiles (y * MW + x) of its pier, laid as a boardwalk over the lagoon once the swamp's own boardwalks are settled
+    float lairX = -1.f, lairY = -1.f;  // where the biome's boss waits when the generator chose a place for it (the swamp's gator den); -1 = the middle of the map
+    float arenaX = -1.f, arenaY = -1.f, arenaR = 0.f;  // the boss's arena (world pixels): a ring of reeds round the den with a pool in the middle; the boss does not follow the hunter out of it (arenaR 0 = none)
     V2 village, hut, door, keeper, fire, spawn, questGiver;
     V2 hub[B_COUNT];  // the trail-head / main landmark of each biome
     uint32_t seed = 7;
@@ -384,6 +459,49 @@ struct World {
     // deep water (lakes, bog): blocks movement, splashes projectiles
     bool water(int tx, int ty) const { return tx >= 0 && ty >= 0 && tx < MW && ty < MH && tileDeep(tile[ty][tx]); }
     bool tileIs(int tx, int ty, uint8_t t) const { return tx >= 0 && ty >= 0 && tx < MW && ty < MH && tile[ty][tx] == t; }
+    bool plankAt(float x, float y) const {  // a boardwalk under this point (the swamp)
+        const int tx = (int)floorf(x / TS), ty = (int)floorf(y / TS);
+        return tx >= 0 && ty >= 0 && tx < MW && ty < MH && plank[ty][tx] != 0;
+    }
+    // the swamp's murk in three depths, by the distance to dry ground (what the renderer's water gradient shows): 1 shallows, 2 water, 3 deep; 0 elsewhere
+    mutable std::vector<uint8_t> murkD;
+    mutable uint32_t murkGen = 0;
+    int murkDepthAt(int tx, int ty) const {
+        if (tx < 0 || ty < 0 || tx >= MW || ty >= MH || tile[ty][tx] != T_MURK) return 0;
+        if (murkD.empty() || murkGen != genCount) {
+            murkGen = genCount;
+            murkD.assign((size_t)MW * MH, 0);
+            std::vector<uint8_t> d((size_t)MW * MH, 0);
+            const int INF = 250;
+            auto wet = [&](int x, int y) { return tile[y][x] == T_MURK || tile[y][x] == T_BOG; };
+            for (int y = 0; y < MH; y++)
+                for (int x = 0; x < MW; x++) d[(size_t)y * MW + x] = wet(x, y) ? INF : 0;
+            auto at = [&](int x, int y) -> int { return x < 0 || y < 0 || x >= MW || y >= MH ? INF : d[(size_t)y * MW + x]; };
+            for (int y = 0; y < MH; y++)  // 3-4 chamfer distance in thirds of a tile, as the renderer's water gradient uses
+                for (int x = 0; x < MW; x++) {
+                    int v = at(x, y);
+                    if (v == 0) continue;
+                    d[(size_t)y * MW + x] = (uint8_t)std::min({v, at(x - 1, y) + 3, at(x, y - 1) + 3, at(x - 1, y - 1) + 4, at(x + 1, y - 1) + 4, INF});
+                }
+            for (int y = MH - 1; y >= 0; y--)
+                for (int x = MW - 1; x >= 0; x--) {
+                    int v = at(x, y);
+                    if (v == 0) continue;
+                    d[(size_t)y * MW + x] = (uint8_t)std::min({v, at(x + 1, y) + 3, at(x, y + 1) + 3, at(x + 1, y + 1) + 4, at(x - 1, y + 1) + 4, INF});
+                }
+            for (int y = 0; y < MH; y++)
+                for (int x = 0; x < MW; x++)
+                    if (tile[y][x] == T_MURK) murkD[(size_t)y * MW + x] = d[(size_t)y * MW + x] <= 4 ? 1 : d[(size_t)y * MW + x] >= 10 ? 3 : 2;
+        }
+        return murkD[(size_t)ty * MW + tx];
+    }
+    int murkDepthAtPos(float x, float y) const { return murkDepthAt((int)floorf(x / TS), (int)floorf(y / TS)); }
+    // how much faster (shallows) or slower (deep murk) than the plain murk speed you wade here
+    float murkSpeedMul(float x, float y) const {
+        const int d = murkDepthAtPos(x, y);
+        if (d == 0 || tune.wDepth < 0.001f) return 1.f;
+        return 1.f + tune.wDepth * ((d == 1 ? 1.207f : d == 3 ? 0.76f : 1.f) - 1.f);
+    }
     uint8_t tileAt(float x, float y) const {
         int tx = (int)floorf(x / TS), ty = (int)floorf(y / TS);
         tx = tx < 0 ? 0 : (tx >= MW ? MW - 1 : tx);
@@ -480,6 +598,11 @@ struct World {
         landmarks.clear();
         lanterns.clear();
         camps.clear();
+        lairX = lairY = -1.f;
+        arenaX = arenaY = -1.f; arenaR = 0.f;
+        pierTiles.clear();
+        gladeX = gladeY = -1.f;
+        glowCaps.clear();
         npcs.clear();
         stations.clear();
         dsp.clear();
@@ -489,12 +612,14 @@ struct World {
         memset(solid, 0, sizeof(solid));
         memset(occ, 0, sizeof(occ));
         memset(plat, 0, sizeof(plat));
+        memset(mtAlt, 0, sizeof(mtAlt));
         memset(edge, 0, sizeof(edge));
         memset(snowTrail, 0, sizeof(snowTrail));
         memset(snowForest, 0, sizeof(snowForest));
         memset(snowSlope, 0, sizeof(snowSlope));
         memset(duneTone, 0, sizeof(duneTone));
         memset(wadi, 0, sizeof(wadi));
+        memset(plank, 0, sizeof(plank));
         duneHi.clear();
         duneRamp.clear();
         memset(desFlat, 0, sizeof(desFlat));
@@ -510,12 +635,14 @@ struct World {
         nodes.erase(std::remove_if(nodes.begin(), nodes.end(), [&](const ResNode& n) { return n.kind == RN_BRANCH && !nearTree(n.x, n.y, 48.f); }), nodes.end());
         fitRocks();        // worldgen.hpp: every rock blocks as wide as its sprite is, where there is room
         repairReach();     // worldfix.hpp: the hub, landmarks and gates can all be walked to (a random seed may cut one off)
+        levelStrandedLedges();  // worldfix.hpp: (the mountains' ledges, when switched on) one the hunter cannot climb is not worth keeping
         buildOccluders();  // worldgen.hpp: what stops light (game_light.cpp)
         std::sort(props.begin(), props.end(), [](const Prop& a, const Prop& b) { return a.y < b.y; });
         spreadFlowers();   // the flowers the generators dropped become small clusters
         spreadBlades();    // tall blade grass in the open meadow
         spreadIceHoles();  // the seals' breathing holes in the frozen lakes
         spreadDens();      // the arctic foxes' dens in the snowfields
+        spreadCypressKnees();  // the cones round a swamp cypress's foot
         std::sort(decor.begin(), decor.end(), [](const Decor& a, const Decor& b) { return a.y < b.y; });
         std::sort(nodes.begin(), nodes.end(), [](const ResNode& a, const ResNode& b) { return a.y < b.y; });
     }
@@ -722,15 +849,17 @@ struct World {
 
     void generateMap(int map);  // worldgen.hpp
     void thinTrees();           // worldgen.hpp
+    void spreadCypressKnees();  // worldgen.hpp: the swamp's cypress knees, after the trees are thinned
     void fitRocks();            // worldgen.hpp
     int repairReach();          // worldfix.hpp: opens a way to anything the hunter cannot reach; returns what is still cut off
+    int levelStrandedLedges();  // worldfix.hpp: a mountain ledge no ramp of which the hunter can walk to from the hub becomes plain rock again; returns how many
     int repairLeft = 0;         // ...and the same number, kept for the caller (Game::findSoundSeed)
     void buildOccluders();      // worldgen.hpp
     // true when a standing tree (oak, pine, spruce, dead or bare tree) is within maxDist px of the point: where fallen branches may lie
     bool nearTree(float x, float y, float maxDist) const {
         for (const Prop& p : props) {
             if (p.kind != P_OAK0 && p.kind != P_OAK1 && p.kind != P_PINE && p.kind != P_SNOWPINE && p.kind != P_DEADTREE0 &&
-                p.kind != P_DEADTREE1 && p.kind != P_BARETREE)
+                p.kind != P_DEADTREE1 && p.kind != P_BARETREE && p.kind != P_CYPRESS0 && p.kind != P_CYPRESS1)
                 continue;
             const float dx = p.x - x, dy = p.y - y;
             if (dx * dx + dy * dy <= maxDist * maxDist) return true;
@@ -803,6 +932,14 @@ struct World {
                 case P_SNOWPINE: c = HEX(0x4d7d6c); break;
                 case P_BLD0: case P_BLD1: case P_BLD2: case P_BLD3: case P_BLD4: case P_BLD5: c = HEX(0x8a4a24); break;
                 case P_DEADTREE0: case P_DEADTREE1: case P_WITCHTREE: c = HEX(0x3a2f24); break;
+                case P_CYPRESS0: case P_CYPRESS1: c = HEX(0x2b4a30); break;
+                case P_ELDERCYPRESS: c = HEX(0x1f4a2a); break;
+                case P_GATORDEN: c = HEX(0x8a7a48); break;
+                case P_DROWNEDCHAPEL: c = HEX(0x8c9692); break;
+                case P_TRAPPERSHED: c = HEX(0x7a5a36); break;
+                case P_PUNT: c = HEX(0x5a4228); break;
+                case P_WISPSTONE: c = HEX(0x4cc4b4); break;
+                case P_GLOWCAP: continue;
                 case P_CACTUS0: case P_CACTUS1: case P_PALM: c = HEX(0x4f9a52); break;
                 default: break;
             }

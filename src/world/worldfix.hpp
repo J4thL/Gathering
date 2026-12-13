@@ -218,3 +218,67 @@ inline int World::repairReach() {
     nodes.erase(std::remove_if(nodes.begin(), nodes.end(), [&](const ResNode& n) { return !reached(n.x, n.y, 2); }), nodes.end());
     return repairLeft;
 }
+
+// The mountains' ledges (the plateau pass, tune.mLedges). repairReach opens ways to every ramp foot, but a corner of ground can still be walled off for good (a solid left
+// by something that cannot be cleared, a pinch no corridor fits through). A ledge none of whose ramps the hunter can walk to from the hub, on the 8 px cells and with the 4 px
+// body the game uses, is no ledge: its top and its ramps go back to plain ground (plat = 0, no lip strips) and its rock face stays as a band of cliff. Returns how many.
+inline int World::levelStrandedLedges() {
+    if (mapId != B_MOUNTAIN) return 0;
+    long any = 0;
+    for (int y = 0; y < MH && !any; y++)
+        for (int x = 0; x < MW; x++)
+            if (plat[y][x] == 1) { any = 1; break; }
+    if (!any) return 0;
+    constexpr int CELL = 8;
+    const int gw = MW * TS / CELL, gh = MH * TS / CELL;
+    std::vector<char> seen((size_t)gw * gh, 0);
+    std::vector<int> q;
+    auto pas = [&](int cx, int cy) { return cx >= 0 && cy >= 0 && cx < gw && cy < gh && !blocked(cx * CELL + CELL / 2.f, cy * CELL + CELL / 2.f, 4.f); };
+    const int hcx = MAPS[mapId].hubTx * 2, hcy = MAPS[mapId].hubTy * 2;
+    if (!pas(hcx, hcy)) return 0;
+    seen[(size_t)hcy * gw + hcx] = 1, q.push_back(hcy * gw + hcx);
+    for (size_t h = 0; h < q.size(); h++) {
+        const int cx = q[h] % gw, cy = q[h] / gw;
+        const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (auto& o : d4) {
+            const int nx = cx + o[0], ny = cy + o[1];
+            if (pas(nx, ny) && !seen[(size_t)ny * gw + nx]) seen[(size_t)ny * gw + nx] = 1, q.push_back(ny * gw + nx);
+        }
+    }
+    std::vector<char> done((size_t)MW * MH, 0);
+    int levelled = 0;
+    for (int y0 = 0; y0 < MH; y0++)
+        for (int x0 = 0; x0 < MW; x0++) {
+            if (plat[y0][x0] != 1 || done[(size_t)y0 * MW + x0]) continue;
+            std::vector<int> cells{y0 * MW + x0};
+            done[(size_t)y0 * MW + x0] = 1;
+            for (size_t h = 0; h < cells.size(); h++) {
+                const int cx = cells[h] % MW, cy = cells[h] / MW;
+                const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                for (auto& o : d4) {
+                    const int nx = cx + o[0], ny = cy + o[1];
+                    if (nx < 0 || ny < 0 || nx >= MW || ny >= MH || plat[ny][nx] != 1 || done[(size_t)ny * MW + nx]) continue;
+                    done[(size_t)ny * MW + nx] = 1;
+                    cells.push_back(ny * MW + nx);
+                }
+            }
+            bool ok = false;
+            for (int c : cells) {  // a ramp below a bottom edge: its two tiles and the two below them, any cell the hub's flood reached
+                const int x = c % MW, y = c / MW;
+                if (y + 1 >= MH || plat[y + 1][x] != 2) continue;
+                for (int ty = y + 1; ty <= y + 4 && ty < MH && !ok; ty++)
+                    for (int a = 0; a < 2 && !ok; a++)
+                        for (int b = 0; b < 2; b++) ok = ok || (pas(x * 2 + a, ty * 2 + b) && seen[(size_t)(ty * 2 + b) * gw + x * 2 + a]);
+            }
+            if (ok) continue;
+            levelled++;
+            for (int c : cells) {
+                const int x = c % MW, y = c / MW;
+                if (y + 1 < MH && plat[y + 1][x] == 2)
+                    for (int k = 1; k <= 2 && y + k < MH; k++) plat[y + k][x] = 0;
+                plat[y][x] = 0;
+                edge[y][x] = 0;
+            }
+        }
+    return levelled;
+}

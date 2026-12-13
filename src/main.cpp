@@ -1,6 +1,9 @@
 // main.cpp - entry point, input and fixed-timestep loop.
-// Test flags:  --headless (dummy video/audio)  --shots DIR (write screenshots then exit)
+// Test flags:  --headless (dummy video/audio)  --shots DIR (write screenshots then exit)  --chapters DIR (story chapter / biome mastery screens)
 //              --forest DIR (close-up screenshots of the home forest's floors)
+//              --groundlife DIR (the home forest floor's life and the shores: a spot of each kind of wood, a brook and a lake shore, with the forest floor and shores sliders at 1 and at 0,
+//                               and a short run of frames of the shore to see the reeds and ferns sway)
+//              --atmos DIR (the home forest's light and air: dappled light, mist and light shafts at several times of day, each with the atmosphere slider at 1 and at 0)
 //              --worldcheck (reachability + walking test)  --tour DIR (screenshots of every map)  --dumpcore FILE (home-area dump)
 #include <map>
 #include <set>
@@ -1196,11 +1199,13 @@ int delveTest(Game& g);  // delve_tests.cpp
 int selfTest(Game& g);       // selftest.cpp
 int weaponTest(Game& g);     // weapon_tests.cpp
 int worldCheck(Game& g);     // world_check.cpp
+int spriteCheck(Game& g, int limit);  // sprite_overlap_check.cpp
 int delveCheck(Game& g);     // world_check.cpp
 int homesteadTest(Game& g);  // homestead_tests.cpp
 int bossTest(Game& g);       // boss_tests.cpp
 int soakTest(Game& g);       // soak_tests.cpp
 void delveShots(Game& g, const std::string& dir);
+void endlessShots(Game& g, const std::string& dir);
 
 #ifdef _WIN32
 void attachParentConsole();  // win_console.cpp
@@ -1284,14 +1289,77 @@ static int frameCheck(Game& g) {
     return bad;
 }
 
+// ---- screenshots of the story chapters and the biome mastery: the chapter line on the HUD (with and without a quest), the journal and a biome map's footer
+static void chapterShots(Game& g, const std::string& dir) {
+    auto frames = [&](int n) {
+        for (int i = 0; i < n; i++) {
+            g.update(1.f / 60.f);
+            g.in.lPressed = g.in.lReleased = g.in.ePressed = g.in.escPressed = g.in.enterPressed = g.in.tabPressed = false;
+        }
+        g.render();
+    };
+    auto shot = [&](const char* name) { g.saveCanvas((dir + "/" + name).c_str()); };
+    // a game in the middle of the story: the first eight hunts done, the desert gate open and Sandmane slain (chapters 1 and 2 paid, the swamp gate is next),
+    // the desert's species, hunts and landmarks all done (mastered), the swamp part of the way. (enterMap starts a fresh game, so this is applied after it.)
+    auto story = [&]() {
+        g.questIdx = QUEST_CHAIN_N;
+        g.refreshQuest();
+        g.p.coins = 420;
+        g.gateOpen[B_DESERT] = true;
+        g.bossKills[B_DESERT] = 1;
+        for (const SpawnDef& sd : SPAWNS[B_DESERT]) g.bestKills[sd.kind] = 12;
+        int n = 0;
+        for (const SpawnDef& sd : SPAWNS[B_SWAMP])
+            if (n++ < 3) g.bestKills[sd.kind] = 4;
+        g.mapMem[B_DESERT].disc = "111";  // (the maps that are parked)
+        g.mapMem[B_SWAMP].disc = "10";
+        const int want = g.world.mapId == B_DESERT ? (int)g.world.landmarks.size() : g.world.mapId == B_SWAMP ? 3 : 0;  // (the map in front of the hunter)
+        for (int i = 0; i < (int)g.world.landmarks.size() && i < want; i++) {
+            g.world.landmarks[i].found = true;
+            g.revealAround(V2(g.world.landmarks[i].x, g.world.landmarks[i].y), 40);
+        }
+        g.checkChapters();
+        g.checkMastery();
+    };
+
+    g.newGame();
+    g.state = ST_PLAY;
+    g.helpT = 0;
+    story();
+    frames(40);
+    shot("c1_hud_chapter.bmp");
+
+    g.questActive = true;  // the chapter block sits above the quest tracker
+    g.questProg = 1;
+    frames(5);
+    shot("c2_hud_chapter_and_quest.bmp");
+    g.questActive = false;
+
+    g.state = ST_INVENTORY;
+    g.invTab = 4;  // the journal
+    frames(5);
+    shot("c3_journal.bmp");
+
+    for (int b : {B_SWAMP, B_DESERT}) {  // a biome's map: its mastery goals under the gate buttons
+        enterMap(g, b);
+        g.respawnT = 1e9f;
+        story();
+        g.state = ST_MAP;
+        frames(5);
+        shot(b == B_SWAMP ? "c4_map_swamp_mastery.bmp" : "c5_map_desert_mastered.bmp");
+    }
+    printf("chapter %d/%d, desert mastered: %s, carry limit %d kg\n", g.chapter, CHAPTER_N, g.mastered(B_DESERT) ? "yes" : "no", g.p.carryLimit());
+}
+
 int main(int argc, char** argv) {
 #ifdef _WIN32
     if (argc > 1) attachParentConsole();  // test and tool runs print into the terminal they were started from
 #endif
     bool headless = false;
-    std::string printsDir, smithDir, delveDir, forestDir, shots, tourDir, townDir, spriteDir, dumpFile, wildDir, exportDir;
+    std::string printsDir, smithDir, delveDir, endlessDir, forestDir, atmosDir, groundDir, shots, tourDir, townDir, spriteDir, dumpFile, wildDir, exportDir, chapterDir;
     bool wtest = false, stest = false;
-    bool wcheck = false, dtest = false, htest = false, btest = false, soak = false, fcheck = false;
+    bool wcheck = false, dtest = false, htest = false, btest = false, soak = false, fcheck = false, scheck = false;
+    int spriteLimit = -1;
     // flags that take a folder / file: without one the old code silently opened the interactive game (and never returned in a script)
     auto takes = [&](int& i, const char* flag, std::string& dst) {
         if (strcmp(argv[i], flag)) return false;
@@ -1306,7 +1374,7 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[i], "--headless")) headless = true;
         else if (takes(i, "--prints", printsDir) || takes(i, "--smith", smithDir) || takes(i, "--shots", shots) || takes(i, "--tour", tourDir) || takes(i, "--town", townDir) || takes(i, "--sprites", spriteDir) ||
                  takes(i, "--export-sprites", exportDir) || takes(i, "--dumpcore", dumpFile) || takes(i, "--wildlife", wildDir) ||
-                 takes(i, "--delveshots", delveDir) || takes(i, "--forest", forestDir)) {}
+                 takes(i, "--delveshots", delveDir) || takes(i, "--endlessshots", endlessDir) || takes(i, "--forest", forestDir) || takes(i, "--atmos", atmosDir) || takes(i, "--groundlife", groundDir) || takes(i, "--chapters", chapterDir)) {}
         else if (!strcmp(argv[i], "--weapons")) wtest = true;
         else if (!strcmp(argv[i], "--selftest")) stest = true;
         else if (!strcmp(argv[i], "--worldcheck")) wcheck = true;
@@ -1315,10 +1383,12 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--boss")) btest = true;
         else if (!strcmp(argv[i], "--soak")) soak = true;
         else if (!strcmp(argv[i], "--framecheck")) fcheck = true;
+        else if (!strcmp(argv[i], "--spritecheck")) scheck = true;
+        else if (!strcmp(argv[i], "--limit") && i + 1 < argc) spriteLimit = atoi(argv[++i]);
     }
     // The test suites and tool modes save, load and delete save files: they get their own folder, never the player's real save.
-    const bool toolRun = headless || wtest || stest || wcheck || dtest || htest || btest || soak || fcheck || !shots.empty() || !tourDir.empty() || !townDir.empty() || !smithDir.empty() ||
-                         !spriteDir.empty() || !exportDir.empty() || !dumpFile.empty() || !wildDir.empty() || !delveDir.empty() || !forestDir.empty() || !printsDir.empty();
+    const bool toolRun = headless || wtest || stest || wcheck || dtest || htest || btest || soak || fcheck || scheck || !shots.empty() || !tourDir.empty() || !townDir.empty() || !smithDir.empty() ||
+                         !spriteDir.empty() || !exportDir.empty() || !dumpFile.empty() || !wildDir.empty() || !delveDir.empty() || !endlessDir.empty() || !forestDir.empty() || !atmosDir.empty() || !groundDir.empty() || !printsDir.empty() || !chapterDir.empty();
     if (toolRun && !(getenv("WILDWOOD_SAVE_DIR") && *getenv("WILDWOOD_SAVE_DIR"))) {
         std::error_code ec;
         const std::string dir = (std::filesystem::temp_directory_path(ec) / "wildwood_test_save").string();
@@ -1347,6 +1417,7 @@ int main(int argc, char** argv) {
         for (int sg : {SIGSEGV, SIGABRT, SIGFPE, SIGILL}) signal(sg, crashHandler);
     }
     if (!g.init(headless)) return 1;
+    g.fixedWorlds = toolRun;  // the tests and tools always build the same world (a real game picks a random one)
     if (!dumpFile.empty()) {
         dumpCore(g, dumpFile.c_str());
         g.audio.shutdown();
@@ -1362,8 +1433,23 @@ int main(int argc, char** argv) {
         g.audio.shutdown();
         return 0;
     }
+    if (!chapterDir.empty()) {
+        chapterShots(g, chapterDir);
+        g.audio.shutdown();
+        return 0;
+    }
+    if (!endlessDir.empty()) {
+        endlessShots(g, endlessDir);
+        g.audio.shutdown();
+        return 0;
+    }
     if (soak) {
         int bad = soakTest(g);
+        g.audio.shutdown();
+        return bad ? 2 : 0;
+    }
+    if (scheck) {
+        int bad = spriteCheck(g, spriteLimit);
         g.audio.shutdown();
         return bad ? 2 : 0;
     }
@@ -1459,6 +1545,149 @@ int main(int argc, char** argv) {
         }
         g.in.right = false;
         printf("prints: %d frames in %s\n", n, printsDir.c_str());
+        g.audio.shutdown();
+        return 0;
+    }
+    if (!groundDir.empty()) {  // the home forest floor's life and the shores
+        g.newGame();
+        g.state = ST_PLAY;
+        g.helpT = 0;
+        g.animals.clear();
+        fatmos::buildFields(g.world, g.faFields);
+        auto isW = [&](uint8_t t) { return t == T_SHALLOW || t == T_LAKE_SHALLOW || t == T_LAKE_MID || t == T_WATER; };
+        auto walkable = [&](int tx, int ty) { const uint8_t t = g.world.tile[ty][tx]; return !g.world.solid[ty][tx] && !isW(t); };
+        struct Spot { const char* name; V2 pos; };
+        std::vector<Spot> spots;
+        const int cw = g.faFields.canopy.w, ch = g.faFields.canopy.h;
+        for (int r = 0; r < 4; r++) {  // the window where each kind of wood is most itself (and not under a thick canopy, so the floor shows)
+            float best = -1.f;
+            V2 at(0, 0);
+            for (int cy = 8; cy < ch - 8; cy++)
+                for (int cx = 14; cx < cw - 14; cx++) {
+                    float m = 0.f, c = 0.f, wt = 0.f;
+                    for (int dy = -2; dy <= 2; dy++) for (int dx = -4; dx <= 4; dx++) { m += g.faFields.region[r].cell(cx + dx, cy + dy); c += g.faFields.canopy.cell(cx + dx, cy + dy); wt += g.faFields.wet.cell(cx + dx, cy + dy); }
+                    m /= 45.f; c /= 45.f; wt /= 45.f;
+                    const float sc = (c < 0.55f && wt < 0.25f) ? m : -1.f;
+                    if (sc > best) best = sc, at = V2((cx + 0.5f) * fatmos::CELL, (cy + 0.5f) * fatmos::CELL);
+                }
+            static const char* NM[4] = {"pine_wood", "mossy_dell", "oak_wood", "meadow"};
+            if (best > 0.f) spots.push_back({NM[r], at});
+        }
+        for (int pass = 0; pass < 2; pass++) {  // a brook shore and a lake shore: the window with the most such water, and a dry tile in it
+            int bx = -1, by = -1, best = 0;
+            for (int y = 12; y < MH - 12; y += 2)
+                for (int x = 14; x < MW - 14; x += 2) {
+                    int c = 0;
+                    for (int yy = y - 6; yy <= y + 6; yy++) for (int xx = x - 10; xx <= x + 10; xx++) { const uint8_t t = g.world.tile[yy][xx]; c += pass == 0 ? (t == T_SHALLOW) : (t == T_LAKE_MID); }
+                    if (c > best && walkable(x, y)) best = c, bx = x, by = y;
+                }
+            if (bx >= 0) spots.push_back({pass == 0 ? "brook_shore" : "lake_shore", V2(bx * TS + 8.f, by * TS + 8.f)});
+        }
+        int n = 0;
+        float bestDay = 1.f, bestSky = 2.f;
+        for (int k = 0; k < SEASON_DAYS; k++) {  // a clear summer day
+            const float d = (float)(1 + SEASON_DAYS * SEASON_SUMMER + k);
+            g.dayT = DAY_LEN * (d + 0.2f - 0.05f);
+            if (g.season() == SEASON_SUMMER && g.skyCover() < bestSky) bestSky = g.skyCover(), bestDay = d;
+        }
+        auto shoot = [&](const char* name, V2 pos, bool on, float windOff) {
+            g.world.tune.forestGround = on ? 1.f : 0.f;
+            g.world.tune.forestBanks = on ? 1.f : 0.f;
+            g.dayT = DAY_LEN * (bestDay + 0.2f - 0.05f);
+            g.stormK = 0.f; g.timeAcc = 120.f + windOff; g.windT = 120.f + windOff;
+            g.p.pos = pos; g.p.walking = false;
+            g.setCam(0, true);
+            g.faStampT = -1.f;
+            g.render();
+            char fn[160];
+            snprintf(fn, sizeof fn, "/%s.bmp", name);
+            g.saveCanvas((groundDir + fn).c_str());
+            n++;
+        };
+        for (const Spot& sp : spots) {
+            char nm[96];
+            snprintf(nm, sizeof nm, "%s_on", sp.name); shoot(nm, sp.pos, true, 0.f);
+            snprintf(nm, sizeof nm, "%s_off", sp.name); shoot(nm, sp.pos, false, 0.f);
+        }
+        for (const Spot& sp : spots)
+            if (std::string(sp.name) == "brook_shore" || std::string(sp.name) == "mossy_dell")
+                for (int f = 0; f < 12; f++) { char nm[96]; snprintf(nm, sizeof nm, "anim_%s_%02d", sp.name, f); shoot(nm, sp.pos, true, f * 0.22f); }
+        g.world.tune.forestGround = g.world.tune.forestBanks = 1.f;
+        printf("forest ground life: %d screenshots in %s\n", n, groundDir.c_str());
+        g.audio.shutdown();
+        return 0;
+    }
+    if (!atmosDir.empty()) {  // the home forest's light and air (game_forest_atmos.cpp) at several times of day, with the atmosphere on and off, from two spots
+        g.newGame();
+        g.state = ST_PLAY;
+        g.helpT = 0;
+        g.animals.clear();
+        fatmos::buildFields(g.world, g.faFields);
+        struct Spot { const char* name; float px, py; };
+        std::vector<Spot> spots;
+        {   // a deep wood (thick canopy, a few gaps) and a stretch of brook or lake shore under trees, found in the baked maps
+            float bestA = -1e9f, bestB = -1e9f;
+            Spot a{"wood", 0, 0}, b{"brook", 0, 0};
+            const int cw = g.faFields.canopy.w, ch = g.faFields.canopy.h;
+            for (int cy = 8; cy < ch - 8; cy++)
+                for (int cx = 14; cx < cw - 14; cx++) {
+                    float c = 0.f, w = 0.f;
+                    for (int dy = -3; dy <= 3; dy++)
+                        for (int dx = -6; dx <= 6; dx++) { c += g.faFields.canopy.cell(cx + dx, cy + dy); w += g.faFields.wet.cell(cx + dx, cy + dy); }
+                    c /= 91.f; w /= 91.f;
+                    const float scoreA = c > 0.30f && c < 0.65f ? c - 0.8f * w : -1e9f;                   // thick and dry
+                    const float scoreB = c > 0.22f && c < 0.7f && w > 0.18f ? w + 0.5f * c : -1e9f;       // wet with trees about
+                    if (scoreA > bestA) { bestA = scoreA; a.px = (cx + 0.5f) * fatmos::CELL; a.py = (cy + 0.5f) * fatmos::CELL; }
+                    if (scoreB > bestB) { bestB = scoreB; b.px = (cx + 0.5f) * fatmos::CELL; b.py = (cy + 0.5f) * fatmos::CELL; }
+                }
+            spots.push_back(a);
+            if (bestB > -1e8f) spots.push_back(b);
+        }
+        // (the game's clock: tod() is dayT / DAY_LEN plus a twentieth of a day, and the sun rises at tod 0, is highest at 0.25 and sets at 0.5)
+        struct When { const char* name; float tod; int season; float damp; bool overcast; bool fullMoon; };
+        const When whens[] = {{"dawn", 0.005f, SEASON_SUMMER, 0.f, false, false}, {"morning", 0.08f, SEASON_SPRING, 0.f, false, false}, {"noon", 0.25f, SEASON_SUMMER, 0.f, false, false},
+                              {"golden_autumn", 0.44f, SEASON_AUTUMN, 0.f, false, false}, {"after_rain", 0.12f, SEASON_SPRING, 0.9f, false, false}, {"overcast_noon", 0.25f, SEASON_SUMMER, 0.f, true, false},
+                              {"moonlit", 0.80f, SEASON_SUMMER, 0.f, false, true}};
+        int n = 0;
+        for (const Spot& sp : spots)
+            for (const When& wh : whens) {
+                float bestSky = wh.overcast ? -1.f : 2.f, bestDay = 1.f;  // a day of the right season with the clear (or the cloudy) sky the picture wants
+                if (wh.fullMoon) {  // the night of the fullest moon in the next forty days
+                    float bestMoon = -1.f;
+                    for (int k = 0; k < 40; k++) {
+                        g.dayT = DAY_LEN * ((float)(1 + k) + wh.tod - 0.05f);
+                        if (g.moonK() > bestMoon && g.skyCover() < 0.5f) bestMoon = g.moonK(), bestDay = (float)(1 + k);
+                    }
+                } else
+                    for (int k = 0; k < SEASON_DAYS; k++) {
+                        const float d = (float)(1 + SEASON_DAYS * wh.season + k);
+                        g.dayT = DAY_LEN * (d + wh.tod - 0.05f);
+                        if (g.season() != wh.season) continue;
+                        const float sky = g.skyCover();
+                        if (wh.overcast ? sky > bestSky : sky < bestSky) bestSky = sky, bestDay = d;
+                    }
+                for (int on = 1; on >= 0; on--) {
+                    g.world.tune.forestAtmos = on ? 1.f : 0.f;
+                    g.dayT = DAY_LEN * (bestDay + wh.tod - 0.05f);
+                    g.stormK = 0.f;
+                    g.timeAcc = 120.f;
+                    g.windT = 120.f;
+                    g.p.pos = V2(sp.px, sp.py);
+                    g.p.walking = false;
+                    g.setCam(0, true);
+                    g.faDamp = wh.damp;
+                    g.faDampT = g.timeAcc;
+                    g.faCanopyHunter = g.faFields.canopy.at(sp.px, sp.py);
+                    g.faStampT = -1.f;
+                    g.render();
+                    char fn[128];
+                    snprintf(fn, sizeof fn, "/%s_%s_%s.bmp", sp.name, wh.name, on ? "atmosphere" : "old");
+                    g.saveCanvas((atmosDir + fn).c_str());
+                    n++;
+                }
+            }
+        g.world.tune.forestAtmos = 1.f;
+        printf("forest atmosphere: %d screenshots in %s (sky cover follows the day, so it can differ between the spots)\n", n, atmosDir.c_str());
         g.audio.shutdown();
         return 0;
     }

@@ -32,8 +32,8 @@ bool Game::buyFlower(int m, int n) {
 void Game::drawFlowerShop() {
     const int X = 36, Y = 12, W = 328, H = 201;
     panel(X, Y, W, H, HEX(0x4a3524));
-    fillRect(X + 3, Y + 3, W - 6, 14, UI_BG);
-    text(X + 8, Y + 7, "FLOWER SHOP", C_GOLD);
+    titleStrip(X + 3, Y + 3, W - 6, 14);
+    titleRibbon(X, Y, "FLOWER SHOP", ui::G_FLOWER, C_GOLD, ui::ACC_GREEN);
     {
         std::string c = S(p.coins);
         const int cw = textW(c);

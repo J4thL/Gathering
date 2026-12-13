@@ -53,7 +53,7 @@ void Game::updateGrass(float dt) {
             const float dx = it->x - mv.pos.x;
             if (std::fabs(dx) > mv.reach) continue;
             switch (it->kind) {  // plants only: stones, bones and bubbles do not bend
-                case D_PEBBLES: case D_DROCK0: case D_DROCK1: case D_DROCK2: case D_DROCK3: case D_SKULL: case D_BUBBLES: case D_DRIFT: case D_LILY: case D_MUSHROOM: case D_FROSTCRACK: case D_TRACKS: case D_BURIEDROCK: continue;
+                case D_PEBBLES: case D_DROCK0: case D_DROCK1: case D_DROCK2: case D_DROCK3: case D_SKULL: case D_BUBBLES: case D_DRIFT: case D_LILY: case D_MUSHROOM: case D_FROSTCRACK: case D_TRACKS: case D_BURIEDROCK: case D_CYPKNEE0: case D_CYPKNEE1: case D_CYPKNEE2: continue;
                 default: break;
             }
             const size_t di = (size_t)(it - world.decor.begin());
@@ -90,17 +90,18 @@ float Game::bushSnowK(size_t i) const {
 }
 
 float Game::bushCoverAt(V2 pos) const {
-    float best = 0.f;
+    float best = 0.f, reed = 0.f;
     auto byY = [](const Decor& d, float y) { return d.y < y; };
     for (auto it = std::lower_bound(world.decor.begin(), world.decor.end(), pos.y - 4.f, byY); it != world.decor.end() && it->y <= pos.y + 9.f; ++it) {
         if (std::fabs(it->x - pos.x) > 9.f) continue;
+        if ((it->kind == D_REEDS0 || it->kind == D_REEDS1) && world.mapId == B_SWAMP) { reed += 0.3f * world.tune.wReedCover; continue; }  // (tall reeds: a few stems together hide a hunter well)
         const BushDef d = bushDef(*it);
         if (!d.bush) continue;
         float c = d.cover;
         if (d.sheds) c *= 0.5f + 0.5f * bushSnowK((size_t)(it - world.decor.begin()));  // a shrub that has dropped its snow hides less
         best = std::max(best, c);
     }
-    return best;
+    return std::max(best, std::min(0.65f, reed));
 }
 
 // Someone has pushed through bush `i` at `speed`: it rustles and sheds leaves (or snow, or needles, or dust); a snow shrub brushed hard drops its

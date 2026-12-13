@@ -7,10 +7,18 @@
 // where, which resources) are the ones the original ring-around-home world used; only the layout was fitted to one map.
 // Everything is deterministic for a given world seed and map.
 #pragma once
+// The swamp's big landmarks are drawn smaller (see SW_*_K in art/sprites.hpp); their footprints and the places things stand in them follow. -DWW_CLASSIC_SWAMP_SIZES: the first sizes.
+#ifndef WW_CLASSIC_SWAMP_SIZES
+constexpr bool CH_SMALL = true;
+#else
+constexpr bool CH_SMALL = false;
+#endif
+#include <deque>
 #include <functional>
 #include <queue>
 #include <vector>
 #include "world/maps.hpp"
+#include "npcs/town_props_def.hpp"
 #include "art/tree_lime.hpp"
 #include "art/tree_pine.hpp"
 
@@ -171,31 +179,53 @@ inline void World::generateMap(int map) {
     // ---- the swamp, v2 (GEN_V2_SWAMP, opt-in). Off, every expression below is exactly the old one.
     //   zones    : two OpenSimplex2 fields under a domain warp split the map into lagoons (deep bog ringed by murk), hummock forest (dark ground, dead trees,
     //              fungus) and open mire (mud, pools, reeds), as soft 0..1 weights
-    //   lagoons  : the bog is a cut on a warped fBm, so it has lobes and inlets instead of round blobs
-    //   channels : the zero level set of a warped OpenSimplex2 field, a few tiles wide: winding murk streams that join the pools (kept out of the forest)
+    //   lagoons  : the bog is a cut on a warped fBm (a low frequency, so a few big lagoons with lobes and inlets), tidied afterwards: single-tile specks and
+    //              one-tile slivers fill in, and bogs under a few tiles become murk (swampTidy)
+    //   streams  : carved after the landmarks (3c): the biggest lagoons are joined by a spanning tree of meandering murk streams, a few tiles wide
+    //   forest   : its own field (not the pool field), so the hummock forest comes as zones of its own that the pools do not riddle
     //   stands   : Voronoi cells, each one kind of cover (dead-wood, reed bed, fungus patch, bubbling mud, bare), thickest at the cell's core
     const bool wv2 = map == B_SWAMP && (genOff & GEN_V2_SWAMP) != 0;
-    FastNoiseLite wLag(S + 7501), wMire(S + 7502), wFor(S + 7503), wZWarp(S + 7504), wChan(S + 7505), wChanWarp(S + 7506), wStand(S + 7508), wStandD(S + 7508);
+    FastNoiseLite wLag(S + 7501), wMire(S + 7502), wFor(S + 7503), wZWarp(S + 7504), wForZ(S + 7507), wMeander(S + 7509), wStand(S + 7508), wStandD(S + 7508), wRegA(S + 7510), wRegB(S + 7511);
     if (wv2) {
-        fbm3(wLag, tune.wZoneFreq * 0.9f); fbm3(wMire, tune.wZoneFreq * 1.0f); fbm3(wFor, tune.wZoneFreq * 1.3f);  // (OpenSimplex2 at the old value noise's frequency gives features about half the size, hence the lower numbers)
+        fbm3(wRegA, 0.007f); fbm3(wRegB, 0.0065f);  // swamp regions: a very slow pair of fields (features ~ 100 tiles), so that one part of a map is drowned country and another is dry woods
+        fbm3(wLag, tune.wZoneFreq * 0.9f * tune.wLagScale); fbm3(wMire, tune.wZoneFreq * 1.0f); fbm3(wFor, tune.wZoneFreq * 1.3f); fbm3(wForZ, tune.wZoneFreq * 0.8f);  // (OpenSimplex2 at the old value noise's frequency gives features about half the size, hence the lower numbers)
         warper(wZWarp, tune.wZoneWarp, 0.02f);
-        wChan.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2); wChan.SetFrequency(0.03f);
-        warper(wChanWarp, 9.f, 0.03f);
+        wMeander.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2); wMeander.SetFrequency(0.10f);
         wStand.SetNoiseType(FastNoiseLite::NoiseType_Cellular); wStand.SetCellularReturnType(FastNoiseLite::CellularReturnType_CellValue);
         wStand.SetFrequency(tune.wStandFreq); wStand.SetCellularJitter(1.f);
         wStandD.SetNoiseType(FastNoiseLite::NoiseType_Cellular); wStandD.SetCellularReturnType(FastNoiseLite::CellularReturnType_Distance);
         wStandD.SetFrequency(tune.wStandFreq); wStandD.SetCellularJitter(1.f);
     }
+    // regions (wRegions; 0 = off, the zones below are then the same everywhere): each seed has a character of its own (drowned, balanced or dry: three hashed biases)
+    // and the map has wet and dry regions on top of it, which move the lagoon cut, the pool cut and the forest cut together
+    auto swHash = [&](uint32_t k) {
+        uint32_t v = (uint32_t)S * 2654435761u + k * 40503u;
+        v ^= v >> 15; v *= 2246822519u; v ^= v >> 13; v *= 3266489917u; v ^= v >> 16;
+        return (float)(v & 0xffffu) / 65535.f * 2.f - 1.f;
+    };
+    struct SwReg { float cut, pool, forest; };  // the lagoon cut, a shift of the pool cut (negative = more pools), a shift of the forest cut (negative = more hummock forest)
+    auto swReg = [&](float wx, float wy) {
+        SwReg r{tune.wBogCut, 0.f, 0.f};
+        if (wv2) { r.cut -= 0.07f * tune.wWater; r.pool -= 0.05f * tune.wWater; r.forest += 0.03f * tune.wWater; }  // the water level: up floods lagoons and pools and thins the hummock forest, down drains them
+        const float R = tune.wRegions;
+        if (!wv2 || R < 0.001f) return r;
+        const float a = std::max(-1.f, std::min(1.f, (fn01(wRegA, wx, wy) - 0.5f) * 4.f)), b = std::max(-1.f, std::min(1.f, (fn01(wRegB, wx, wy) - 0.5f) * 4.f));  // -1 dry .. 1 wet, and -1 open .. 1 wooded (a slow fBm only swings about +-0.25, hence the stretch)
+        r.cut -= R * (0.085f * a + 0.045f * swHash(1));
+        r.pool = -R * (0.06f * a + 0.03f * swHash(2));
+        r.forest = -R * (0.09f * b + 0.04f * swHash(3));
+        return r;
+    };
     struct SwZ { float lagoon, forest, mire; };
     auto swampZone = [&](int x, int y) {
         auto ss = [](float e0, float e1, float v) { const float t = v < e0 ? 0.f : v > e1 ? 1.f : (v - e0) / (e1 - e0); return t * t * (3.f - 2.f * t); };
         float wx = (float)x, wy = (float)y;
         wZWarp.DomainWarp(wx, wy);
-        const float a = fn01(wLag, wx, wy), b = fn01(wMire, wx, wy);
+        const float a = fn01(wLag, wx, wy), b = fn01(wForZ, wx, wy);
+        const SwReg rg = swReg(wx, wy);
         SwZ z;
-        z.lagoon = ss(tune.wBogCut - 0.16f, tune.wBogCut - 0.04f, a);
+        z.lagoon = ss(rg.cut - 0.16f, rg.cut - 0.04f, a);
         const float open = 1.f - z.lagoon;
-        z.forest = open * ss(0.50f, 0.58f, b);
+        z.forest = open * ss(0.50f + rg.forest, 0.58f + rg.forest, b);
         z.mire = open * (1.f - z.forest);
         return z;
     };
@@ -227,29 +257,45 @@ inline void World::generateMap(int map) {
     //   meadow  : the alpine grass is a cut on a warped field leaning to the east, so its outline lobes
     //   stands  : Voronoi cells, each one kind of cover (pine grove, boulder field, scree, flower meadow, bare), thickest at the cell's core
     const bool mv2 = map == B_MOUNTAIN && (genOff & GEN_V2_MOUNTAIN) != 0;
+    // The Summit Cairn stands where the mountain is highest, so its place is chosen from the seed BEFORE the ground is laid (the altitude below is a dome round it).
+    // The caves are dealt later (2d), clear of it. GEN_FIXED_LANDMARKS: the old place (30, 84).
+    int summitTx = 30, summitTy = 84;
+    if (mv2 && !(genOff & GEN_FIXED_LANDMARKS)) {
+        Rng sr(seed * 2246822519u + 0x5A17u);
+        summitTx = sr.irange(14, 46), summitTy = sr.irange(40, 128);
+    }
     FastNoiseLite mA(S + 7601), mB(S + 7602), mZWarp(S + 7603), mMass(S + 7604), mMWarp(S + 7605), mRidge(S + 7606), mRWarp(S + 7607), mGap(S + 7608), mMeadow(S + 7609), mTree(S + 7610),
-        mStand(S + 7611), mStandD(S + 7611);
+        mStand(S + 7611), mStandD(S + 7611), mAlt(S + 7612), mSnow(S + 7613), mRange(S + 7615), mEnv(S + 7616), mDir(S + 7617), mHF(S + 7618);
     if (mv2) {
         fbm3(mA, tune.mZoneFreq * 0.75f); fbm3(mB, tune.mZoneFreq * 0.8f); warper(mZWarp, tune.mZoneWarp, 0.02f);
         fbm3(mMass, 0.032f); warper(mMWarp, 6.f, 0.035f);
         fbm3(mRidge, 0.03f); mRidge.SetFractalType(FastNoiseLite::FractalType_None); warper(mRWarp, tune.mRidgeWarp, 0.04f);
         fbm3(mGap, 0.05f);
+        fbm3(mRange, 0.030f); mRange.SetFractalType(FastNoiseLite::FractalType_None);  // the spines: the zero contour of this field, in a frame turned to the range direction and stretched along it
+        fbm3(mEnv, 0.022f);                                                          // how bold a range is here
+        fbm3(mDir, 0.012f);                                                          // how far the range direction swings
+        fbm3(mHF, 0.22f);                                                            // crag detail on the edges
         fbm3(mMeadow, 0.03f);
         fbm3(mTree, 0.035f);
+        fbm3(mAlt, tune.mAltFreq); mAlt.SetFractalOctaves(std::max(1, (int)lroundf(tune.mAltOct))); mAlt.SetFractalGain(tune.mAltGain);
+        fbm3(mSnow, 0.07f);
         mStand.SetNoiseType(FastNoiseLite::NoiseType_Cellular); mStand.SetCellularReturnType(FastNoiseLite::CellularReturnType_CellValue);
         mStand.SetFrequency(tune.mStandFreq); mStand.SetCellularJitter(1.f);
         mStandD.SetNoiseType(FastNoiseLite::NoiseType_Cellular); mStandD.SetCellularReturnType(FastNoiseLite::CellularReturnType_Distance);
         mStandD.SetFrequency(tune.mStandFreq); mStandD.SetCellularJitter(1.f);
     }
-    struct MtZ { float crag, meadow, scree, mw; };  // mw: the raw meadow score (the ground reads it for grass and dark grass)
+    struct MtZ { float crag, meadow, scree, mw, alt; };  // mw: the raw meadow score (the ground reads it for grass and dark grass); alt: how high the ground stands, 0 (the valley by the gate) .. 1 (the summit)
     auto mountainZone = [&](int x, int y) {
         auto ss = [](float e0, float e1, float v) { const float t = v < e0 ? 0.f : v > e1 ? 1.f : (v - e0) / (e1 - e0); return t * t * (3.f - 2.f * t); };
         float wx = (float)x, wy = (float)y;
         mZWarp.DomainWarp(wx, wy);
-        const float alt = 1.f - x / (float)(MW - 1);  // 0 next to the gate, 1 at the far west edge
+        // altitude: the lean of the whole range towards the west, broad swells of its own, and a dome round the summit (about 30 tiles across, a little squashed north-south)
+        const float dd = hypotf((float)(x - summitTx), 1.2f * (float)(y - summitTy)) / std::max(4.f, tune.mDomeSize);
+        const float alt = std::min(1.f, tune.mAltLean * (1.f - x / (float)(MW - 1)) + tune.mAltNoise * fn01(mAlt, wx, wy) + tune.mDomeAmp * expf(-dd * dd));
         const float a = fn01(mA, wx, wy), b = fn01(mB, wx, wy);
         MtZ z;
-        z.crag = ss(0.54f, 0.62f, a + 0.12f * (alt - 0.5f));
+        z.alt = alt;
+        z.crag = ss(0.54f, 0.62f, a + 0.35f * (alt - 0.5f));
         z.mw = fn01(mMeadow, wx, wy) + 0.30f * (0.35f - alt) - 0.10f * z.crag;
         z.meadow = ss(0.50f, 0.60f, z.mw) * (1.f - z.crag);
         z.scree = (1.f - z.crag) * (1.f - z.meadow) * ss(0.48f, 0.56f, b);
@@ -269,6 +315,17 @@ inline void World::generateMap(int map) {
         const float dd = (mStandD.GetNoise((float)x, (float)y) + 1.f) / 0.85f;
         st.core = 1.f - (dd < 0.f ? 0.f : dd > 1.f ? 1.f : dd);
         return st;
+    };
+    // What the ground is at a tile when it is not rock: snow in patches on the highest ground (the snow line wanders with the noise), packed snow round their edges, then meadow
+    // or plain stone. The ground function ends here, and so does every place that clears rock away (a landmark's clearing, a trail's margin, the tidy-up): what lies under a cleared
+    // cliff is what the ground round it is, so the summit's clearing is snow in the snow and not a bare slab.
+    auto mtOpen = [&](int x, int y) -> uint8_t {
+        const MtZ z = mountainZone(x, y);
+        const float snowLine = z.alt + tune.mSnowWobble * (fn01(mSnow, (float)x, (float)y) - 0.5f);
+        if (snowLine > tune.mSnowLine) return T_SNOW;
+        if (snowLine > tune.mSnowLine - tune.mSnowPack) return T_SNOWP;
+        if (z.mw > 0.55f) return z.mw > 0.70f ? T_DARK : T_GRASS;
+        return T_STONE;
     };
     auto mtFac = [&](const MtStand& st, int kind) {
         const float f = st.type == kind ? 0.55f + 3.7f * st.core : 0.2f;
@@ -324,12 +381,10 @@ inline void World::generateMap(int map) {
                     const SwZ z = swampZone(x, y);
                     float wx = (float)x, wy = (float)y;
                     wZWarp.DomainWarp(wx, wy);
-                    if (fn01(wLag, wx, wy) > tune.wBogCut) return T_BOG;  // a lagoon: deep, impassable
-                    float cx = (float)x, cy = (float)y;
-                    wChanWarp.DomainWarp(cx, cy);
-                    if (fabsf(wChan.GetNoise(cx, cy)) < tune.wChanW * tune.wChanAmt * (1.f - 0.85f * z.forest)) return T_MURK;  // a winding stream
-                    if (fn01(wMire, wx, wy) > 0.53f + 0.11f * z.forest - 0.12f * z.lagoon) return T_MURK;  // pools: more in the open mire, ringing the lagoons, few in the forest
-                    if (fn01(wFor, wx, wy) > 0.60f - 0.16f * z.forest + 0.05f * z.mire) return T_DARK;  // hummocks of dark ground, thickest in the forest zone
+                    const SwReg rg = swReg(wx, wy);
+                    if (fn01(wLag, wx, wy) > rg.cut) return T_BOG;  // a lagoon: deep, impassable
+                    if (fn01(wMire, wx, wy) > 0.565f + rg.pool + 0.11f * z.forest - 0.07f * z.lagoon) return T_MURK;  // pools: more in the open mire, ringing the lagoons, few in the forest
+                    if (fn01(wFor, wx, wy) > 0.60f + rg.forest - 0.16f * z.forest + 0.05f * z.mire) return T_DARK;  // hummocks of dark ground, thickest in the forest zone
                     return T_MUD;
                 }
                 float bg = fbm(x * 0.055f, y * 0.055f, S + 202);
@@ -375,10 +430,31 @@ inline void World::generateMap(int map) {
             default: {  // mountains: cliff massifs, thin ridge lines with gaps, alpine meadows near the gate (the east side)
                 if (mv2) {
                     const MtZ z = mountainZone(x, y);
-                    const float alt = 1.f - x / (float)(MW - 1);
+                    const float alt = z.alt;
+                    mtAlt[y][x] = (uint8_t)lroundf(std::min(1.f, std::max(0.f, alt)) * 255.f);
                     float wx = (float)x, wy = (float)y;
                     mMWarp.DomainWarp(wx, wy);
-                    if (fn01(mMass, wx, wy) > tune.mMassifCut - 0.05f * alt - 0.07f * z.crag) return T_CLIFF;  // massifs: bigger and commoner in the crags
+                    if (tune.mRanges > 0.5f) {
+                        // Ranges. The spine field is sampled in a frame turned to the range direction (which drifts with the mDir noise) and stretched 2.6 times along it, so the contours
+                        // run long and mostly one way, with the odd bend; the spine is where the field's zero contour is, and its half-width (in tiles, from the field and its slope, so a
+                        // saddle does not swell into a blob) grows with the altitude and with how bold the range is there: a thin crest on the low ground, a broad massif up high.
+                        // Passes: the noise that gaps a thin ridge gaps a broad one far less. The edge is roughened by +-0.4 tile of crag noise.
+                        auto spine = [&](float px, float py) {
+                            float qx = px, qy = py;
+                            mRWarp.DomainWarp(qx, qy);
+                            const float th = (tune.mRangeDir + 38.f * (fn01(mDir, px, py) - 0.5f) * 2.f) * 0.0174533f, cs = cosf(th), sn = sinf(th);
+                            const float u = (cs * qx + sn * qy) / 2.4f, v = -sn * qx + cs * qy;
+                            return mRange.GetNoise(u, v);
+                        };
+                        const float n0 = spine((float)x, (float)y), nx = spine(x + 1.f, (float)y) - n0, ny = spine((float)x, y + 1.f) - n0;
+                        const float slope = std::max(0.004f, sqrtf(nx * nx + ny * ny));
+                        const float env = fn01(mEnv, (float)x, (float)y);
+                        const float bold = std::min(1.f, std::max(0.f, (env + 0.55f * (alt - 0.4f) + 0.35f * z.crag - 0.40f) / 0.38f));
+                        const float hw = (0.3f + 4.2f * bold * bold) * (tune.mRidgeW / 0.035f) * (bold > 0.02f ? 1.f : 0.f) + 0.8f * (fn01(mHF, (float)x, (float)y) - 0.5f);
+                        const float gap = fn01(mGap, (float)x, (float)y) - 0.08f * z.crag;
+                        if (fabsf(n0) / slope < hw && gap < 0.58f + 0.34f * bold) return T_CLIFF;
+                    } else {
+                    if (fn01(mMass, wx, wy) > tune.mMassifCut + 0.09f - 0.20f * alt - 0.07f * z.crag) return T_CLIFF;  // massifs: bigger and commoner in the crags and the higher the ground
                     float qx = (float)x, qy = (float)y;
                     mRWarp.DomainWarp(qx, qy);
                     const float r0 = mRidge.GetNoise(qx, qy);
@@ -386,8 +462,8 @@ inline void World::generateMap(int map) {
                     const float gx = mRidge.GetNoise(qx + 1.f, qy) - r0, gy = mRidge.GetNoise(qx, qy + 1.f) - r0;
                     if (0.22f * sqrtf(gx * gx + gy * gy) < 0.016f) gap = 1.f;  // nearly flat: a saddle or a peak, where a band would swell into a blob
                     if (fabsf(0.22f * r0) < tune.mRidgeW && gap < 0.58f) return T_CLIFF;
-                    if (z.mw > 0.55f) return z.mw > 0.70f ? T_DARK : T_GRASS;
-                    return T_STONE;
+                    }
+                    return mtOpen(x, y);
                 }
                 float alt = 1.f - x / (float)(MW - 1);  // 0 next to the gate, 1 at the far west edge
                 float m = fbm(x * 0.055f, y * 0.055f, S + 403);
@@ -715,6 +791,104 @@ inline void World::generateMap(int map) {
                 }
         }
         if (dv2) duneAng = dAng;
+        if (wv2) {  // swampTidy: the raw noise leaves single-tile specks and one-tile slivers (three separate cuts overlapping); fill them in, then drop the tiny bogs
+            const int passes = (int)(tune.wSmooth + 0.5f);
+            for (int ps = 0; ps < passes; ps++) {
+                std::vector<std::pair<int, uint8_t>> chg;
+                for (int y = 2; y < MH - 2; y++)
+                    for (int x = 2; x < MW - 2; x++) {
+                        const uint8_t c = tile[y][x];
+                        if (c == T_BOG) continue;
+                        const uint8_t nb[4] = {tile[y][x + 1], tile[y][x - 1], tile[y + 1][x], tile[y - 1][x]};
+                        int diff = 0;
+                        for (uint8_t q : nb) diff += q != c;
+                        const bool cross = nb[0] != c && nb[1] != c && nb[2] != c && nb[3] != c;
+                        if (diff < 3 && !cross) continue;
+                        int cnt[(T_LAKE_MID + 1)] = {};
+                        for (uint8_t q : nb) if (q != c && q != T_BOG) cnt[q]++;
+                        int best = -1;
+                        for (int k = 0; k < (T_LAKE_MID + 1); k++) if (cnt[k] > 0 && (best < 0 || cnt[k] > cnt[best])) best = k;
+                        if (best >= 0) chg.push_back({y * MW + x, (uint8_t)best});
+                    }
+                for (auto& c : chg) tile[c.first / MW][c.first % MW] = c.second;
+            }
+            std::vector<uint8_t> seenB((size_t)MW * MH, 0);
+            for (int y = 0; y < MH; y++)
+                for (int x = 0; x < MW; x++) {
+                    if (tile[y][x] != T_BOG || seenB[(size_t)y * MW + x]) continue;
+                    std::vector<int> comp{y * MW + x};
+                    seenB[(size_t)y * MW + x] = 1;
+                    for (size_t qi = 0; qi < comp.size(); qi++) {
+                        const int cx = comp[qi] % MW, cy = comp[qi] / MW;
+                        const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                        for (auto& d : d4) {
+                            const int nx = cx + d[0], ny = cy + d[1];
+                            if (nx < 0 || ny < 0 || nx >= MW || ny >= MH || tile[ny][nx] != T_BOG || seenB[(size_t)ny * MW + nx]) continue;
+                            seenB[(size_t)ny * MW + nx] = 1;
+                            comp.push_back(ny * MW + nx);
+                        }
+                    }
+                    if ((float)comp.size() < tune.wBogMin)
+                        for (int c : comp) tile[c / MW][c % MW] = T_MURK;
+                }
+            // an island the lagoons close in on is no use to anyone (nobody can walk there): wade a ford (murk, two or three tiles wide) through the thinnest part of
+            // the bog to the mainland, the way with the least bog to cross
+            {
+                std::vector<int> cid((size_t)MW * MH, -1);
+                std::vector<int> csz;
+                auto live = [&](int x, int y) { return x >= 3 && y >= 3 && x < MW - 3 && y < MH - 3; };
+                for (int y = 3; y < MH - 3; y++)
+                    for (int x = 3; x < MW - 3; x++) {
+                        if (tile[y][x] == T_BOG || cid[(size_t)y * MW + x] >= 0) continue;
+                        const int id = (int)csz.size();
+                        std::vector<int> comp{y * MW + x};
+                        cid[(size_t)y * MW + x] = id;
+                        for (size_t qi = 0; qi < comp.size(); qi++) {
+                            const int cx = comp[qi] % MW, cy = comp[qi] / MW;
+                            const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                            for (auto& d : d4) {
+                                const int nx = cx + d[0], ny = cy + d[1];
+                                if (!live(nx, ny) || tile[ny][nx] == T_BOG || cid[(size_t)ny * MW + nx] >= 0) continue;
+                                cid[(size_t)ny * MW + nx] = id;
+                                comp.push_back(ny * MW + nx);
+                            }
+                        }
+                        csz.push_back((int)comp.size());
+                    }
+                int main = 0;
+                for (size_t i = 0; i < csz.size(); i++) if (csz[i] > csz[main]) main = (int)i;
+                for (int id = 0; id < (int)csz.size(); id++) {
+                    if (id == main || csz[id] < 10) continue;
+                    std::vector<int> dist((size_t)MW * MH, 1 << 28), from((size_t)MW * MH, -1);
+                    std::deque<int> dq;
+                    for (int i = 0; i < MW * MH; i++)
+                        if (cid[i] == id) dist[i] = 0, dq.push_back(i);
+                    int hit = -1;
+                    while (!dq.empty() && hit < 0) {
+                        const int c = dq.front();
+                        dq.pop_front();
+                        const int cx = c % MW, cy = c / MW;
+                        if (cid[c] == main) { hit = c; break; }
+                        const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                        for (auto& d : d4) {
+                            const int nx = cx + d[0], ny = cy + d[1];
+                            if (!live(nx, ny)) continue;
+                            const int n = ny * MW + nx, w = tile[ny][nx] == T_BOG ? 1 : 0;
+                            if (dist[c] + w >= dist[n]) continue;
+                            dist[n] = dist[c] + w;
+                            from[n] = c;
+                            if (w) dq.push_back(n); else dq.push_front(n);
+                        }
+                    }
+                    for (int c = hit; c >= 0 && cid[c] != id; c = from[c]) {
+                        const int cx = c % MW, cy = c / MW;
+                        for (int dy = -1; dy <= 0; dy++)
+                            for (int dx = -1; dx <= 0; dx++)
+                                if (live(cx + dx, cy + dy) && tile[cy + dy][cx + dx] == T_BOG) tile[cy + dy][cx + dx] = T_MURK;
+                    }
+                }
+            }
+        }
         if (map == B_SWAMP) {  // bog shores are shallow murk, not a hard edge
             for (int y = 1; y < MH - 1; y++)
                 for (int x = 1; x < MW - 1; x++)
@@ -750,6 +924,8 @@ inline void World::generateMap(int map) {
     auto trailTile = [&](int x, int y) {
         if (!inMap(x, y)) return;
         if (inRing(x, y)) return;
+        if (mv2 && K(x, y) >= 3 && tile[y][x] == T_CLIFF) return;  // a cave's rock face is never cut by a trail
+        if (wv2 && (tile[y][x] == T_BOG || tile[y][x] == T_MURK)) plank[y][x] = 1;  // a trail laid over water: a boardwalk (settled after the streams, below)
         tile[y][x] = biome[y][x] == B_SNOW ? T_SNOWP : T_DIRT;
         solid[y][x] = false;
         K(x, y) = 1;
@@ -760,8 +936,9 @@ inline void World::generateMap(int map) {
             for (int dx = -rad; dx <= rad; dx++) {
                 int x = cx + dx, y = cy + dy;
                 if (!inMap(x, y) || inRing(x, y) || K(x, y) == 1) continue;
+                if (mv2 && K(x, y) >= 3) continue;  // the mountain's trails leave a cave's rock face alone
                 if (K(x, y) == 0) K(x, y) = 2;
-                if (!(home && inCore(x, y)) && tileSolid(tile[y][x])) tile[y][x] = baseGround(biome[y][x]);
+                if (!(home && inCore(x, y)) && tileSolid(tile[y][x])) tile[y][x] = (mv2 && tile[y][x] == T_CLIFF) ? mtOpen(x, y) : baseGround(biome[y][x]);
             }
     };
     auto stampBlock = [&](int px, int py) {
@@ -842,7 +1019,7 @@ inline void World::generateMap(int map) {
                 if (!inMap(x, y) || inRing(x, y) || K(x, y) == 1) continue;
                 if (hypotf(x - cx, y - cy) > rad) continue;
                 if (K(x, y) < kv) K(x, y) = kv;
-                if (tileSolid(tile[y][x])) tile[y][x] = baseGround(biome[y][x]);
+                if (tileSolid(tile[y][x])) tile[y][x] = (mv2 && tile[y][x] == T_CLIFF) ? mtOpen(x, y) : baseGround(biome[y][x]);
                 solid[y][x] = false;
             }
     };
@@ -876,6 +1053,78 @@ inline void World::generateMap(int map) {
         if (len <= reach + 1) return;
         carveLine(hx, hy, tx - dx / len * reach, ty - dy / len * reach, 1.4f, sk);
     };
+    // The mountain's trails (v2): not a ruler-straight line with a ripple on it but a path that bends over the whole way. Twenty candidate curves are tried (two
+    // sine waves of different lengths and random phases, laid across the straight line and faded to nothing at both ends), and the one that crosses the least
+    // cliff and stays inside the map is cut; so the trail goes round the massifs where it can and through a ridge (a pass) only where it must. The random
+    // numbers come from a stream of their own, so nothing else on the map moves with it.
+    auto windTrail = [&](float x0, float y0, float x1, float y1, float amp, int sk) {
+        const float dx = x1 - x0, dy = y1 - y0, len = sqrtf(dx * dx + dy * dy);
+        if (len < 1.f) return;
+        const float nx = -dy / len, ny = dx / len;
+        const int n = std::max(1, (int)len);
+        Rng wr(seed * 2654435761u + 0x3B7u + (uint32_t)sk * 977u);
+        auto isCliff = [&](float x, float y) { return inMap((int)x, (int)y) && tile[(int)y][(int)x] == T_CLIFF; };
+        auto nearTrail = [&](int x, int y) {
+            for (int dy = -4; dy <= 4; dy++)
+                for (int dx = -4; dx <= 4; dx++)
+                    if (inMap(x + dx, y + dy) && K(x + dx, y + dy) == 1) return true;
+            return false;
+        };
+        auto nearHard = [&](int x, int y) {  // within three tiles of something a landmark holds (K >= 3: a cave's outcrop, standing stones, the cairn)
+            for (int dy = -3; dy <= 3; dy++)
+                for (int dx = -3; dx <= 3; dx++)
+                    if (inMap(x + dx, y + dy) && K(x + dx, y + dy) >= 3) return true;
+            return false;
+        };
+        std::vector<V2> best, pts;
+        float bestCost = 1e30f;
+        for (int cand = 0; cand < 20; cand++) {
+            const float a1 = amp * (0.6f + 0.4f * wr.f()), a2 = amp * (0.2f + 0.35f * wr.f());
+            const float l1 = 40.f + 40.f * wr.f(), l2 = 15.f + 17.f * wr.f();
+            const float p1 = wr.f() * 6.2832f, p2 = wr.f() * 6.2832f;
+            pts.clear();
+            float cost = 0.f;
+            for (int i = 0; i <= n; i++) {
+                const float t = i / len, taper = std::min(1.f, std::min((float)i, (float)(n - i)) / 10.f);
+                const float w = (a1 * sinf(i * 6.2832f / l1 + p1) + a2 * sinf(i * 6.2832f / l2 + p2)) * taper;
+                const float px = x0 + dx * t + nx * w, py = y0 + dy * t + ny * w;
+                pts.push_back(V2(px, py));
+                if (px < 6.f || py < 6.f || px > MW - 7.f || py > MH - 7.f) cost += 40.f;  // never along the edge wall
+                else {
+                    cost += (isCliff(px, py) ? 1.f : 0.f) + 0.2f * (isCliff(px + 2, py) + isCliff(px - 2, py) + isCliff(px, py + 2) + isCliff(px, py - 2));
+                    const float hubD = hypotf(px - (float)MD.hubTx, py - (float)MD.hubTy);
+                    if (hubD > 16.f && nearTrail((int)px, (int)py)) cost += 0.8f;  // not side by side with another trail (they fork near the hub and part)
+                    if (hubD > 12.f && nearHard((int)px, (int)py)) cost += 25.f;     // never through a cave's rock face or another landmark's objects
+                }
+            }
+            if (cost < bestCost) bestCost = cost, best = pts;
+        }
+        for (size_t i = 0; i < best.size(); i++) {  // the points are a tile apart along the line but can be several tiles apart across it: fill in between so the trail has no gaps
+            stampBlock((int)best[i].x, (int)best[i].y);
+            if (i + 1 == best.size()) break;
+            const V2 d = best[i + 1] - best[i];
+            const int sub = (int)ceilf(sqrtf(d.x * d.x + d.y * d.y) * 1.5f);
+            for (int k = 1; k < sub; k++) stampBlock((int)(best[i].x + d.x * k / sub), (int)(best[i].y + d.y * k / sub));
+        }
+    };
+    // Where a new trail leaves from: the tile of the trails cut so far (K == 1: the road from the gate, the hub, the trails already made) nearest to where it is going,
+    // not always the hub, so the trails fork off one another and share a trunk where they head the same way instead of running side by side. A tile within six
+    // tiles of a cave's rock face is not used (the trail would hug it).
+    auto trailFrom = [&](int tx, int ty) {
+        int bx = MD.hubTx, by = MD.hubTy;
+        float bd = 1e30f;
+        for (int y = 4; y < MH - 4; y++)
+            for (int x = 4; x < MW - 4; x++) {
+                if (K(x, y) != 1 || tile[y][x] != T_DIRT) continue;
+                const float d = hypotf((float)(x - tx), (float)(y - ty));
+                if (d >= bd) continue;
+                bool hard = false;
+                for (int dy = -6; dy <= 6 && !hard; dy++)
+                    for (int dx = -6; dx <= 6 && !hard; dx++) hard = inMap(x + dx, y + dy) && K(x + dx, y + dy) >= 3 && tile[y + dy][x + dx] == T_CLIFF;
+                if (!hard) bd = d, bx = x, by = y;
+            }
+        return std::make_pair(bx, by);
+    };
 
     // ------------------------------------------------------------ 2b. where the snowfield's two big landmarks stand
     // The Watch Cairn (in the north-east) and the Frozen Fortress (anywhere on the map) stand at a place that comes from the seed (a separate random stream, so
@@ -903,6 +1152,61 @@ inline void World::generateMap(int map) {
             fortTx = x, fortTy = y;
             break;
         }
+    }
+
+    // ------------------------------------------------------------ 2d. where the mountain's landmarks stand (v2)
+    // The Echo Cave (north half) and the Abandoned Mine (south half) stand where the seed puts them, from a separate random stream (the Summit Cairn: see above).
+    // The caves are each dealt the best of 80 candidate spots: far enough from the hub, from the summit, from each other and from the edge, on the least cliff (the clearing around a landmark
+    // eats into the massifs, so open ground is spared) plus a roll that spreads them out. Where nothing passes they stand where they always stood.
+    // GEN_FIXED_LANDMARKS keeps the old places for every seed.
+    int echoTx = 130, echoTy = 40, mineTx = 130, mineTy = 128;  // (the summit's place is chosen above, before the ground)
+    int towerTx = 84, towerTy = 60, circleTx = 84, circleTy = 112;  // the Watchtower and the Stone Circle (fixed places for GEN_FIXED_LANDMARKS)
+    bool towerOk = mv2, circleOk = mv2;
+    if (mv2 && !(genOff & GEN_FIXED_LANDMARKS)) {
+        Rng lr(seed * 2246822519u + 0x4C1Du);
+        auto cliffIn = [&](int x0, int y0, int x1, int y1) {
+            int c = 0;
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++) c += inMap(x, y) && tile[y][x] == T_CLIFF;
+            return c;
+        };
+        auto apart = [](int ax, int ay, int bx, int by, float d) { return hypotf((float)(ax - bx), (float)(ay - by)) >= d; };
+        std::vector<std::pair<int, int>> placed{{summitTx, summitTy}};  // the landmarks dealt so far
+        auto deal = [&](int xa, int xb, int ya, int yb, int rad, int& ox, int& oy) {
+            float bestScore = -1e30f;
+            for (int i = 0; i < 80; i++) {
+                const int x = lr.irange(xa, xb), y = lr.irange(ya, yb);
+                const float roll = lr.f() * 18.f;
+                bool ok = apart(x, y, MD.hubTx, MD.hubTy, 40.f);
+                for (const auto& q : placed) ok = ok && apart(x, y, q.first, q.second, 56.f);
+                if (!ok) continue;
+                const float score = roll - 0.12f * cliffIn(x - rad, y - rad, x + rad, y + rad);
+                if (score > bestScore) bestScore = score, ox = x, oy = y;
+            }
+            placed.push_back({ox, oy});
+        };
+        deal(96, 160, 22, 62, 9, echoTx, echoTy);
+        deal(96, 160, 106, 146, 9, mineTx, mineTy);
+        // the Watchtower stands up in the crags (a lot of cliff close by is a plus: it is a lookout) and the Stone Circle on the high shoulders, both well clear of the
+        // other landmarks and of the hub; where no spot passes the landmark is left out
+        auto dealHigh = [&](int xa, int xb, int ya, int yb, float altLo, float altHi, float cliffW, int& ox, int& oy, bool& ok) {
+            float bestScore = -1e30f;
+            ok = false;
+            for (int i = 0; i < 600 && (i < 300 || !ok); i++) {  // (the second 300 draws only when the first found nothing: with the altitude sliders pushed far the window may be empty, and then any altitude will do)
+                const int x = lr.irange(xa, xb), y = lr.irange(ya, yb);
+                const float roll = lr.f() * 6.f, alt = mountainZone(x, y).alt;
+                const bool relaxed = i >= 300;
+                if ((!relaxed && (alt < altLo || alt > altHi)) || !apart(x, y, MD.hubTx, MD.hubTy, 40.f)) continue;
+                bool far = true;
+                for (const auto& q : placed) far = far && apart(x, y, q.first, q.second, 44.f);
+                if (!far) continue;
+                const float score = roll + cliffW * (float)std::min(24, cliffIn(x - 9, y - 9, x + 9, y + 9));
+                if (score > bestScore) bestScore = score, ox = x, oy = y, ok = true;
+            }
+            if (ok) placed.push_back({ox, oy});
+        };
+        dealHigh(56, 150, 28, 140, 0.50f, 0.85f, 0.25f, towerTx, towerTy, towerOk);
+        dealHigh(50, 150, 28, 140, 0.40f, 0.75f, -0.15f, circleTx, circleTy, circleOk);
     }
 
     // ------------------------------------------------------------ 2c. where the desert's landmarks stand
@@ -1087,8 +1391,167 @@ inline void World::generateMap(int map) {
         lanterns.push_back({hx * TS + 8.f + 14, (hy - 2) * TS - 18.f, 0.8f});
         addP(P_LOG, hx - 6, hy + 1);
         addP(P_DEADTREE0, hx + 7, hy - 3);
+        // where the witch tree and the sunken graves stand. v2 (and not GEN_FIXED_LANDMARKS): the seed deals them out (a separate random stream, so nothing else
+        // moves with it). The witch tree wants the hummock forest, the graves a lagoon shore; both clear of the map's edge, the hub and each other, and each is
+        // the best of 300 candidates (the score is the country plus a roll, which spreads them over the map). Where no place passes: the old spots.
+        const int DX[4] = {1, -1, 0, 0}, DY[4] = {0, 0, 1, -1};
+        int wx = 50, wy = 110, gx = 190, gy = 120, ex = 0, ey = 0, dx0 = 0, dy0 = 0, cpx = 0, cpy = 0, pkx = 0, pky = 0, pkd = 1, lgx = 0, lgy = 0, isx = 0, isy = 0, isd = 0, isL = 0;
+        bool gotE = false, gotD = false, gotC = false, gotP = false, gotL = false, gotI = false;
+        if (wv2 && !(genOff & GEN_FIXED_LANDMARKS)) {
+            Rng lr(seed * 2654435761u + 0x5A3Bu);
+            auto count = [&](int cx, int cy, int rad, uint8_t t) {
+                int n = 0;
+                for (int y = cy - rad; y <= cy + rad; y++)
+                    for (int x = cx - rad; x <= cx + rad; x++) n += inMap(x, y) && tile[y][x] == t;
+                return n;
+            };
+            auto farOk = [&](int x, int y, int px, int py, float d) { return hypotf((float)(x - px), (float)(y - py)) >= d; };
+            bool gotW = false, gotG = false;
+            float bestW = -1e9f;
+            for (int i = 0; i < 300; i++) {
+                const int x = lr.irange(22, MW - 23), y = lr.irange(24, MH - 20);
+                if (!farOk(x, y, MD.hubTx, MD.hubTy, 40.f) || tile[y][x] == T_BOG || count(x, y, 3, T_BOG) > 0) continue;
+                const float sc = 3.f * swampZone(x, y).forest + (count(x, y, 9, T_BOG) >= 10 ? 1.f : 0.f) + lr.range(0.f, 0.9f);
+                if (sc > bestW) bestW = sc, wx = x, wy = y, gotW = true;
+            }
+            if (!gotW) wx = 50, wy = 110;
+            float bestG = -1e9f;
+            for (int i = 0; i < 300; i++) {
+                const int x = lr.irange(22, MW - 23), y = lr.irange(24, MH - 20);
+                if (!farOk(x, y, MD.hubTx, MD.hubTy, 40.f) || !farOk(x, y, wx, wy, 50.f) || tile[y][x] == T_BOG) continue;
+                const int bog = count(x, y, 10, T_BOG);
+                if (bog < 12) continue;  // a lagoon shore: some deep water close by
+                const float sc = std::min(bog, 90) / 90.f + lr.range(0.f, 0.9f);
+                if (sc > bestG) bestG = sc, gx = x, gy = y, gotG = true;
+            }
+            if (!gotG) {
+                gx = 190, gy = 120;
+                if (!farOk(gx, gy, wx, wy, 30.f)) gx = 60, gy = 120;
+            }
+            // the Elder Cypress: the deepest hummock forest, on dry ground, clear of the other landmarks; the gator den: a lagoon shore with room for a wallow.
+            // (Each is the best of 300 candidates; where none passes there is no such landmark on this seed.)
+            float bestE = -1e9f;
+            for (int i = 0; i < 300; i++) {
+                const int x = lr.irange(26, MW - 27), y = lr.irange(28, MH - 24);
+                if (!farOk(x, y, MD.hubTx, MD.hubTy, 45.f) || !farOk(x, y, wx, wy, 40.f) || !farOk(x, y, gx, gy, 40.f)) continue;
+                if (tile[y][x] == T_BOG || tile[y][x] == T_MURK || count(x, y, 5, T_BOG) > 0 || count(x, y, 4, T_MURK) > 6) continue;
+                const float sc = 3.f * swampZone(x, y).forest + lr.range(0.f, 0.9f);
+                if (sc > bestE) bestE = sc, ex = x, ey = y, gotE = true;
+            }
+            float bestD = -1e9f;
+            for (int i = 0; i < 300; i++) {
+                const int x = lr.irange(26, MW - 27), y = lr.irange(28, MH - 24);
+                if (!farOk(x, y, MD.hubTx, MD.hubTy, 50.f) || !farOk(x, y, wx, wy, 40.f) || !farOk(x, y, gx, gy, 45.f) || (gotE && !farOk(x, y, ex, ey, 45.f))) continue;
+                if (tile[y][x] == T_BOG || tile[y][x] == T_MURK) continue;
+                const int bog = count(x, y, 9, T_BOG), dry = count(x, y, 3, T_MUD) + count(x, y, 3, T_DARK) + count(x, y, 3, T_DIRT);
+                if (bog < 14 || dry < 20) continue;  // water near, and ground to stand a nest and a lair on
+                const float sc = std::min(bog, 70) / 70.f + lr.range(0.f, 0.9f);
+                if (sc > bestD) bestD = sc, dx0 = x, dy0 = y, gotD = true;
+            }
+            // the drowned chapel: dry ground on a lagoon shore, room round it for a flooded nave and a yard; the Trapper's dock: a dry shore tile with open water for eight tiles
+            // east or west of it (three rows wide) and dry ground behind it for the shed. (Each is the best candidate; where none passes the seed has no such landmark.)
+            auto clearOf = [&](int x, int y, float d) {
+                return farOk(x, y, MD.hubTx, MD.hubTy, 45.f) && farOk(x, y, wx, wy, d) && farOk(x, y, gx, gy, d) && (!gotE || farOk(x, y, ex, ey, d)) && (!gotD || farOk(x, y, dx0, dy0, d));
+            };
+            auto dryT = [&](int x, int y) { return inMap(x, y) && (tile[y][x] == T_MUD || tile[y][x] == T_DARK || tile[y][x] == T_DIRT); };
+            float bestC = -1e9f;
+            for (int i = 0; i < 300; i++) {
+                const int x = lr.irange(26, MW - 27), y = lr.irange(28, MH - 24);
+                if (!clearOf(x, y, 40.f) || !dryT(x, y)) continue;
+                const int bog = count(x, y, 9, T_BOG), dry = count(x, y, 4, T_MUD) + count(x, y, 4, T_DARK) + count(x, y, 4, T_DIRT);
+                if (bog < 10 || dry < 45 || count(x, y, 2, T_BOG) > 0) continue;
+                const float sc = std::min(bog, 60) / 60.f + lr.range(0.f, 0.9f);
+                if (sc > bestC) bestC = sc, cpx = x, cpy = y, gotC = true;
+            }
+            // a seed whose 300 random tries found no shore does not lose its chapel: a plain scan of the whole map, with the rules relaxed a step at a time (a smaller
+            // margin round it, less water in sight, less room), takes the best shore left (no random numbers are drawn, so no other landmark of any seed moves)
+            if (!gotC) {
+                static const struct { int bog, dry; float apart; } STEP[3] = {{10, 45, 40.f}, {6, 36, 34.f}, {3, 30, 30.f}};
+                for (int st = 0; st < 3 && !gotC; st++) {
+                    float best = -1e9f;
+                    for (int y = 28; y < MH - 24; y++)
+                        for (int x = 26; x < MW - 27; x++) {
+                            if (!dryT(x, y) || !clearOf(x, y, STEP[st].apart) || count(x, y, 2, T_BOG) > 0) continue;
+                            const int bog = count(x, y, 9, T_BOG), dry = count(x, y, 4, T_MUD) + count(x, y, 4, T_DARK) + count(x, y, 4, T_DIRT);
+                            if (bog < STEP[st].bog || dry < STEP[st].dry) continue;
+                            const float sc = std::min(bog, 60) / 60.f;
+                            if (sc > best) best = sc, cpx = x, cpy = y, gotC = true;
+                        }
+                }
+            }
+            float bestP = -1e9f;
+            for (int y = 30; y < MH - 26; y++)
+                for (int x = 30; x < MW - 31; x++) {
+                    if (!dryT(x, y) || !clearOf(x, y, 38.f) || (gotC && !farOk(x, y, cpx, cpy, 38.f))) continue;
+                    for (int d = -1; d <= 1; d += 2) {
+                        bool ok = true;
+                        for (int i = 1; i <= 8 && ok; i++)
+                            for (int j = -1; j <= 1 && ok; j++) {
+                                const int tx = x + d * i, ty = y + j;
+                                ok = inMap(tx, ty) && (tile[ty][tx] == T_MURK || tile[ty][tx] == T_BOG) && K(tx, ty) == 0;
+                            }
+                        if (!ok) continue;
+                        int dryBack = 0;
+                        for (int i = 1; i <= 7; i++) dryBack += dryT(x - d * i, y) && dryT(x - d * i, y - 1);
+                        if (dryBack < 6) continue;
+                        const float sc = std::min(count(x + d * 5, y, 8, T_BOG), 80) / 80.f + lr.range(0.f, 0.9f);
+                        if (sc > bestP) bestP = sc, pkx = x, pky = y, pkd = d, gotP = true;
+                    }
+                }
+            // the wisp glade: a clearing of dry forest floor away from any water, the best of 300 by how deep in the wooded country it lies; the herb island: a spot in the
+            // open lagoon with a straight line of at most twelve wet tiles to the nearest dry ground (the causeway of planks goes along it)
+            auto farAll = [&](int x, int y, float d) {
+                return clearOf(x, y, d) && (!gotC || farOk(x, y, cpx, cpy, d)) && (!gotP || farOk(x, y, pkx, pky, d));
+            };
+            float bestL = -1e9f;
+            for (int i = 0; i < 300; i++) {
+                const int x = lr.irange(26, MW - 27), y = lr.irange(28, MH - 24);
+                if (!dryT(x, y) || !farAll(x, y, 36.f) || count(x, y, 6, T_BOG) > 0 || count(x, y, 6, T_MURK) > 6) continue;
+                const float sc = std::min(count(x, y, 8, T_DARK), 100) / 100.f + lr.range(0.f, 0.9f);
+                if (sc > bestL) bestL = sc, lgx = x, lgy = y, gotL = true;
+            }
+            // (only in a big lagoon, so that the island and its causeway never take the map's biggest lagoon under 600 tiles)
+            std::vector<int> bogLab((size_t)MW * MH, -1), bogSize;
+            for (int y0 = 0; y0 < MH; y0++)
+                for (int x0 = 0; x0 < MW; x0++) {
+                    if (tile[y0][x0] != T_BOG || bogLab[(size_t)y0 * MW + x0] >= 0) continue;
+                    const int id = (int)bogSize.size();
+                    int n = 0;
+                    std::vector<int> st{y0 * MW + x0};
+                    bogLab[(size_t)y0 * MW + x0] = id;
+                    while (!st.empty()) {
+                        const int c = st.back();
+                        st.pop_back();
+                        n++;
+                        const int cx = c % MW, cy = c / MW;
+                        for (int d = 0; d < 4; d++) {
+                            const int nx = cx + DX[d], ny = cy + DY[d];
+                            if (!inMap(nx, ny) || tile[ny][nx] != T_BOG || bogLab[(size_t)ny * MW + nx] >= 0) continue;
+                            bogLab[(size_t)ny * MW + nx] = id;
+                            st.push_back(ny * MW + nx);
+                        }
+                    }
+                    bogSize.push_back(n);
+                }
+            float bestI = -1e9f;
+            for (int i = 0; i < 900; i++) {
+                const int x = lr.irange(26, MW - 27), y = lr.irange(28, MH - 24);
+                if (tile[y][x] != T_BOG || !farAll(x, y, 32.f) || (gotL && !farOk(x, y, lgx, lgy, 32.f)) || count(x, y, 5, T_BOG) < 80 || bogSize[bogLab[(size_t)y * MW + x]] < 1100) continue;
+                for (int d = 0; d < 4; d++) {
+                    int L = 0;
+                    for (int k = 4; k <= 13; k++) {
+                        const int tx = x + DX[d] * k, ty = y + DY[d] * k;
+                        if (!inMap(tx, ty)) break;
+                        if (dryT(tx, ty) && K(tx, ty) == 0) { L = k; break; }
+                        if (tile[ty][tx] != T_BOG && tile[ty][tx] != T_MURK) break;
+                    }
+                    if (L < 6) continue;
+                    const float sc = -0.1f * L + lr.range(0.f, 0.9f);
+                    if (sc > bestI) bestI = sc, isx = x, isy = y, isd = d, isL = L, gotI = true;
+                }
+            }
+        }
         // witch tree
-        const int wx = 50, wy = 110;
         addLandmark("WITCH TREE", B_SWAMP, wx, wy + 3);
         clearDisc(wx, wy, 6, 2);
         props.push_back({P_WITCHTREE, wx * TS + 8.f, wy * TS + 15.f, 0});
@@ -1096,13 +1559,298 @@ inline void World::generateMap(int map) {
             for (int j = 0; j <= 1; j++) holdSolid(wx + i, wy - j);
         for (int i = 0; i < 4; i++) addDecor(D_SKULL, (wx + r.range(-4, 4)) * TS + 8, (wy + r.range(1, 4)) * TS + 8);
         // sunken graves
-        const int gx = 190, gy = 120;
         addLandmark("SUNKEN GRAVES", B_SWAMP, gx, gy);
         clearDisc(gx, gy, 7, 2);
         for (int row = 0; row < 2; row++)
             for (int c = 0; c < 4; c++) addP(P_GRAVE, gx - 4 + c * 2 + (row ? 1 : 0), gy - 1 + row * 3);
-        spur((float)wx, (float)(wy + 3), 3, 1);
-        spur((float)gx, (float)gy, 4, 2);
+        // the Elder Cypress: a huge hollow tree with a camp in its hollow (a checkpoint, like the other biomes' camps)
+        if (gotE) {
+            addLandmark("ELDER CYPRESS", B_SWAMP, ex, ey + 2);
+            clearDisc(ex, ey, 7, 2);
+            props.push_back({P_ELDERCYPRESS, ex * TS + 8.f, ey * TS + 15.f, 0});
+            for (int i = -1; i <= 1; i++) holdSolid(ex + i, ey);  // the trunk (its roots are walked over)
+            holdSolid(ex - 2, ey); holdSolid(ex + 2, ey);
+            props.push_back({P_CAMPFIRE, ex * TS + 8.f, (ey + 2) * TS + 13.f, (float)this->camps.size()});  // the fire in front of the hollow
+            this->camps.push_back({ex * TS + 8.f, (ey + 2) * TS + 13.f, false, false});
+            holdSolid(ex, ey + 2);
+            props.push_back({P_CAMPTENT, (float)((ex - 2) * TS), (ey + 1) * TS + 15.f, (float)((int)this->camps.size() & 1)});  // the camp's tent, a little to the north-west of the fire like the other camps'
+            holdSolid(ex - 3, ey + 1); holdSolid(ex - 2, ey + 1);
+            if (tune.wCypress > 0.f)  // (the knees are cypress knees: the cypress setting at 0 takes them away with the rest)
+                for (int i = 0; i < 5; i++) addDecor(D_CYPKNEE0 + i % 3, (ex + r.range(-5, 5)) * TS + 8, (ey + r.range(1, 4)) * TS + 12);
+        }
+        // the gator den: a nest mound on a lagoon shore, a wallow dug beside it (a small pool the mud slide runs into) and the boss's lair in front of it
+        if (gotD) {
+            addLandmark("GATOR DEN", B_SWAMP, dx0, dy0 + 2);
+            for (int y = dy0 - 7; y <= dy0 + 13; y++)  // the boss's arena: nothing else is set down in it and old solids go (cleared first: the nest mound below blocks again). The lagoon's water stays as it is.
+                for (int x = dx0 - 7; x <= dx0 + 13; x++) {
+                    if (!inMap(x, y) || inRing(x, y) || K(x, y) == 1 || hypotf(x - (dx0 + 3.f), y - (dy0 + 3.f)) > 9.5f) continue;
+                    if (K(x, y) < 2) K(x, y) = 2;
+                    if (tile[y][x] == T_CLIFF) tile[y][x] = baseGround(biome[y][x]);
+                    if (!tileSolid(tile[y][x])) solid[y][x] = false;
+                }
+            clearDisc(dx0, dy0 + 1, 6, 2);
+            props.push_back({P_GATORDEN, dx0 * TS + 8.f, dy0 * TS + 15.f + 8.f, 0});
+            for (int i = -2; i <= 2; i++)
+                for (int j = -1; j <= 0; j++) holdSolid(dx0 + i, dy0 + j);  // the nest mound
+            for (int y = dy0 - 1; y <= dy0 + 7; y++)  // the wallow: a pool of murk with a ragged edge, to the lower right (wide enough for the boss to dive in)
+                for (int x = dx0 + 2; x <= dx0 + 12; x++) {
+                    const float nx = (x - (dx0 + 7.f)) / 5.0f, ny = (y - (dy0 + 3.5f)) / 3.1f;
+                    if (!inMap(x, y) || K(x, y) == 1 || K(x, y) == 3 || nx * nx + ny * ny + 0.3f * wMeander.GetNoise(x * 2.1f, y * 2.1f) > 1.f) continue;
+                    const float ox = (x - (dx0 + 7.f)) / 4.2f, oy = (y - (dy0 + 3.5f)) / 2.6f;  // the wallow's old outline: the wider pool takes no more of the lagoon than that
+                    if (tileSolid(tile[y][x]) && ox * ox + oy * oy + 0.3f * wMeander.GetNoise(x * 2.1f, y * 2.1f) > 1.f) continue;
+                    tile[y][x] = T_MURK;
+                    solid[y][x] = false;
+                }
+            lairX = dx0 * TS + 8.f;
+            lairY = (dy0 + 3) * TS + 8.f;
+            for (int i = -1; i <= 1; i++)
+                for (int j = -1; j <= 1; j++) {  // the lair stands on open dry ground (the boss would be wedged in otherwise)
+                    const int x = dx0 + i, y = dy0 + 3 + j;
+                    if (!inMap(x, y)) continue;
+                    if (tile[y][x] == T_MURK || tile[y][x] == T_BOG) tile[y][x] = T_MUD;
+                    solid[y][x] = false;
+                }
+            for (int i = 0; i < 6; i++) addDecor(D_SKULL, (dx0 + r.range(-5, 5)) * TS + 8, (dy0 + r.range(2, 5)) * TS + 8);
+            {   // the arena: a ring of reeds, cypress knees, stumps and skulls round the yard with one way in (towards the hub), three dry hummocks in the pool,
+                // and fallen logs to take cover behind (they block the boss's shots). The ring blocks nothing: the boss's leash is the edge of the arena.
+                const float acx = dx0 + 3.f, acy = dy0 + 3.f, AR = 9.5f;
+                arenaX = acx * TS + 8.f; arenaY = acy * TS + 8.f; arenaR = AR * TS;
+                static const int HUM[3][2] = {{5, 3}, {8, 1}, {9, 5}};  // 2x2 islands of dry mud in the pool
+                for (const auto& h : HUM)
+                    for (int j = 0; j < 2; j++)
+                        for (int i = 0; i < 2; i++) {
+                            const int x = dx0 + h[0] + i, y = dy0 + h[1] + j;
+                            if (inMap(x, y) && tile[y][x] == T_MURK) tile[y][x] = T_MUD;
+                        }
+                auto freeTile = [&](int x, int y) { return inMap(x, y) && !solid[y][x] && K(x, y) != 3 && tile[y][x] != T_MURK && !tileSolid(tile[y][x]); };
+                static const int LG[5][2] = {{-6, 1}, {-3, 6}, {1, -5}, {8, 6}, {-5, -4}};  // relative to the middle of the arena
+                int logs = 0;
+                for (const auto& l : LG) {
+                    const int x = (int)acx + l[0], y = (int)acy + l[1];
+                    if (logs < 4 && freeTile(x, y) && hypotf((float)(x - dx0), (float)(y - (dy0 + 3))) > 2.6f && !(y <= dy0 + 1 && abs(x - dx0) <= 3)) { addP(P_LOG, x, y); logs++; }
+                }
+                const float ent = atan2f((float)MD.hubTy - acy, (float)MD.hubTx - acx);  // the way in faces the hub
+                for (int i = 0; i < 96; i++) {
+                    const float ang = i * 6.2832f / 96.f;
+                    if (fabsf(remainderf(ang - ent, 6.2832f)) < 0.2f) continue;
+                    const float rr = AR + r.range(-0.5f, 0.6f);
+                    const float fx = acx + cosf(ang) * rr, fy = acy + sinf(ang) * rr;
+                    const int x = (int)roundf(fx), y = (int)roundf(fy);
+                    if (!inMap(x, y) || tileSolid(tile[y][x])) continue;
+                    const float pick = r.f();
+                    addDecor(pick < 0.62f ? (i & 1 ? D_REEDS1 : D_REEDS0) : pick < 0.87f ? D_STUMP : D_SKULL, fx * TS + 8.f, fy * TS + 14.f);
+                }
+                for (int i = 0; i < 13; i++) {  // dead trees round the ring (solid, with gaps between them: a ring you can see, not a wall)
+                    const float ang = ent + 0.45f + i * (6.2832f - 0.9f) / 12.f + r.range(-0.1f, 0.1f);
+                    const int x = (int)roundf(acx + cosf(ang) * (AR + 0.4f)), y = (int)roundf(acy + sinf(ang) * (AR + 0.4f));
+                    if (freeTile(x, y)) addP(i & 1 ? P_DEADTREE1 : P_DEADTREE0, x, y);
+                }
+                for (int sd = -1; sd <= 1; sd += 2) {  // two dead trees stand either side of the way in
+                    const float ang = ent + sd * 0.27f;
+                    const int x = (int)roundf(acx + cosf(ang) * AR), y = (int)roundf(acy + sinf(ang) * AR);
+                    if (freeTile(x, y)) addP(sd < 0 ? P_DEADTREE0 : P_DEADTREE1, x, y);
+                }
+            }
+        }
+        // the drowned chapel: a roofless stone chapel on the shore, its nave flooded (a pool of murk in front of the door, a yard of old graves behind it to the south)
+        if (gotC) {
+            addLandmark("DROWNED CHAPEL", B_SWAMP, cpx, cpy + 6);
+            clearDisc(cpx, cpy + 2, CH_SMALL ? 7.5f : 9.f, 2);
+            props.push_back({P_DROWNEDCHAPEL, cpx * TS + 8.f, cpy * TS + 15.f, 0});
+            for (int j = -1; j <= 0; j++)
+                for (int i = CH_SMALL ? -2 : -3; i <= (CH_SMALL ? 3 : 4); i++) holdSolid(cpx + i, cpy + j);  // the walls and the tower (the door is a flooded dark)
+            for (int y = cpy + 2; y <= cpy + 5; y++)  // the flooded front (below the wall's skirt): a pool of murk with a ragged edge
+                for (int x = cpx - (CH_SMALL ? 6 : 7); x <= cpx + (CH_SMALL ? 6 : 7); x++) {
+                    // a lens, not a box: pointed at the ends, one row shorter at the top and the bottom, and its line wanders by more than a tile (two octaves of noise)
+                    const float nx = (x - cpx) / (CH_SMALL ? 5.9f : 7.0f), ny = (y - (cpy + (CH_SMALL ? 3.5f : 3.7f))) / (CH_SMALL ? 2.0f : 2.3f);
+                    const float wob = 0.30f * wMeander.GetNoise(x * 2.3f, y * 2.3f) + 0.22f * wMeander.GetNoise(x * 0.9f + 40.f, y * 1.1f - 15.f);
+                    if (!inMap(x, y) || K(x, y) == 1 || K(x, y) == 3 || nx * nx + ny * ny + wob > 1.f) continue;
+                    tile[y][x] = T_MURK;
+                    solid[y][x] = false;
+                }
+            if (CH_SMALL) { addP(P_GRAVE, cpx - 5, cpy + 5); addP(P_GRAVE, cpx + 5, cpy + 5); addP(P_GRAVE, cpx - 3, cpy + 6); addP(P_GRAVE, cpx + 3, cpy + 6); }
+            else { addP(P_GRAVE, cpx - 6, cpy + 5); addP(P_GRAVE, cpx + 6, cpy + 5); addP(P_GRAVE, cpx - 3, cpy + 7); addP(P_GRAVE, cpx + 3, cpy + 7); }
+            for (int i = 0; i < 3; i++) addDecor(D_SKULL, (cpx + r.range(-5, 5)) * TS + 8, (cpy + r.range(5, 8)) * TS + 8);
+        }
+        // the Trapper's dock: a pier eight tiles out over the lagoon (laid as a boardwalk once the swamp's boardwalks are settled) with a three-tile platform at its end and a lantern,
+        // a punt moored beside it, and on the shore the trapper's shed
+        int shedX = 0;
+        if (gotP) {
+            shedX = pkx - pkd * 4;
+            addLandmark("TRAPPER'S DOCK", B_SWAMP, pkx - pkd * 2, pky + 3);
+            clearDisc(shedX, pky, CH_SMALL ? 4.f : 5.f, 2);
+            clearDisc(pkx, pky, 1.5f, 2);
+            props.push_back({P_TRAPPERSHED, shedX * TS + 8.f, pky * TS + 15.f, 0});
+            for (int j = -1; j <= 0; j++)
+                for (int i = -2; i <= 2; i++) holdSolid(shedX + i, pky + j);
+            if (!CH_SMALL) holdSolid(shedX + 3, pky);  // the barrels (inside the smaller shed's width)
+            lanterns.push_back({shedX * TS + 8.f + (CH_SMALL ? 23.f : 34.f), pky * TS + (CH_SMALL ? -5.f : -15.f), 0.8f});  // (the lantern hangs at the shed's right front)
+            props.push_back({P_PUNT, (pkx + pkd * 3) * TS + 8.f, (pky + 1) * TS + 12.f, (float)(hash2(pkx, pky, 4417u) & 255u) * 0.0245f});
+            for (int i = 2; i <= 4; i++) holdSolid(pkx + pkd * i, pky + 1);
+            lanterns.push_back({(pkx + pkd * 8) * TS + 8.f, pky * TS - 3.f, 0.9f});
+            for (int i = 1; i <= 8; i++) {
+                for (int j = (i >= 6 ? -1 : 0); j <= (i >= 6 ? 1 : 0); j++) {
+                    pierTiles.push_back((pky + j) * MW + pkx + pkd * i);
+                    if (K(pkx + pkd * i, pky + j) < 2) K(pkx + pkd * i, pky + j) = 2;  // (nothing else grows or is set down on it)
+                }
+            }
+            for (int i = 0; i <= 6; i++)  // and keep the water round the punt open: no cypress grows over the boat (their crowns are wide)
+                for (int j = -2; j <= 4; j++)
+                    if (inMap(pkx + pkd * i, pky + j) && K(pkx + pkd * i, pky + j) < 2) K(pkx + pkd * i, pky + j) = 2;
+        }
+        // the wisp glade: a clearing round a rune stone, a ring of luminous toadstools; wisps drift over it (drawn live, see Game::render) and a cold light stands on the stone at night
+        Rng ir((uint32_t)(S * 2246822519u + 0x15A9u));  // (its own stream: nothing else on the map shifts because of the glade or the island)
+        auto dryT2 = [&](int x, int y) { return inMap(x, y) && (tile[y][x] == T_MUD || tile[y][x] == T_DARK || tile[y][x] == T_DIRT); };
+        if (gotL) {
+            addLandmark("WISP GLADE", B_SWAMP, lgx, lgy + 2);
+            clearDisc(lgx, lgy, 6.5f, 2);
+            props.push_back({P_WISPSTONE, lgx * TS + 8.f, lgy * TS + 14.f, 0});
+            holdSolid(lgx, lgy);
+            gladeX = lgx * TS + 8.f;
+            gladeY = lgy * TS + 8.f;
+            const int caps = 7;
+            for (int i = 0; i < caps; i++) {
+                const float a = (i + ir.range(-0.25f, 0.25f)) * 6.2832f / caps, rad = CH_SMALL ? ir.range(2.6f, 3.6f) : ir.range(3.1f, 4.4f);
+                const int tx = (int)lroundf(lgx + cosf(a) * rad), ty = (int)lroundf(lgy + sinf(a) * rad * 0.85f);
+                if (!dryT2(tx, ty) || (tx == lgx && ty == lgy)) continue;
+                const float px = tx * TS + 8.f + ir.range(-3.f, 3.f), py = ty * TS + 13.f;
+                props.push_back({P_GLOWCAP, px, py, (float)(ir.next() & 3u)});
+                glowCaps.push_back({px, py - (CH_SMALL ? 8.f : 12.f), 1.f});
+            }
+            for (int i = 0; i < 8; i++) {
+                const float a = ir.range(0.f, 6.2832f), rad = ir.range(1.5f, 5.5f);
+                const int tx = (int)lroundf(lgx + cosf(a) * rad), ty = (int)lroundf(lgy + sinf(a) * rad);
+                if (dryT2(tx, ty)) decor.push_back({i < 5 ? D_MUSHROOM : D_VIOLET, tx * TS + 8.f + ir.range(-4.f, 4.f), ty * TS + 9.f + ir.range(-3.f, 3.f), ir.f() * 6.28f});
+            }
+        }
+        // the herb island: a ragged island of dry mud in the middle of a lagoon, thick with the swamp's herbs, reached along a causeway of planks (laid with the dock's pier)
+        if (gotI) {
+            addLandmark("HERB ISLAND", B_SWAMP, isx, isy);
+            for (int dy = -5; dy <= 5; dy++)
+                for (int dx = -5; dx <= 5; dx++) {
+                    const int x = isx + dx, y = isy + dy;
+                    if (!inMap(x, y)) continue;
+                    const float rr = hypotf((float)dx, (float)dy), edge = 4.f + 0.7f * wMeander.GetNoise(x * 2.7f, y * 2.7f);
+                    if (rr > edge) continue;
+                    tile[y][x] = rr < 1.8f ? T_DARK : T_MUD;
+                    solid[y][x] = false;
+                    if (K(x, y) < 2) K(x, y) = 2;
+                }
+            for (int k = 3; k < isL; k++) {  // the causeway: every wet tile between the island and the dry ground (the island's own edge is already ground)
+                const int x = isx + DX[isd] * k, y = isy + DY[isd] * k;
+                if (tile[y][x] == T_MUD || tile[y][x] == T_DARK) continue;
+                pierTiles.push_back(y * MW + x);
+                if (K(x, y) < 2) K(x, y) = 2;
+            }
+            std::vector<std::pair<int, int>> inner;
+            for (int dy = -3; dy <= 3; dy++)
+                for (int dx = -3; dx <= 3; dx++)
+                    if (hypotf((float)dx, (float)dy) <= 2.7f && (tile[isy + dy][isx + dx] == T_MUD || tile[isy + dy][isx + dx] == T_DARK)) inner.push_back({isx + dx, isy + dy});
+            for (size_t i = inner.size(); i > 1; i--) std::swap(inner[i - 1], inner[ir.next() % i]);
+            const int kinds[11] = {RN_BOGWORT, RN_BOGWORT, RN_BOGWORT, RN_BOGWORT, RN_BOGWORT, RN_NIGHTSHADE, RN_NIGHTSHADE, RN_NIGHTSHADE, RN_AMBER, RN_BOGWORT, RN_NIGHTSHADE};
+            for (int i = 0; i < 11 && i < (int)inner.size(); i++)
+                nodes.push_back({kinds[i], inner[i].first * TS + 8.f + ir.range(-3.f, 3.f), inner[i].second * TS + 12.f + ir.range(-1.f, 2.f), ir.f() * 6.28f});
+            for (int i = 0; i < 10; i++) {  // violets and poppies through the herbs, reeds round the water's edge
+                const float a = ir.range(0.f, 6.2832f), rad = ir.range(0.5f, 3.6f);
+                const int tx = (int)lroundf(isx + cosf(a) * rad), ty = (int)lroundf(isy + sinf(a) * rad);
+                if (inMap(tx, ty)) decor.push_back({i < 6 ? D_VIOLET : i < 8 ? D_POPPY : D_MUSHROOM, tx * TS + 8.f + ir.range(-4.f, 4.f), ty * TS + 9.f + ir.range(-3.f, 3.f), ir.f() * 6.28f});
+            }
+            for (int i = 0; i < 6; i++) {
+                const float a = i * 1.047f + ir.range(-0.3f, 0.3f), rad = ir.range(3.3f, 4.4f);
+                const int tx = (int)lroundf(isx + cosf(a) * rad), ty = (int)lroundf(isy + sinf(a) * rad);
+                if (inMap(tx, ty)) decor.push_back({i & 1 ? D_REEDS1 : D_REEDS0, tx * TS + 8.f, ty * TS + 12.f, ir.f() * 6.28f});
+            }
+        }
+        if (!wv2) {
+            spur((float)wx, (float)(wy + 3), 3, 1);
+            spur((float)gx, (float)gy, 4, 2);
+        } else {
+            // v2 trails: a spanning tree over the hub, the witch tree and the graves (each one joined to the nearest on the tree), and every trail is the cheapest way
+            // over the ground: it goes round the lagoons and wades the least murk, and where it has to cross a bog it makes a causeway. It is smoothed, so it winds
+            // instead of stair-stepping, and it likes to run along a trail that is already there.
+            struct Node { float x, y, reach; };
+            std::vector<Node> N = {{(float)hx, (float)hy, 0.f}, {(float)wx, (float)(wy + 3), 3.f}, {(float)gx, (float)gy, 4.f}};
+            if (gotE) N.push_back({(float)ex, (float)(ey + 2), 3.f});
+            if (gotD) N.push_back({(float)dx0, (float)(dy0 + 3), 4.f});
+            if (gotC) N.push_back({(float)cpx, (float)(cpy + 6), 2.f});
+            if (gotP) N.push_back({(float)(pkx - pkd * 2), (float)(pky + 3), 2.f});
+            if (gotL) N.push_back({(float)lgx, (float)(lgy + 3), 3.f});
+            if (gotI) N.push_back({(float)(isx + DX[isd] * isL), (float)(isy + DY[isd] * isL), 1.f});
+            const int nN = (int)N.size();
+            auto route = [&](const Node& A, const Node& B) {
+                const int sx = (int)A.x, sy = (int)A.y, tx = (int)B.x, ty = (int)B.y;
+                std::vector<float> dist((size_t)MW * MH, 1e30f);
+                std::vector<int> from((size_t)MW * MH, -1);
+                typedef std::pair<float, int> QE;
+                std::priority_queue<QE, std::vector<QE>, std::greater<QE>> pq;
+                dist[(size_t)sy * MW + sx] = 0.f;
+                pq.push({0.f, sy * MW + sx});
+                while (!pq.empty()) {
+                    const QE top = pq.top();
+                    pq.pop();
+                    const int c = top.second, cx = c % MW, cy = c / MW;
+                    if (top.first > dist[c]) continue;
+                    if (cx == tx && cy == ty) break;
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++) {
+                            if (!dx && !dy) continue;
+                            const int nx = cx + dx, ny = cy + dy;
+                            if (nx < 4 || ny < 4 || nx >= MW - 4 || ny >= MH - 4) continue;
+                            const uint8_t t = tile[ny][nx];
+                            float w = t == T_BOG ? 24.f : t == T_MURK ? 3.5f : t == T_DARK ? 1.3f : t == T_DIRT || K(nx, ny) == 1 ? 0.35f : 1.f;
+                            if (K(nx, ny) == 3) w = 40.f;
+                            w *= 1.f + 0.25f * wMeander.GetNoise(nx * 1.3f, ny * 1.3f);
+                            if (dx && dy) w *= 1.414f;
+                            const int n = ny * MW + nx;
+                            if (dist[c] + w >= dist[n]) continue;
+                            dist[n] = dist[c] + w;
+                            from[n] = c;
+                            pq.push({dist[n], n});
+                        }
+                }
+                std::vector<std::pair<float, float>> pts;
+                for (int c = ty * MW + tx; c >= 0; c = from[c]) pts.push_back({(float)(c % MW), (float)(c / MW)});
+                if (pts.size() < 4) return;
+                std::reverse(pts.begin(), pts.end());
+                std::vector<std::pair<float, float>> sm(pts.size());
+                for (size_t i = 0; i < pts.size(); i++) {  // a moving average over seven points: the corners round off
+                    float ax = 0.f, ay = 0.f; int n = 0;
+                    for (int k = -3; k <= 3; k++) {
+                        const int j = (int)i + k;
+                        if (j < 0 || j >= (int)pts.size()) continue;
+                        ax += pts[j].first, ay += pts[j].second, n++;
+                    }
+                    sm[i] = {ax / n, ay / n};
+                }
+                for (const auto& q : sm) {
+                    if (hypotf(q.first - A.x, q.second - A.y) < A.reach || hypotf(q.first - B.x, q.second - B.y) < B.reach) continue;
+                    stampBlock((int)q.first, (int)q.second);
+                }
+            };
+            std::vector<char> in((size_t)nN, 0);
+            in[0] = 1;
+            for (int step = 0; step < nN - 1; step++) {
+                float best = 1e9f; int ba = 0, bb = 0;
+                for (int a = 0; a < nN; a++)
+                    for (int b = 0; b < nN; b++)
+                        if (in[a] && !in[b]) {
+                            const float d = hypotf(N[a].x - N[b].x, N[a].y - N[b].y);
+                            if (d < best) best = d, ba = a, bb = b;
+                        }
+                in[bb] = true;
+                route(N[ba], N[bb]);
+            }
+            // the trails may have made dry ground right up to a bog: give it its shallow rim back (never on a trail or a landmark's own ground)
+            for (int y = 1; y < MH - 1; y++)
+                for (int x = 1; x < MW - 1; x++)
+                    if (tile[y][x] == T_BOG) {
+                        const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                        for (auto& d : d4) {
+                            uint8_t& n = tile[y + d[1]][x + d[0]];
+                            if ((n == T_MUD || n == T_DARK) && K(x + d[0], y + d[1]) != 1 && K(x + d[0], y + d[1]) != 3) n = T_MURK;
+                        }
+                    }
+        }
     } else if (map == B_SNOW) {
         const int hx = MD.hubTx, hy = MD.hubTy;
         addLandmark("ICE FISHER'S HUT", B_SNOW, hx, hy + 2);
@@ -1208,22 +1956,712 @@ inline void World::generateMap(int map) {
             if (mine) gate = V2(tx * TS + 8.f, (y1 + 2) * TS + 6.f);  // E here goes down into the Abandoned Mine (delve.hpp)
             addLandmark(name, B_MOUNTAIN, tx, y1 + 2);
             // trail: hub -> a waypoint south of the outcrop -> the cave mouth
-            carveLine((float)hx, (float)hy, (float)tx, (float)(y1 + 5), 1.4f, sk);
+            if (mv2) {
+                const auto from = trailFrom(tx, y1 + 5);
+                const float len = hypotf((float)(tx - from.first), (float)(y1 + 5 - from.second));
+                windTrail((float)from.first, (float)from.second, (float)tx, (float)(y1 + 5), std::min(8.f, 0.1f * len), sk);
+            } else
+                carveLine((float)hx, (float)hy, (float)tx, (float)(y1 + 5), 1.4f, sk);
             carveLine((float)tx, (float)(y1 + 5), (float)tx, (float)(y1 + 1), 0.f, sk);
         };
-        makeCave(130, 40, "ECHO CAVE", 1);
-        makeCave(130, 128, "ABANDONED MINE", 2, true);
+        makeCave(echoTx, echoTy, "ECHO CAVE", 1);
+        makeCave(mineTx, mineTy, "ABANDONED MINE", 2, true);
         // summit cairn
-        const int sx = 30, sy = 84;
+        const int sx = summitTx, sy = summitTy;
         addLandmark("SUMMIT CAIRN", B_MOUNTAIN, sx, sy + 2);
         clearDisc(sx, sy, 5, 2);
-        addP(P_CAIRN, sx, sy);
-        addP(P_BOULDER, sx + 3, sy + 1, 1, 8, 14);
-        addP(P_BOULDER, sx - 3, sy - 1, 1, 8, 14);
-        spur((float)sx, (float)sy, 3, 3);
+        if (mv2) {  // the v2 mountains' summit: a cone of stones with a pole and a flag (art/mountain_landmark_art.hpp), three tiles wide at its foot; snow on it where the snow lies
+            bool snowy = mountainZone(sx, sy).alt > tune.mSnowLine - tune.mSnowPack + 0.02f;
+            for (int dy = -3; dy <= 3 && !snowy; dy++)
+                for (int dx = -3; dx <= 3; dx++) snowy = snowy || tileIs(sx + dx, sy + dy, T_SNOW) || tileIs(sx + dx, sy + dy, T_SNOWP);
+            props.push_back({P_MTSUMMIT, sx * TS + 8.f, sy * TS + 14.f, snowy ? 1.f : 0.f});
+            for (int dx = -1; dx <= 1; dx++) holdSolid(sx + dx, sy);
+            // a windbreak: four boulders in an arc on the west side, the trail side left open
+            for (const auto& o : {std::make_pair(-4, -2), std::make_pair(-5, 1), std::make_pair(4, 2), std::make_pair(3, -3)}) {
+                const int bx = sx + o.first, by = sy + o.second;  // (only on open ground: never on a cliff tile)
+                if (inMap(bx, by) && !inRing(bx, by) && !solid[by][bx] && K(bx, by) <= 2 && !tileSolid(tile[by][bx])) addP(P_BOULDER, bx, by, 1, 8, 14);
+            }
+        } else
+            addP(P_CAIRN, sx, sy);
+        if (!mv2) {
+            addP(P_BOULDER, sx + 3, sy + 1, 1, 8, 14);
+            addP(P_BOULDER, sx - 3, sy - 1, 1, 8, 14);
+        }
+        if (mv2) {  // the summit trail: the longest on the map, and it bends the whole way
+            const auto from = trailFrom(sx, sy);
+            const float dx = sx - (float)from.first, dy = sy - (float)from.second, len = std::max(1.f, sqrtf(dx * dx + dy * dy)), reach = 3.f;
+            windTrail((float)from.first, (float)from.second, sx - dx / len * reach, sy - dy / len * reach, std::min(11.f, std::max(5.f, 0.08f * len)), 3);
+        } else
+            spur((float)sx, (float)sy, 3, 3);
+        // a trail to a new landmark: from the nearest trail, ending `reach` tiles short of the landmark's centre (v2)
+        auto trailTo = [&](int tx, int ty, float reach, int sk) {
+            const auto from = trailFrom(tx, ty);
+            const float dx = tx - (float)from.first, dy = ty - (float)from.second, len = std::max(1.f, sqrtf(dx * dx + dy * dy));
+            windTrail((float)from.first, (float)from.second, tx - dx / len * reach, ty - dy / len * reach, std::min(9.f, std::max(3.f, 0.08f * len)), sk);
+        };
+        if (mv2 && towerOk) {  // the Watchtower: an old lookout on a crag; from the top the peaks spread out on the map (game_logic.cpp), and its beacon burns at night
+            const int wx = towerTx, wy = towerTy;
+            addLandmark("WATCHTOWER", B_MOUNTAIN, wx, wy + 2);
+            clearDisc(wx, wy, 5, 2);
+            bool snowNear = mountainZone(wx, wy).alt > tune.mSnowLine - tune.mSnowPack + 0.02f;  // snow on the tower only where there is snow about
+            for (int dy = -4; dy <= 4 && !snowNear; dy++)
+                for (int dx = -4; dx <= 4; dx++) snowNear = snowNear || tileIs(wx + dx, wy + dy, T_SNOW) || tileIs(wx + dx, wy + dy, T_SNOWP);
+            props.push_back({P_LOOKOUT, wx * TS + 8.f, (wy + 1) * TS + 12.f, snowNear ? 0.f : 1.f});
+            for (int j = 0; j <= 1; j++) holdSolid(wx, wy + j);
+            lanterns.push_back({wx * TS + 8.f, (wy + 1) * TS - 38.f, 1.9f});
+            addP(P_BOULDER, wx + 3, wy + 1, 1, 8, 14);
+            addP(P_BOULDER, wx - 3, wy - 1, 1, 8, 14);
+            trailTo(wx, wy, 3.f, 4);
+        }
+        if (mv2 && circleOk) {  // the Stone Circle: eight standing stones round a flat boulder, on a high shoulder
+            const int cx = circleTx, cy = circleTy;
+            addLandmark("STONE CIRCLE", B_MOUNTAIN, cx, cy + 1);
+            clearDisc(cx, cy, 7, 2);
+            for (int i = 0; i < 8; i++) {
+                const float a = 0.4f + i * 0.7854f;
+                addP(P_STANDING, cx + (int)lroundf(cosf(a) * 4.6f), cy + (int)lroundf(sinf(a) * 3.6f));
+            }
+            addP(P_BOULDER, cx, cy, 1, 8, 14);
+            trailTo(cx, cy, 7.f, 5);
+        }
     }
 
     for (const auto& b : lmBlock) solid[b.second][b.first] = true;  // the trails cut above may have cleared a landmark object: block it again
+
+    // ------------------------------------------------------------ 3a. the mountain's tidy-up (v2)
+    // The ground stage lays the massifs and ridges as noise cuts, which leaves two kinds of litter that the snowfield's tidy-up (5b) already clears:
+    //   stray bits  : a piece of cliff (tiles touching, diagonals included) smaller than 16 tiles is levelled, so no lone rock tile sits in the meadow
+    //   pockets     : a patch of ground walled off by cliff. If the wall is thin (at most 5 tiles on the cheapest way out) a gap is cut through it; a small pocket that
+    //                 cannot be opened cheaply is filled with rock; a big one is opened wherever the wall is thinnest. Nothing but ground the hub can walk to is left.
+    // The cave outcrops (K >= 3), the trails and the edge wall are never touched. Ridges are NOT thinned to a line (the snowfield's are): massifs are meant to be thick.
+    auto tidyMountain = [&]() {
+        const int nb8[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
+        const int nb4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        auto groundNear = [&](int x, int y) { return mtOpen(x, y); };  // what the ground is here when it is not rock (see mtOpen)
+        auto strayBits = [&]() {
+            std::vector<char> seen((size_t)MW * MH, 0);
+            for (int y = 0; y < MH; y++)
+                for (int x = 0; x < MW; x++) {
+                    if (tile[y][x] != T_CLIFF || seen[(size_t)y * MW + x]) continue;
+                    std::vector<int> cells{y * MW + x};
+                    seen[(size_t)y * MW + x] = 1;
+                    bool keepIt = false;
+                    for (size_t h = 0; h < cells.size(); h++) {
+                        const int cx = cells[h] % MW, cy = cells[h] / MW;
+                        keepIt = keepIt || K(cx, cy) >= 3 || K(cx, cy) == 1 || inRing(cx, cy);
+                        for (auto& o : nb8) {
+                            const int nx = cx + o[0], ny = cy + o[1];
+                            if (!inMap(nx, ny) || tile[ny][nx] != T_CLIFF || seen[(size_t)ny * MW + nx]) continue;
+                            seen[(size_t)ny * MW + nx] = 1;
+                            cells.push_back(ny * MW + nx);
+                        }
+                    }
+                    if (cells.size() >= 16 || keepIt) continue;
+                    for (int c : cells) tile[c / MW][c % MW] = groundNear(c % MW, c / MW);
+                }
+        };
+        strayBits();
+        for (int pass = 0; pass < 6; pass++) {
+            auto blocked = [&](int x, int y) { return inRing(x, y) || tileSolid(tile[y][x]); };
+            std::vector<int> reg((size_t)MW * MH, -1), rsz;
+            for (int y = 0; y < MH; y++)
+                for (int x = 0; x < MW; x++) {
+                    if (blocked(x, y) || reg[(size_t)y * MW + x] >= 0) continue;
+                    const int id = (int)rsz.size();
+                    rsz.push_back(0);
+                    std::vector<int> st{y * MW + x};
+                    reg[(size_t)y * MW + x] = id;
+                    while (!st.empty()) {
+                        const int c = st.back();
+                        st.pop_back();
+                        rsz[id]++;
+                        for (auto& o : nb4) {
+                            const int nx = c % MW + o[0], ny = c / MW + o[1];
+                            if (!inMap(nx, ny) || blocked(nx, ny) || reg[(size_t)ny * MW + nx] >= 0) continue;
+                            reg[(size_t)ny * MW + nx] = id;
+                            st.push_back(ny * MW + nx);
+                        }
+                    }
+                }
+            if (!inMap(MD.hubTx, MD.hubTy) || reg[(size_t)MD.hubTy * MW + MD.hubTx] < 0) break;
+            const int mainId = reg[(size_t)MD.hubTy * MW + MD.hubTx];
+            // the pockets, smallest first
+            std::vector<int> pockets;
+            for (int id = 0; id < (int)rsz.size(); id++)
+                if (id != mainId) pockets.push_back(id);
+            if (pockets.empty()) break;
+            std::sort(pockets.begin(), pockets.end(), [&](int a, int b) { return rsz[a] < rsz[b]; });
+            std::vector<std::vector<int>> members(rsz.size());
+            for (int c = 0; c < MW * MH; c++)
+                if (reg[c] >= 0 && reg[c] != mainId) members[reg[c]].push_back(c);
+            bool any = false;
+            for (int id : pockets) {
+                // the cheapest way out: a 0-1 search over the tiles (a cliff tile costs 1, ground 0) from the pocket to the hub's ground
+                const int INF = 1 << 28;
+                std::vector<int> dist((size_t)MW * MH, INF), par((size_t)MW * MH, -1);
+                std::deque<int> dq;
+                for (int c : members[id]) dist[c] = 0, dq.push_back(c);
+                int found = -1;
+                while (!dq.empty()) {
+                    const int c = dq.front();
+                    dq.pop_front();
+                    if (reg[c] == mainId) { found = c; break; }
+                    for (auto& o : nb4) {
+                        const int nx = c % MW + o[0], ny = c / MW + o[1];
+                        if (!inMap(nx, ny) || nx < 4 || ny < 4 || nx >= MW - 4 || ny >= MH - 4) continue;
+                        const int nc = ny * MW + nx;
+                        const bool wall = tile[ny][nx] == T_CLIFF;
+                        if (wall && (K(nx, ny) >= 3 || K(nx, ny) == 1)) continue;  // an outcrop or a trail stays
+                        if (!wall && tileSolid(tile[ny][nx])) continue;
+                        const int cost = dist[c] + (wall ? 1 : 0);
+                        if (cost >= dist[nc]) continue;
+                        dist[nc] = cost, par[nc] = c;
+                        if (wall) dq.push_back(nc); else dq.push_front(nc);
+                    }
+                }
+                const int size = rsz[id], cut = found >= 0 ? dist[found] : INF;
+                const bool open = found >= 0 && (size < 12 ? false : cut <= 5 ? true : size <= 200 ? false : cut <= 14);
+                if (open) {
+                    for (int c = found; c >= 0; c = par[c]) {
+                        const int x = c % MW, y = c / MW;
+                        if (tile[y][x] == T_CLIFF) tile[y][x] = groundNear(x, y);
+                    }
+                    any = true;
+                } else if (size <= 200) {  // a hole in the rock: fill it
+                    bool holdsSomething = false;
+                    for (int c : members[id]) holdsSomething = holdsSomething || K(c % MW, c / MW) != 0;
+                    if (holdsSomething) continue;
+                    for (int c : members[id]) tile[c / MW][c % MW] = T_CLIFF;
+                    any = true;
+                }
+            }
+            if (!any) break;
+        }
+        strayBits();
+    };
+    if (mv2 && tune.mRanges > 0.5f) {
+        // the edges of the ranges: the noise leaves single tiles hanging off a spine and notches one tile deep; two rounds take the first away (a cliff tile with at most one cliff
+        // neighbour) and fill the second (open ground with three cliff neighbours), so an outline is made of runs and not of dust. Trails, clearings and objects (K != 0) are left alone.
+        for (int round = 0; round < 2; round++) {
+            std::vector<std::pair<int, uint8_t>> change;
+            for (int y = 4; y < MH - 4; y++)
+                for (int x = 4; x < MW - 4; x++) {
+                    if (K(x, y) != 0 || solid[y][x]) continue;
+                    const uint8_t t = tile[y][x];
+                    const int c4 = (tile[y][x + 1] == T_CLIFF) + (tile[y][x - 1] == T_CLIFF) + (tile[y + 1][x] == T_CLIFF) + (tile[y - 1][x] == T_CLIFF);
+                    if (t == T_CLIFF && c4 <= 1) change.push_back({y * MW + x, mtOpen(x, y)});
+                    else if ((t == T_STONE || t == T_GRASS || t == T_DARK || t == T_SNOW || t == T_SNOWP) && c4 >= 3) change.push_back({y * MW + x, (uint8_t)T_CLIFF});
+                }
+            for (auto& c : change) tile[c.first / MW][c.first % MW] = c.second;
+        }
+    }
+    if (mv2) tidyMountain();
+
+    // ------------------------------------------------------------ 3b. the mountain's water (v2): two tarns in the high ground, a pond in the valley by the gate, and a meltwater stream
+    // The pools are rough ellipses laid on open ground (no trail, no clearing, little cliff close by) and deepen the way the home forest's lakes do: shallows round the
+    // shore (wade), one ring of mid water (wade, slow), and deep water in the middle (solid; the rod works on it, and the mountains' bite table of trout, pike and char
+    // has been waiting for it). The tidy-up runs again afterwards, since a pool can wall off a corner. The stream is the cheapest wade from the highest tarn to the pond:
+    // never through cliff, hugging nothing, wandering with a noise field, 1 tile wide and now and then 2, and where it meets a trail the trail stays (a ford).
+    // Every water tile is marked K = 4, so no prop, plant, camp or resource node is put on it.
+    if (mv2) {
+        Rng wr(seed * 2246822519u + 0x71A9u);
+        FastNoiseLite mStreamN(S + 7614);
+        fbm3(mStreamN, 0.06f);
+        struct Pool { int x, y; float rx, ry; };
+        std::vector<Pool> pools;
+        auto clearOf = [&](int cx, int cy, int rad, int& cliffs) {  // every tile within rad: ground that is free of trails, clearings and objects
+            cliffs = 0;
+            for (int y = cy - rad; y <= cy + rad; y++)
+                for (int x = cx - rad; x <= cx + rad; x++) {
+                    if (!inMap(x, y) || inRing(x, y) || x < 8 || y < 8 || x >= MW - 8 || y >= MH - 8) return false;
+                    if (hypotf((float)(x - cx), (float)(y - cy)) > (float)rad) continue;
+                    if (tile[y][x] == T_CLIFF) { cliffs++; continue; }
+                    if (K(x, y) != 0 || solid[y][x] || tileSolid(tile[y][x])) return false;
+                }
+            return true;
+        };
+        auto makePool = [&](int xa, int xb, int ya, int yb, float rmin, float rmax, float altLo, float altHi) {
+            int bx = -1, by = -1;
+            float bestScore = -1e30f, brx = 0.f, bry = 0.f;
+            for (int i = 0; i < 800 && (i < 400 || bx < 0); i++) {  // (the second 400 draws only when the first found nothing: any altitude will do then)
+                const int x = wr.irange(xa, xb), y = wr.irange(ya, yb);
+                const float rx = wr.range(rmin, rmax), ry = rx * wr.range(0.7f, 1.0f), roll = wr.f() * 4.f;
+                const float alt = mountainZone(x, y).alt;
+                if (i < 400 && (alt < altLo || alt > altHi)) continue;
+                int cliffs = 0;
+                if (!clearOf(x, y, (int)ceilf(rx) + 2, cliffs) || cliffs > 18) continue;
+                bool ok = hypotf((float)(x - MD.hubTx), (float)(y - MD.hubTy)) > rx + 16.f;
+                for (const Pool& q : pools) ok = ok && hypotf((float)(x - q.x), (float)(y - q.y)) > 32.f;
+                if (!ok) continue;
+                const float score = roll - 0.25f * cliffs;
+                if (score > bestScore) bestScore = score, bx = x, by = y, brx = rx, bry = ry;
+            }
+            if (bx < 0) return;
+            pools.push_back({bx, by, brx, bry});
+            const float ph1 = wr.f() * 6.2832f, ph2 = wr.f() * 6.2832f;
+            const int R = (int)ceilf(std::max(brx, bry) * 1.35f) + 1;
+            std::vector<std::pair<int, int>> cells;
+            for (int y = by - R; y <= by + R; y++)
+                for (int x = bx - R; x <= bx + R; x++) {
+                    if (!inMap(x, y) || K(x, y) != 0 || (K(x, y) == 0 && inRing(x, y))) continue;
+                    const float dx = (x - bx) / brx, dy = (y - by) / bry, th = atan2f(dy, dx);
+                    const float rad = 1.f + 0.17f * sinf(3.f * th + ph1) + 0.11f * sinf(5.f * th + ph2);
+                    if (dx * dx + dy * dy < rad * rad) cells.push_back({x, y});
+                }
+            for (auto& c : cells) tile[c.second][c.first] = T_WATER, solid[c.second][c.first] = false, K(c.first, c.second) = 4;
+            std::vector<std::pair<int, int>> shallow, mid;
+            for (auto& c : cells) {
+                int d = 3;
+                for (int dy = -2; dy <= 2; dy++)
+                    for (int dx = -2; dx <= 2; dx++)
+                        if (inMap(c.first + dx, c.second + dy) && tile[c.second + dy][c.first + dx] != T_WATER) d = std::min(d, std::max(std::abs(dx), std::abs(dy)));
+                if (d == 1) shallow.push_back(c);
+                else if (d == 2) mid.push_back(c);
+            }
+            // a tarn high enough to be near the snow line (within 0.16 of its altitude: the high western ones) is frozen round its rim: ice over the shallows and the mid water, the deep middle still open (it can be fished from the ice,
+            // which is slippery); the stream runs under it as it does through any pool
+            const bool frozen = mountainZone(bx, by).alt > tune.mSnowLine - tune.mSnowPack - 0.16f;
+            for (auto& c : shallow) tile[c.second][c.first] = frozen ? (uint8_t)T_ICE : (uint8_t)T_LAKE_SHALLOW;
+            for (auto& c : mid) tile[c.second][c.first] = frozen ? (uint8_t)T_ICE : (uint8_t)T_LAKE_MID;
+        };
+        makePool(160, 218, 24, MH - 24, 7.5f, 11.f, 0.f, 0.33f);   // the pond in the valley by the gate (first: it is the one within easy reach of the start)
+        if (pools.empty()) makePool(140, 222, 20, MH - 20, 5.5f, 8.f, 0.f, 0.46f);  // (a smaller pond, further afield, where the first search found no room)
+        makePool(40, 150, 24, MH - 24, 5.5f, 8.f, 0.42f, 0.85f);   // a tarn in the high ground ...
+        makePool(40, 150, 24, MH - 24, 5.0f, 7.5f, 0.30f, 0.85f);  // ... and a second
+        if (!pools.empty()) tidyMountain();  // (a pool may have walled off a corner)
+        if (pools.size() >= 2) {
+            // the stream runs from the westernmost pool (the highest) to the easternmost (the pond, when there is one)
+            Pool src = pools[0], dst = pools[0];
+            for (const Pool& q : pools) {
+                if (q.x < src.x) src = q;
+                if (q.x > dst.x) dst = q;
+            }
+            const int N = MW * MH;
+            const auto inPool = [&](int x, int y, const Pool& q) { const float dx = (x - q.x) / q.rx, dy = (y - q.y) / q.ry; return dx * dx + dy * dy < 1.f; };
+            // the cheapest wade from a tile to a goal: the stream's cost per tile is 1 plus a dislike of the cliff foot, a wander from the noise, and +3 for a trail tile (so it crosses
+            // a trail and does not run along one); water (the pools, frozen or not) is nearly free. `avoid` (when set) makes the tiles round that point dear: the leg after a ford
+            // leaves on the far side. Returns the tiles goal-first, empty when there is no way.
+            // landmark objects (K == 3: a tower, standing stones, a cave's rock face, boulders) are kept three tiles clear of the stream: it does not run through a landmark's clearing
+            const auto hardNear = [&](int x, int y) {
+                for (int dy = -3; dy <= 3; dy++)
+                    for (int dx = -3; dx <= 3; dx++)
+                        if (inMap(x + dx, y + dy) && K(x + dx, y + dy) == 3) return true;
+                return false;
+            };
+            auto route = [&](int start, const std::function<bool(int, int)>& isGoal, int avoidX, int avoidY) {
+                std::vector<float> dist((size_t)N, 1e30f);
+                std::vector<int> par((size_t)N, -1);
+                using QE = std::pair<float, int>;
+                std::priority_queue<QE, std::vector<QE>, std::greater<QE>> pq;
+                dist[start] = 0.f;
+                pq.push({0.f, start});
+                int goal = -1;
+                while (!pq.empty()) {
+                    const auto [d0, c] = pq.top();
+                    pq.pop();
+                    if (d0 > dist[c]) continue;
+                    const int cx = c % MW, cy = c / MW;
+                    if (isGoal(cx, cy)) { goal = c; break; }
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++) {
+                            if (!dx && !dy) continue;
+                            const int nx = cx + dx, ny = cy + dy;
+                            if (!inMap(nx, ny) || nx < 5 || ny < 5 || nx >= MW - 5 || ny >= MH - 5) continue;
+                            const uint8_t t = tile[ny][nx];
+                            const bool wet = tileLake(t) || t == T_ICE;
+                            if (t == T_CLIFF || (!wet && (K(nx, ny) >= 3 || solid[ny][nx] || tileSolid(t) || hardNear(nx, ny)))) continue;
+                            int cl4 = 0;  // keep off the cliff foot a little
+                            for (int k = 0; k < 4; k++) cl4 += inMap(nx + (k == 0) - (k == 1), ny + (k == 2) - (k == 3)) && tile[ny + (k == 2) - (k == 3)][nx + (k == 0) - (k == 1)] == T_CLIFF;
+                            const float step = (dx && dy) ? 1.414f : 1.f;
+                            float cost = step * (wet ? 0.3f : 1.f + 0.6f * cl4 + 2.4f * fn01(mStreamN, (float)nx, (float)ny) + (K(nx, ny) == 1 ? 3.f : 0.f));
+                            if (avoidX >= 0 && hypotf((float)(nx - avoidX), (float)(ny - avoidY)) < 5.f) cost += 6.f;
+                            const int nc = ny * MW + nx;
+                            if (d0 + cost < dist[nc]) dist[nc] = d0 + cost, par[nc] = c, pq.push({d0 + cost, nc});
+                        }
+                }
+                std::vector<int> path;
+                for (int c = goal; goal >= 0 && c >= 0; c = par[c]) path.push_back(c);
+                return path;
+            };
+            const auto toPond = [&](int x, int y) { return inPool(x, y, dst); };
+            const int s0 = src.y * MW + src.x;
+            // a ford: the trail tile nearest the straight line from the source to the pond (between a fifth and four fifths of the way, within 70 tiles of the line); the stream
+            // runs to it and out the far side, and the trail stays dirt across it (the water is not laid on a trail)
+            std::vector<int> path;
+            int fordX = -1, fordY = -1;  // where the stream crosses a trail, if it does
+            {
+                const float lx0 = (float)src.x, ly0 = (float)src.y, lx1 = (float)dst.x, ly1 = (float)dst.y, ll = std::max(1.f, hypotf(lx1 - lx0, ly1 - ly0));
+                int fx = -1, fy = -1;
+                float bestD = 70.f;
+                for (int y = 6; y < MH - 6; y++)
+                    for (int x = 6; x < MW - 6; x++) {
+                        if (K(x, y) != 1 || tile[y][x] != T_DIRT) continue;
+                        const float u = ((x - lx0) * (lx1 - lx0) + (y - ly0) * (ly1 - ly0)) / (ll * ll);
+                        if (u < 0.2f || u > 0.8f) continue;
+                        const float d = fabsf((x - lx0) * (ly1 - ly0) - (y - ly0) * (lx1 - lx0)) / ll;
+                        if (d < bestD || (d == bestD && hash2(x, y, S + 9111u) & 1u)) bestD = d, fx = x, fy = y;
+                    }
+                if (fx >= 0) {
+                    std::vector<int> leg1 = route(s0, [&](int x, int y) { return x == fx && y == fy; }, -1, -1);
+                    if (!leg1.empty()) {
+                        const int prevTile = leg1.size() > 1 ? leg1[1] : leg1[0];  // the tile the first leg came to the ford from
+                        std::vector<int> leg2 = route(fy * MW + fx, toPond, prevTile % MW, prevTile / MW);
+                        if (!leg2.empty()) {
+                            path = leg2;
+                            path.insert(path.end(), leg1.begin(), leg1.end());
+                            fordX = fx, fordY = fy;
+                        }
+                    }
+                }
+                if (path.empty()) path = route(s0, toPond, -1, -1);
+            }
+            if (!path.empty()) {
+                auto wade = [&](int x, int y) {  // a stream tile: on plain ground and on the cleared margin of a trail; on the trail itself only at the ford (the water runs across it: a wade)
+                    if (!inMap(x, y) || inRing(x, y)) return;
+                    const bool atFord = fordX >= 0 && hypotf((float)(x - fordX), (float)(y - fordY)) <= 3.f;
+                    const int k = K(x, y);
+                    if ((k != 0 && k != 2 && !(atFord && k == 1)) || solid[y][x] || tile[y][x] == T_CLIFF || tileSolid(tile[y][x]) || tileLake(tile[y][x]) || tile[y][x] == T_ICE || hardNear(x, y)) return;
+                    if (tile[y][x] == T_DIRT && !atFord) return;
+                    tile[y][x] = T_SHALLOW, K(x, y) = 4;
+                };
+                for (size_t i = 0; i < path.size(); i++) {
+                    const int c = path[i], prev = i ? path[i - 1] : -1;
+                    const int x = c % MW, y = c / MW;
+                    wade(x, y);
+                    if (prev >= 0 && prev % MW != x && prev / MW != y) wade(prev % MW, y);  // a diagonal step: join the two tiles
+                    if ((hash2(x, y, S + 9101u) & 3u) == 0) wade(x + (hash2(x, y, S + 9102u) & 1u), y + (hash2(x, y, S + 9103u) & 1u ? 1 : 0));  // now and then two wide
+                }
+            }
+        }
+        // the pools are places: walk up to one and it is discovered (the landmark stands on the shore, on the side that faces the hub)
+        {
+            std::vector<Pool> byX = pools;
+            std::sort(byX.begin(), byX.end(), [](const Pool& a, const Pool& b) { return a.x < b.x; });
+            for (size_t i = 0; i < byX.size(); i++) {
+                const Pool& q = byX[i];
+                float dx = (float)(MD.hubTx - q.x), dy = (float)(MD.hubTy - q.y);
+                const float len = std::max(1.f, hypotf(dx, dy));
+                dx /= len, dy /= len;
+                int lx = q.x, ly = q.y;
+                bool out = false;
+                for (float t = 0.f; t < 40.f; t += 0.5f) {
+                    const int x = (int)(q.x + dx * t), y = (int)(q.y + dy * t);
+                    if (!inMap(x, y)) break;
+                    const bool wet = tileLake(tile[y][x]) || tile[y][x] == T_SHALLOW || tile[y][x] == T_ICE;
+                    if (!wet && !tileSolid(tile[y][x])) { if (out) { lx = x, ly = y; break; } out = true; }
+                }
+                const char* nm = i + 1 == byX.size() ? "MELTWATER POND" : i == 0 ? "HIGH TARN" : "STILL TARN";
+                addLandmark(nm, B_MOUNTAIN, lx, ly);
+            }
+        }
+        // the shores: reeds and pebbles on the bank, reeds and (low down) lily pads in the shallows, pebbles along the stream. Hash-placed, nothing from the random stream.
+        for (int y = 4; y < MH - 4; y++)
+            for (int x = 4; x < MW - 4; x++) {
+                const uint8_t t = tile[y][x];
+                const uint32_t h = hash2(x, y, S + 9401u), h2 = hash2(x, y, S + 9402u);
+                const float fx = x * (float)TS + 3.f + (float)(h2 % 11u), fy = y * (float)TS + 8.f + (float)((h2 >> 8) % 8u), ph = (float)(h2 >> 16 & 255u) * 0.0245f;
+                const int roll = (int)(h % 100u);
+                if (t == T_LAKE_SHALLOW) {
+                    if (roll < 9) decor.push_back({(h2 & 1024u) ? D_REEDS1 : D_REEDS0, fx, fy, ph});
+                    else if (roll < 15 && mountainZone(x, y).alt < 0.6f) decor.push_back({D_LILY, fx, fy, ph});
+                } else if (t == T_SHALLOW) {
+                    if (roll < 4) decor.push_back({D_PEBBLES, fx, fy, ph});
+                } else if ((t == T_STONE || t == T_GRASS || t == T_DARK || t == T_SNOW || t == T_SNOWP) && K(x, y) <= 2 && !solid[y][x]) {
+                    bool bank = false;
+                    for (int dy = -1; dy <= 1 && !bank; dy++)
+                        for (int dx = -1; dx <= 1 && !bank; dx++) bank = inMap(x + dx, y + dy) && (tileLake(tile[y + dy][x + dx]) || tile[y + dy][x + dx] == T_SHALLOW);
+                    if (!bank) continue;
+                    if (roll < 22) decor.push_back({(h2 & 1024u) ? D_REEDS1 : D_REEDS0, fx, fy, ph});
+                    else if (roll < 34) decor.push_back({D_PEBBLES, fx, fy, ph});
+                }
+            }
+    }
+
+    // ------------------------------------------------------------ 3c. trail cairns (v2)
+    // Above the treeline a trail is marked the way real ones are, with small stacked-stone cairns: up to eight, at least 20 tiles apart, a couple of tiles off the trail.
+    if (mv2) {
+        std::vector<std::pair<int, int>> cand, chosen;
+        for (int y = 6; y < MH - 6; y++)
+            for (int x = 6; x < MW - 6; x++)
+                if (tile[y][x] == T_DIRT && K(x, y) == 1 && hypotf((float)(x - MD.hubTx), (float)(y - MD.hubTy)) > 30.f && mountainZone(x, y).alt > tune.mTreeLo) cand.push_back({x, y});
+        std::sort(cand.begin(), cand.end(), [&](const std::pair<int, int>& a, const std::pair<int, int>& b) { return hash2(a.first, a.second, S + 9301u) < hash2(b.first, b.second, S + 9301u); });
+        static const int OFF[8][2] = {{2, 0}, {-2, 0}, {0, 2}, {0, -2}, {2, 2}, {-2, -2}, {2, -2}, {-2, 2}};
+        for (const auto& c : cand) {
+            if (chosen.size() >= 8) break;
+            bool far = true;
+            for (const auto& q : chosen) far = far && hypotf((float)(c.first - q.first), (float)(c.second - q.second)) >= 20.f;
+            if (!far) continue;
+            for (auto& o : OFF) {
+                const int ox = c.first + o[0], oy = c.second + o[1];
+                if (!inMap(ox, oy) || inRing(ox, oy) || solid[oy][ox] || K(ox, oy) > 2) continue;
+                const uint8_t t = tile[oy][ox];
+                if (t != T_STONE && t != T_GRASS && t != T_DARK && t != T_SNOW && t != T_SNOWP) continue;
+                bool clear = true;
+                for (int dy = -2; dy <= 2 && clear; dy++)
+                    for (int dx = -2; dx <= 2 && clear; dx++) clear = !inMap(ox + dx, oy + dy) || K(ox + dx, oy + dy) < 3;
+                if (!clear) continue;
+                props.push_back({P_MTCAIRN, ox * TS + 8.f, oy * TS + 15.f, (t == T_SNOW || t == T_SNOWP || mountainZone(ox, oy).alt > tune.mSnowLine - tune.mSnowPack + 0.02f) ? 1.f : 0.f});
+                holdSolid(ox, oy);
+                chosen.push_back(c);
+                break;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 3d. scree at the foot of the cliffs (v2)
+    // Rock that falls off a wall lies at its foot: gravel (and a few pebbles) on the stone within two tiles of a cliff, thickest on the south side where the face looks at you.
+    // Decor only, hash-placed and not solid: nothing is blocked and nothing from the random stream is used.
+    if (mv2) {
+        for (int y = 4; y < MH - 4; y++)
+            for (int x = 4; x < MW - 4; x++) {
+                if (tile[y][x] != T_STONE || K(x, y) > 2 || solid[y][x]) continue;
+                int d = 3;
+                for (int dy = -2; dy <= 2; dy++)
+                    for (int dx = -2; dx <= 2; dx++)
+                        if (tile[y + dy][x + dx] == T_CLIFF) d = std::min(d, std::max(abs(dx), abs(dy)));
+                if (d > 2) continue;
+                const bool south = tile[y - 1][x] == T_CLIFF || tile[y - 2][x] == T_CLIFF;  // the wall is north of this tile: its face is what stands over it
+                const uint32_t h = hash2(x, y, S + 9501u), h2 = hash2(x, y, S + 9502u);
+                const int roll = (int)(h % 100u), pGravel = south ? (d == 1 ? 46 : 26) : (d == 1 ? 24 : 10);
+                const float fx = x * (float)TS + 2.f + (float)(h2 % 12u), fy = y * (float)TS + 7.f + (float)((h2 >> 8) % 9u), ph = (float)(h2 >> 16 & 255u) * 0.0245f;
+                if (roll < pGravel) decor.push_back({D_GRAVEL, fx, fy, ph});
+                else if (roll < pGravel + (south ? 7 : 3)) decor.push_back({D_PEBBLES, fx, fy, ph});
+            }
+    }
+
+    // ------------------------------------------------------------ 3e. signposts (v2)
+    // Every landmark has a signpost standing a few tiles out along the way in to it, on the side the nearest trail comes from, its point turned to the place (art/mountain_sign.hpp:
+    // PASS, CAVE, MINE, PEAK, TOWER, RING, TARN, POND). One sign each, kept clear of other objects, of the trails themselves, of the water and of each other. Snow on the board
+    // above the snow line. Tile hash only; no random numbers.
+    if (mv2) {
+        auto textOf = [](const char* n) {
+            const std::string s(n);
+            return s == "MOUNTAIN PASS" ? 0 : s == "ECHO CAVE" ? 1 : s == "ABANDONED MINE" ? 2 : s == "SUMMIT CAIRN" ? 3 : s == "WATCHTOWER" ? 4 : s == "STONE CIRCLE" ? 5 : (s == "HIGH TARN" || s == "STILL TARN") ? 6 : s == "MELTWATER POND" ? 7 : -1;
+        };
+        std::vector<std::pair<int, int>> placedSigns;
+        for (const Landmark& l : landmarks) {
+            const int which = textOf(l.name);
+            if (which < 0) continue;
+            const int lx = (int)(l.x / TS), ly = (int)(l.y / TS);
+            // The sign stands to one SIDE of the landmark (its horizontal offset at least 1.3 times the vertical, and 3+ tiles), so that the board's point, left or right, tells the
+            // truth; 3.5..9.5 tiles out, on free ground, as near five tiles out as it can be and as near a trail as it can be (a sign beside the way in).
+            int sx = -1, sy = -1;
+            for (int pass = 0; pass < 2 && sx < 0; pass++) {
+                float bestScore = 1e30f;
+                for (int y = ly - 10; y <= ly + 10; y++)
+                    for (int x = lx - 11; x <= lx + 11; x++) {
+                        const int dx = x - lx, dy = y - ly;
+                        const float dist = hypotf((float)dx, (float)dy);
+                        if (dist < 3.5f || dist > 9.5f) continue;
+                        if (pass == 0 && (abs(dx) < 3 || abs(dx) < 1.3f * abs(dy))) continue;
+                        if (!inMap(x, y) || inRing(x, y) || x < 5 || y < 5 || x >= MW - 5 || y >= MH - 5 || solid[y][x] || K(x, y) == 1 || K(x, y) > 2) continue;
+                        const uint8_t t = tile[y][x];
+                        if (t != T_STONE && t != T_GRASS && t != T_DARK && t != T_SNOW && t != T_SNOWP) continue;
+                        bool clear = true;
+                        for (int ey = -1; ey <= 1 && clear; ey++)
+                            for (int ex = -1; ex <= 1; ex++) clear = clear && (K(x + ex, y + ey) < 3) && tile[y + ey][x + ex] != T_CLIFF && !tileLake(tile[y + ey][x + ex]) && tile[y + ey][x + ex] != T_SHALLOW && tile[y + ey][x + ex] != T_ICE;
+                        for (const auto& q : placedSigns) clear = clear && hypotf((float)(x - q.first), (float)(y - q.second)) >= 10.f;
+                        if (!clear) continue;
+                        float td = 8.f;  // the distance to the nearest trail tile within 6 tiles
+                        for (int ty = y - 6; ty <= y + 6; ty++)
+                            for (int tx = x - 6; tx <= x + 6; tx++)
+                                if (inMap(tx, ty) && K(tx, ty) == 1 && tile[ty][tx] == T_DIRT) td = std::min(td, hypotf((float)(tx - x), (float)(ty - y)));
+                        const float score = fabsf(dist - 5.5f) + 0.9f * td + 0.4f * abs(dy);
+                        if (score < bestScore) bestScore = score, sx = x, sy = y;
+                    }
+            }
+            if (sx < 0) continue;
+            const bool left = lx < sx, snowy = mountainZone(sx, sy).alt > tune.mSnowLine - tune.mSnowPack + 0.02f || tile[sy][sx] == T_SNOW || tile[sy][sx] == T_SNOWP;
+            const int code = which | (left ? 8 : 0) | (snowy ? 16 : 0);
+            props.push_back({P_MTSIGN, sx * TS + 8.f, sy * TS + 15.f, (float)code});
+            holdSolid(sx, sy);
+            placedSigns.push_back({sx, sy});
+        }
+    }
+
+    // ------------------------------------------------------------ 3c. streams (v2 swamp)
+    // The biggest lagoons are joined by a spanning tree (each one to the nearest already on it) of meandering murk streams, two to four tiles wide: the same
+    // wander as the desert's washes (a direction that bends with a smooth noise and is pulled on to its target). A stream starts inside one lagoon and ends in
+    // another, is bent away from the hub and the landmarks, and cuts only plain ground: a trail it crosses stays a ford, a landmark's cleared yard stays dry.
+    if (wv2 && tune.wStreamN > 1.5f) {
+        struct Pt { float x, y; };
+        struct Lag { int size; float cx, cy; int ax, ay; };
+        std::vector<int> lagId((size_t)MW * MH, -1);
+        std::vector<Lag> lags;
+        for (int y = 0; y < MH; y++)
+            for (int x = 0; x < MW; x++) {
+                if (tile[y][x] != T_BOG || lagId[(size_t)y * MW + x] >= 0) continue;
+                const int id = (int)lags.size();
+                std::vector<int> comp{y * MW + x};
+                lagId[(size_t)y * MW + x] = id;
+                double sx = 0, sy = 0;
+                for (size_t qi = 0; qi < comp.size(); qi++) {
+                    const int cx = comp[qi] % MW, cy = comp[qi] / MW;
+                    sx += cx, sy += cy;
+                    const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                    for (auto& d : d4) {
+                        const int nx = cx + d[0], ny = cy + d[1];
+                        if (nx < 0 || ny < 0 || nx >= MW || ny >= MH || tile[ny][nx] != T_BOG || lagId[(size_t)ny * MW + nx] >= 0) continue;
+                        lagId[(size_t)ny * MW + nx] = id;
+                        comp.push_back(ny * MW + nx);
+                    }
+                }
+                Lag L{(int)comp.size(), (float)(sx / comp.size()), (float)(sy / comp.size()), comp[0] % MW, comp[0] / MW};
+                float bd = 1e9f;  // the tile of the lagoon nearest its middle: where a stream starts or ends
+                for (int c : comp) {
+                    const float d = hypotf(c % MW - L.cx, c / MW - L.cy);
+                    if (d < bd) bd = d, L.ax = c % MW, L.ay = c / MW;
+                }
+                lags.push_back(L);
+            }
+        std::vector<int> order(lags.size());
+        for (size_t i = 0; i < order.size(); i++) order[i] = (int)i;
+        std::sort(order.begin(), order.end(), [&](int a, int b) { return lags[a].size != lags[b].size ? lags[a].size > lags[b].size : a < b; });
+        const int nLag = std::min((int)order.size(), (int)(tune.wStreamN + 0.5f));
+        std::vector<Pt> avoid{{(float)MD.hubTx, (float)MD.hubTy}};
+        for (const Landmark& l : landmarks) avoid.push_back({l.x / TS, l.y / TS});
+        const float avoidR = 11.f;
+        auto walk = [&](const Lag& A, const Lag& B, int bId, std::vector<Pt>& out) {
+            float px = (float)A.ax, py = (float)A.ay, dirx = (float)(B.ax - A.ax), diry = (float)(B.ay - A.ay);
+            { const float l0 = hypotf(dirx, diry); if (l0 < 1.f) return false; dirx /= l0; diry /= l0; }
+            for (int step = 0; step < 520; step++) {
+                float ux = (float)B.ax - px, uy = (float)B.ay - py;
+                const float dist = hypotf(ux, uy);
+                if (dist < 1.5f) return out.size() > 6;
+                ux /= dist; uy /= dist;
+                const float m = wMeander.GetNoise(px, py) * 2.4f * cl(dist / 12.f, 0.f, 1.f);  // the wander dies away near the end
+                float vx = ux - uy * m * 0.8f, vy = uy + ux * m * 0.8f;
+                for (const Pt& a : avoid) {  // bend away from the hub and the landmarks
+                    const float ad = hypotf(px - a.x, py - a.y);
+                    if (ad < avoidR + 4.f) vx += (px - a.x) / std::max(ad, 0.5f) * 1.4f * (1.f - ad / (avoidR + 4.f)), vy += (py - a.y) / std::max(ad, 0.5f) * 1.4f * (1.f - ad / (avoidR + 4.f));
+                }
+                dirx = dirx * 0.65f + vx * 0.35f;
+                diry = diry * 0.65f + vy * 0.35f;
+                const float dl = hypotf(dirx, diry);
+                dirx /= dl; diry /= dl;
+                px += dirx * 0.8f;
+                py += diry * 0.8f;
+                const int ix = (int)px, iy = (int)py;
+                if (ix < 6 || iy < 6 || ix >= MW - 6 || iy >= MH - 6) return false;
+                for (const Pt& a : avoid) if (hypotf(px - a.x, py - a.y) < avoidR - 2.f) return false;
+                if (lagId[(size_t)iy * MW + ix] == bId) return out.size() > 6;
+                out.push_back({px, py});
+            }
+            return false;
+        };
+        std::vector<char> joined(order.size(), 0);
+        if (!order.empty()) joined[0] = 1;
+        for (int step = 1; step < nLag; step++) {
+            float best = 1e9f; int ba = -1, bb = -1;
+            for (int a = 0; a < nLag; a++)
+                for (int b = 0; b < nLag; b++)
+                    if (joined[a] && !joined[b]) {
+                        const float d = hypotf(lags[order[a]].cx - lags[order[b]].cx, lags[order[a]].cy - lags[order[b]].cy);
+                        if (d < best) best = d, ba = a, bb = b;
+                    }
+            if (bb < 0) break;
+            joined[bb] = 1;
+            if (best > 120.f) continue;
+            const Lag& A = lags[order[ba]];
+            const Lag& B = lags[order[bb]];
+            std::vector<Pt> path;
+            if (!walk(A, B, order[bb], path)) continue;
+            for (const Pt& q : path) {
+                const float c = tune.wStreamW * (0.9f + 0.4f * wMeander.GetNoise(q.x * 0.5f + 31.f, q.y * 0.5f));  // the half width wanders a little
+                const int R = (int)ceilf(c) + 1;
+                for (int y = (int)q.y - R; y <= (int)q.y + R; y++)
+                    for (int x = (int)q.x - R; x <= (int)q.x + R; x++) {
+                        if (!inMap(x, y) || inRing(x, y)) continue;
+                        if (K(x, y) == 1 && tile[y][x] == T_DIRT) {  // the stream runs on under a trail: the trail crosses it on planks
+                            if (hypotf(x + 0.5f - q.x, y + 0.5f - q.y) <= c + 0.5f) plank[y][x] = 1;
+                            continue;
+                        }
+                        if (K(x, y) != 0 || tile[y][x] == T_BOG || solid[y][x]) continue;
+                        if (hypotf(x + 0.5f - q.x, y + 0.5f - q.y) <= c) tile[y][x] = T_MURK;
+                    }
+            }
+        }
+        // the streams, the trails and the shore rims leave a few specks of their own: one more tidy pass (never on a trail or a landmark's ground)
+        for (int ps = 0, passes = (int)(tune.wSmooth + 0.5f) > 0 ? 2 : 0; ps < passes; ps++) {
+            std::vector<std::pair<int, uint8_t>> chg;
+            for (int y = 4; y < MH - 4; y++)
+                for (int x = 4; x < MW - 4; x++) {
+                    const uint8_t c = tile[y][x];
+                    if (c == T_BOG || c == T_DIRT || K(x, y) != 0) continue;
+                    const uint8_t nb[4] = {tile[y][x + 1], tile[y][x - 1], tile[y + 1][x], tile[y - 1][x]};
+                    int diff = 0;
+                    for (uint8_t q : nb) diff += q != c;
+                    if (diff < 3) continue;
+                    int cnt[(T_LAKE_MID + 1)] = {};
+                    for (uint8_t q : nb) if (q != c && q != T_BOG && q != T_DIRT) cnt[q]++;
+                    int best = -1;
+                    for (int k = 0; k < (T_LAKE_MID + 1); k++) if (cnt[k] > 0 && (best < 0 || cnt[k] > cnt[best])) best = k;
+                    if (best >= 0) chg.push_back({y * MW + x, (uint8_t)best});
+                }
+            for (auto& c : chg) tile[c.first / MW][c.first % MW] = c.second;
+        }
+        // boardwalks: the trail tiles that were laid over water or that a stream runs under (plank == 1 so far), plus trail tiles with water on most sides. The tile stays
+        // trail ground (same walking, same collision); the renderer lays planks over it. Gaps of one tile are closed and runs of fewer than six tiles (or with little water beside them) dropped,
+        // so a boardwalk is a deck and not a scatter of boards.
+        {
+            auto wet = [&](int x, int y) { return inMap(x, y) && (tile[y][x] == T_MURK || tile[y][x] == T_BOG); };
+            auto trail = [&](int x, int y) { return inMap(x, y) && K(x, y) == 1 && tile[y][x] == T_DIRT; };
+            for (int y = 1; y < MH - 1; y++)
+                for (int x = 1; x < MW - 1; x++) {
+                    if (!trail(x, y)) { plank[y][x] = 0; continue; }
+                    int wn = 0;
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++) wn += (dx || dy) && wet(x + dx, y + dy);
+                    if (wn >= 5) plank[y][x] = 1;
+                }
+            for (int pass = 0; pass < 2; pass++) {
+                std::vector<int> add;
+                for (int y = 1; y < MH - 1; y++)
+                    for (int x = 1; x < MW - 1; x++)
+                        if (trail(x, y) && !plank[y][x] && ((plank[y][x - 1] && plank[y][x + 1]) || (plank[y - 1][x] && plank[y + 1][x]) || plank[y][x - 1] + plank[y][x + 1] + plank[y - 1][x] + plank[y + 1][x] >= 3)) add.push_back(y * MW + x);
+                for (int c : add) plank[c / MW][c % MW] = 1;
+            }
+            for (int y = 2; y < MH - 2; y++)  // a deck is for crossing water: not where the ground round it is dry
+                for (int x = 2; x < MW - 2; x++) {
+                    if (!plank[y][x]) continue;
+                    int wn = 0;
+                    for (int dy = -2; dy <= 2; dy++)
+                        for (int dx = -2; dx <= 2; dx++) wn += wet(x + dx, y + dy);
+                    if (wn < 4 || solid[y][x]) plank[y][x] = 0;  // (nor under the stilt hut, which stands on the hub's ground)
+                }
+            std::vector<char> seen((size_t)MW * MH, 0);
+            for (int y = 0; y < MH; y++)
+                for (int x = 0; x < MW; x++) {
+                    if (!plank[y][x] || seen[(size_t)y * MW + x]) continue;
+                    std::vector<int> comp{y * MW + x};
+                    seen[(size_t)y * MW + x] = 1;
+                    for (size_t i = 0; i < comp.size(); i++) {
+                        const int cx = comp[i] % MW, cy = comp[i] / MW;
+                        const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                        for (auto& d : d4) {
+                            const int nx = cx + d[0], ny = cy + d[1];
+                            if (nx < 0 || ny < 0 || nx >= MW || ny >= MH || !plank[ny][nx] || seen[(size_t)ny * MW + nx]) continue;
+                            seen[(size_t)ny * MW + nx] = 1;
+                            comp.push_back(ny * MW + nx);
+                        }
+                    }
+                    int near = 0;  // tiles of the deck with water right beside them
+                    for (int c : comp)
+                        for (int dy = -1; dy <= 1; dy++)
+                            for (int dx = -1; dx <= 1; dx++)
+                                if ((dx || dy) && wet(c % MW + dx, c / MW + dy)) { near++; dy = dx = 2; }
+                    if (comp.size() < 6 || near * 2 < (int)comp.size())
+                        for (int c : comp) plank[c / MW][c % MW] = 0;
+                }
+            for (int c : pierTiles) {  // the Trapper's dock: its pier is laid over the water (trail ground, walkable, with planks over it)
+                const int px = c % MW, py = c / MW;
+                tile[py][px] = T_DIRT;
+                solid[py][px] = false;
+                K(px, py) = 1;
+                plank[py][px] = 1;
+            }
+        }
+    }
 
     // ------------------------------------------------------------ 3b. dry riverbeds (v2 desert)
     // Washes: a handful of channels that each start in the badlands and meander down to the oasis or a waterhole (the same wander as the forest's brooks:
@@ -1341,13 +2779,14 @@ inline void World::generateMap(int map) {
     //   shape   : warped OpenSimplex2 fBm, stretched along x, cut at a level; smoothed, small gaps closed, kept clear of trails, landmarks, props, ice
     //   face    : below every bottom edge; a column whose two face tiles are not free is cut off the plateau, until nothing is left to cut
     //   ramps   : one to three per plateau, on a straight stretch of face with free ground below; a plateau no ramp reaches is levelled
+    const bool ledges = mv2 && tune.mLedges > 0.5f;  // the mountains' ledges: the same pass again, on stone and meadow, with stone ramps
     const bool mesas = dv2 && tune.dMesaAmt > 0.01f;  // the v2 desert's sandstone mesas: the same pass as the snow plateaus, on sand and in the badlands
     // (the tiles of every mesa top, and how deep inside the top each lies, for what the mesas carry)
     std::vector<uint8_t> mesaDep;
     std::vector<std::vector<int>> mesaComps;
     // shape variety: the desert's mesas and the snow plateaus come in kinds (broad tables, narrow pillars, long ridge bands)
-    const float platVar = mesas ? tune.dMesaVar : plateaus ? tune.sPlatVar : 0.f;  // (the snow keeps more of its broad tables: they are its massifs)
-    if (plateaus || mesas) {
+    const float platVar = mesas ? tune.dMesaVar : plateaus ? tune.sPlatVar : ledges ? 0.5f : 0.f;  // (the snow keeps more of its broad tables: they are its massifs)
+    if (plateaus || mesas || ledges) {
         const int N = MW * MH;
         auto id = [&](int x, int y) { return y * MW + x; };
         std::vector<char> P(N, 0), bad(N, 0), tmp(N, 0), pt(N, 0);
@@ -1360,6 +2799,7 @@ inline void World::generateMap(int map) {
         auto groundOk = [&](int x, int y) {
             const uint8_t t = tile[y][x];
             if (mesas) return (t == T_SAND || t == T_DUNE || t == T_STONE) && wadi[y][x] < 128;
+            if (ledges) return t == T_STONE || t == T_GRASS || t == T_DARK || t == T_SNOW || t == T_SNOWP;  // (not the trails, the water or the rock)
             return t == T_SNOW || t == T_SNOWP;
         };
         FastNoiseLite pN(S + 7231), pW(S + 7232), pTy(S + 7233);
@@ -1378,6 +2818,10 @@ inline void World::generateMap(int map) {
                     const DesZ dz = desertZone(x, y);
                     rockW = dz.rock;
                     cut = tune.dMesaCut + 0.40f * (0.45f - dz.rock) + 0.10f * dz.dune - 0.10f * (tune.dMesaAmt - 1.f);
+                } else if (ledges) {  // the crags carry the big ledges (a lower cut: broad massifs), the meadows only a few small ones
+                    const MtZ lz = mountainZone(x, y);
+                    rockW = lz.crag;
+                    cut = tune.mLedgeCut + 0.35f * (0.45f - lz.crag) + 0.15f * std::max(0.f, lz.mw - 0.45f);
                 } else {
                     const SnowZ pz = snowZone(x, y);
                     rockW = pz.rock;
@@ -1697,7 +3141,7 @@ inline void World::generateMap(int map) {
                 for (const Cand& c : got) {
                     for (int k = 1; k <= 2; k++)
                         for (int dx = 0; dx < 2; dx++) {
-                            tile[c.y + k][c.x + dx] = mesas ? (uint8_t)T_SAND : (uint8_t)T_SNOWP;
+                            tile[c.y + k][c.x + dx] = mesas ? (uint8_t)T_SAND : ledges ? (uint8_t)T_STONE : (uint8_t)T_SNOWP;
                             plat[c.y + k][c.x + dx] = 2;
                             K(c.x + dx, c.y + k) = 2;
                         }
@@ -1776,6 +3220,42 @@ inline void World::generateMap(int map) {
                             }
                         if (open && !got) P[id(x, y)] = 0, cut = true;
                     }
+                if (ledges) {
+                    // the mountains' ledges: a ramp the hunter cannot walk to from the hub is no way up (the faces of a ledge can wall off the ground at its foot): the 8 px
+                    // flood runs from the hub too, and a plateau none of whose ramps it reaches is taken away again, with its lip strips
+                    for (int round = 0; round < 4; round++) {
+                        std::vector<char> hs((size_t)gw * gh, 0);
+                        std::vector<int> hq;
+                        const int hcx = MD.hubTx * 2, hcy = MD.hubTy * 2;
+                        if (!pas(hcx, hcy)) break;
+                        hs[(size_t)hcy * gw + hcx] = 1, hq.push_back(hcy * gw + hcx);
+                        for (size_t h = 0; h < hq.size(); h++) {
+                            const int cx = hq[h] % gw, cy = hq[h] / gw;
+                            const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                            for (auto& o : d4) {
+                                const int nx = cx + o[0], ny = cy + o[1];
+                                if (pas(nx, ny) && !hs[(size_t)ny * gw + nx]) hs[(size_t)ny * gw + nx] = 1, hq.push_back(ny * gw + nx);
+                            }
+                        }
+                        components(cs);
+                        bool any = false;
+                        for (auto& cells : cs) {
+                            bool ok = false;
+                            for (int c : cells) {
+                                const int x = c % MW, y = c / MW;
+                                if (plat[y + 1][x] != 2) continue;  // (the ramp below this bottom edge: its tiles and the two below)
+                                for (int ty2 = y + 1; ty2 <= y + 4 && !ok; ty2++)
+                                    for (int a2 = 0; a2 < 2 && !ok; a2++)
+                                        for (int b2 = 0; b2 < 2; b2++) ok = ok || (pas(x * 2 + a2, ty2 * 2 + b2) && hs[(size_t)(ty2 * 2 + b2) * gw + x * 2 + a2]);
+                            }
+                            if (ok) continue;
+                            for (int c : cells) edge[c / MW][c % MW] = 0;
+                            levelOff(cells);
+                            any = true;
+                        }
+                        if (!any) break;
+                    }
+                }
                 if (!cut || attempt == 3) break;
             }
         }
@@ -1967,7 +3447,7 @@ inline void World::generateMap(int map) {
                             break;
                         }
                         if (r.chance(dv2 ? cl(0.010f + 0.040f * dz.flat + 0.10f * dz.wash, 0.f, 0.2f) * (1.f - 0.8f * dz.dune) * standFac(st, 1) : 0.035f)) addDecor(D_DRYBUSH, dx(), dy());
-                        else if (r.chance(dv2 ? cl((0.03f + 0.05f * dz.dune) * standFac(st, 3), 0.f, 0.4f) : 0.05f)) addDecor(D_SANDTUFT, dx(), dy());
+                        else if (r.chance(dv2 ? cl((0.016f + 0.026f * dz.dune) * standFac(st, 3), 0.f, 0.2f) : 0.05f)) addDecor(D_SANDTUFT, dx(), dy());  // (about half what it was: dozens of the same plant on one screen hid the shape of the dunes)
                         else if (r.chance(0.0035f)) addDecor(D_SKULL, dx(), dy());
                         else if (r.chance(dv2 ? (0.006f + 0.014f * dz.rock + 0.008f * dz.flat) * (0.5f + 0.5f * standFac(st, 2)) : 0.012f)) addDecor(D_PEBBLES, dx(), dy());
                         break;
@@ -1980,14 +3460,29 @@ inline void World::generateMap(int map) {
                         if (wv2) sz = swampZone(tx, ty), sst = swampStand(tx, ty, sz);
                         bool nearWater = tile[ty][tx - 1] == T_MURK || tile[ty][tx + 1] == T_MURK || tile[ty - 1][tx] == T_MURK || tile[ty + 1][tx] == T_MURK ||
                                          tile[ty][tx - 1] == T_BOG || tile[ty][tx + 1] == T_BOG || tile[ty - 1][tx] == T_BOG || tile[ty + 1][tx] == T_BOG;
+                        // bald cypresses (wCypress): they take over many of the dead trees, and a few more stand in the forest zone and the shallows. Every choice here is
+                        // a hash of the tile, never the tile's random stream, so the stream (and with it everything else on the tile) is the same with or without them.
+                        const float wc = wv2 && mapId == B_SWAMP ? tune.wCypress : 0.f;
+                        auto hf01 = [&](unsigned salt) { return (float)(hash2(tx, ty, salt) & 0xffffu) / 65535.f; };
+                        auto cypressHere = [&](float chance) {  // turn the prop just placed into a cypress (a tall one more often than a young one)
+                            if (wc > 0.001f && hf01(0xC1A1u) < chance * wc) props.back().kind = hf01(0xC1A2u) < 0.6f ? P_CYPRESS0 : P_CYPRESS1;
+                        };
+                        if (wc > 0.001f && !solid[ty][tx] && hf01(0xC1A3u) < wc * (t == T_MURK ? 0.008f + 0.010f * sz.forest : t == T_DARK ? 0.028f * sz.forest : 0.f) &&
+                            tile[ty][tx - 1] != T_DIRT && tile[ty][tx + 1] != T_DIRT && tile[ty - 1][tx] != T_DIRT && tile[ty + 1][tx] != T_DIRT) {
+                            const unsigned h = hash2(tx, ty, 0xC1A4u);
+                            props.push_back({hf01(0xC1A2u) < 0.6f ? P_CYPRESS0 : P_CYPRESS1, tx * TS + 8.f + (float)(h % 5u) - 2.f, ty * TS + 15.f, (float)((h >> 8) & 255u) / 255.f * 6.28f});
+                            solid[ty][tx] = true;
+                            break;  // (this tile is taken: the rest of the tile's draws are skipped, which only matters where a cypress stands)
+                        }
                         if (t == T_MURK) {
-                            if (r.chance(wv2 ? 0.006f + 0.02f * sz.forest : 0.012f)) tileProp(P_DEADTREE1, tx, ty);
+                            if (r.chance(wv2 ? 0.006f + 0.02f * sz.forest : 0.012f)) { tileProp(P_DEADTREE1, tx, ty); cypressHere(0.85f); }
                             else if (r.chance(wv2 ? cl((0.04f + 0.10f * sz.lagoon + 0.06f * sz.mire) * swFac(sst, 1), 0.f, 0.45f) : 0.16f)) addDecor(r.chance(0.35f) ? D_REEDS1 : D_REEDS0, fx + r.range(3, 13), fy + r.range(8, 15));
                             else if (r.chance(wv2 ? 0.02f + 0.07f * sz.lagoon + 0.03f * sz.mire : 0.07f)) addDecor(D_LILY, dx(), dy());
                             break;
                         }
                         if (r.chance(wv2 ? cl((0.012f + 0.075f * sz.forest + 0.008f * sz.mire + (t == T_DARK ? 0.015f : 0.f)) * swFac(sst, 0), 0.f, 0.3f) : (t == T_DARK ? 0.07f : 0.04f))) {
                             tileProp(r.chance(0.5f) ? P_DEADTREE0 : P_DEADTREE1, tx, ty);
+                            cypressHere(cl(0.10f + 0.42f * sz.forest + (nearWater ? 0.25f : 0.f), 0.f, 0.95f));
                             break;
                         }
                         if (r.chance(0.004f)) {
@@ -2054,9 +3549,10 @@ inline void World::generateMap(int map) {
                     }
                     default: {  // mountains
                         float ff = fbm(tx * 0.06f, ty * 0.06f, S + 405);
-                        bool meadow = t != T_STONE;
+                        const bool snowT = t == T_SNOW || t == T_SNOWP;
+                        bool meadow = t != T_STONE && !snowT;
                         // v2: pine groves on the meadows and scree edges, boulder fields under the crags, loose scree on the slopes, flower meadows in the grass
-                        MtZ mz{0.f, 0.f, 0.f, 0.f};
+                        MtZ mz{0.f, 0.f, 0.f, 0.f, 0.f};
                         MtStand mst{4, 0.f};
                         if (mv2) {
                             mz = mountainZone(tx, ty), mst = mountainStand(tx, ty, mz);
@@ -2065,9 +3561,21 @@ inline void World::generateMap(int map) {
                             ff = fn01(mTree, qx, qy);
                         }
                         float pPine = meadow ? 0.07f + 0.15f * cl((ff - 0.5f) / 0.2f, 0, 1) : (ff > 0.55f ? 0.03f : 0.004f);
-                        if (mv2) pPine = cl(pPine * (0.25f + 0.75f * mtFac(mst, 0)) * (1.f - 0.6f * mz.crag), 0.f, 0.4f);
+                        // v2 treeline: the pines thin out between 0.50 and 0.74 of the altitude and are gone above it; wind-bare trees stand in the band where they give out
+                        const auto mtss = [](float e0, float e1, float v) { const float u = v < e0 ? 0.f : v > e1 ? 1.f : (v - e0) / (e1 - e0); return u * u * (3.f - 2.f * u); };
+                        if (mv2) pPine = cl(pPine * (0.25f + 0.75f * mtFac(mst, 0)) * (1.f - 0.6f * mz.crag) * (1.f - mtss(tune.mTreeLo, tune.mTreeHi, mz.alt)), 0.f, 0.4f);
+                        if (snowT) pPine = 0.f;
                         if (r.chance(pPine)) {
                             tileProp(P_PINE, tx, ty);
+                            break;
+                        }
+                        if (mv2 && !snowT && r.chance(0.022f * mtss(tune.mTreeLo - 0.04f, tune.mTreeLo + 0.10f, mz.alt) * (1.f - mtss(tune.mTreeHi + 0.04f, tune.mTreeHi + 0.18f, mz.alt)) * (1.f - 0.5f * mz.crag))) {
+                            tileProp(P_BARETREE, tx, ty);
+                            break;
+                        }
+                        if (snowT) {  // snow on the high ground: a few frosted rocks and tufts, nothing else
+                            if (r.chance(0.014f)) rockProp(P_SNOWROCK, tx, ty);
+                            else if (r.chance(0.04f)) addDecor(D_FROSTTUFT, dx(), dy());
                             break;
                         }
                         if (!meadow && r.chance(mv2 ? cl((0.003f + 0.03f * mz.crag) * mtFac(mst, 1), 0.f, 0.12f) : 0.011f)) {
@@ -3329,16 +4837,26 @@ inline void World::generateTown() {
             if (tile[y][x] == T_WATER || tile[y][x] == T_DIRT) tile[y][x] = T_GRASS;
         }
     markSolidAt(fire.x, fire.y - 3);
-    // 2. streets: two east-west streets in front of the building rows, a north-south road through the middle, a paved plaza
+    // The town is laid out on the axis x = 44 (the road through the middle) and mirrors about it. From north to south: the north fence (row 18),
+    // the north row of buildings (rows 21-23), street A (24-26), the plaza with the market stalls (27-33), the south row (rows 35-37) with the
+    // fountain court between its two buildings, street B (38-40), the south fence (42). West of the plaza is the portal garden, east of it the
+    // yard (cart, trough, stacks); both are walled by hedges and fences and open towards the plaza.
+    // 2. streets: two east-west streets of the same width in front of the building rows, a north-south road through the middle, the plaza, the court
     auto paved = [&](int cx0, int cy0, int cx1, int cy1) {  // core tile rectangle, inclusive
         for (int y = COY + cy0; y <= COY + cy1; y++)
             for (int x = COX + cx0; x <= COX + cx1; x++)
                 if (x >= 2 && y >= 2 && x < MW - 2 && y < MH - 2 && tile[y][x] != T_WATER) tile[y][x] = T_COBBLE;
     };
     paved(TOWN_X0, 24, TOWN_X1 - 1, 26);   // street A, in front of the north row
-    paved(TOWN_X0, 37, TOWN_X1 - 1, 38);   // street B, in front of the south row
+    paved(TOWN_X0, 38, TOWN_X1 - 1, 40);   // street B, in front of the south row
     paved(43, TOWN_Y0, 44, TOWN_Y1 - 1);   // the road through the middle
-    paved(38, 27, 50, 33);                 // the plaza around the campfire
+    paved(40, 34, 47, 37);                 // the court between the flower shop and the salon (the fountain)
+    paved(35, 27, 52, 31);                 // the plaza: five rows across, with a tongue of paving to the court (the roofs of the south row cover the rest)
+    paved(39, 32, 48, 33);
+    for (int c : {35, 52}) tile[COY + 27][COX + c] = T_GRASS;   // its top corners are cut off
+    paved(33, 30, 34, 31);                 // the paths from the plaza into the portal garden (west) and the yard (east)
+    paved(53, 30, 55, 31);
+    paved(29, 30, 32, 31);                 // ... and on inside the garden, to the portal
     // the four old dirt paths run out of the town: pave their first stretch so they meet the streets
     for (int y = COY + 8; y < COY + TOWN_Y0; y++)
         for (int x = COX + 43; x <= COX + 44; x++) tile[y][x] = T_COBBLE;
@@ -3358,49 +4876,110 @@ inline void World::generateTown() {
         props.push_back({P_LAMP, lx, ly, 0});
         lanterns.push_back({lx, ly - 24.f, 0.8f});
     }
-    // 4. street furniture: lamps along both streets, fences behind the north row and along the south edge (gaps for the roads), benches, planters, the well, trees
+    // 4. street furniture and props
     auto at = [&](int cx, float cyf) { return V2((COX + cx) * (float)TS + 8.f, (COY + cyf) * (float)TS); };
-    for (int cx : {28, 36, 41, 46, 52, 60}) {
-        const V2 a = at(cx, 27.f);
-        props.push_back({P_LAMP, a.x, a.y - 2.f, 0});
-        lanterns.push_back({a.x, a.y - 26.f, 0.75f});
+    auto tp = [&](int id, int cx, int cyBottom) {  // a town prop (npcs/town_props_def.hpp): cx = the footprint's left tile, cyBottom = its bottom row (core tiles)
+        const TownPropDef& d = townPropDef(id);
+        const V2 a((COX + cx) * (float)TS + d.footW * TS * 0.5f, (COY + cyBottom + 0.95f) * (float)TS);
+        props.push_back({d.shadow == 1 ? P_TPROP : d.shadow == 2 ? P_TPOLE : P_TBUNT, a.x, a.y, (float)id});
+        for (int y = 0; y < d.footH; y++)
+            for (int x = 0; x < d.footW; x++) solid[COY + cyBottom - y][COX + cx + x] = true;
+        return a;
+    };
+    // lamps along both streets, every six tiles (nine across the road), each pair joined by bunting along street A
+    static const int lampCx[6] = {27, 33, 39, 48, 54, 60};
+    for (int cx : lampCx)
+        for (float row : {27.f, 41.f}) {
+            const V2 a = at(cx, row);
+            props.push_back({P_LAMP, a.x, a.y - 2.f, 0});
+            lanterns.push_back({a.x, a.y - 26.f, 0.75f});
+        }
+    for (int i = 0; i < 5; i++) {
+        const int span = (lampCx[i + 1] - lampCx[i]) * TS;
+        const float x0 = (COX + lampCx[i]) * (float)TS + 8.f, x1 = (COX + lampCx[i + 1]) * (float)TS + 8.f;
+        props.push_back({P_TBUNT, (x0 + x1) * 0.5f, (COY + 27.f) * (float)TS - 2.f, (float)(span > 100 ? TP_BUNT144 : TP_BUNT96)});
     }
-    for (int cx : {28, 40, 47, 56}) {
-        const V2 a = at(cx, 39.f);
-        props.push_back({P_LAMP, a.x, a.y - 2.f, 0});
-        lanterns.push_back({a.x, a.y - 26.f, 0.75f});
-    }
+    // the fences behind the north row and along the south edge, with a gap and a pair of gate posts at each end of the road
     for (int cx = TOWN_X0; cx < TOWN_X1; cx++) {
-        if (cx >= 42 && cx <= 45) continue;  // the road
+        if (cx >= 42 && cx <= 45) continue;
         for (int cy : {18, 42}) {
             const V2 a = at(cx, cy + 0.9f);
             props.push_back({P_FENCE, a.x, a.y, 0});
             solid[COY + cy][COX + cx] = true;
         }
     }
-    const int bench[][2] = {{40, 28}, {47, 33}, {40, 33}, {50, 28}};
-    for (auto& b : bench) {
-        const V2 a = at(b[0], b[1] + 0.9f);
-        props.push_back({P_BENCH, a.x + 4.f, a.y, 0});
-        solid[COY + b[1]][COX + b[0]] = true;
+    for (int cy : {18, 42})
+        for (int cx : {42, 45}) {
+            const V2 g = tp(TP_GATEPOST, cx, cy);
+            lanterns.push_back({g.x, g.y - 30.f, 0.8f});
+        }
+    // the market: four stalls along the north side of the plaza (the road between them), the notice board at the yard's gate, the well at the plaza's south-west
+    tp(TP_STALL2, 36, 29); tp(TP_STALL0, 40, 29); tp(TP_STALL1, 45, 29); tp(TP_STALL3, 49, 29);
+    for (int cx : {36, 40, 45, 49}) {   // each stall hangs a lantern
+        const V2 s = at(cx + 1, 29.95f);
+        lanterns.push_back({s.x + 8.f, s.y - 30.f, 0.75f});
     }
-    const int planters[][2] = {{29, 37}, {36, 37}, {51, 37}, {58, 37}, {27, 27}, {62, 27}};
+    {
+        const V2 nb = tp(TP_NOTICE, 53, 29);   // by the yard's gate
+        lanterns.push_back({nb.x + 14.f, nb.y - 18.f, 0.7f});
+        const V2 a = at(36, 32.9f);
+        props.push_back({P_WELL, a.x + 8.f, a.y, 0});
+        solid[COY + 32][COX + 36] = solid[COY + 32][COX + 37] = true;
+    }
+    // the campfire moves to the middle of the plaza, on the axis; two benches face it; two banners flank the road at the plaza's south end
+    {
+        const V2 nf((COX + 44) * (float)TS, (COY + 32.4f) * (float)TS);
+        for (Prop& p : props) if (p.kind == P_FIRE) p.x = nf.x, p.y = nf.y;
+        fire = nf;
+        markSolidAt(fire.x, fire.y - 3);
+        for (int cx : {41, 46}) {
+            const V2 a = at(cx, 31.9f);
+            props.push_back({P_BENCH, a.x + 4.f, a.y, 0});
+            solid[COY + 31][COX + cx] = true;
+        }
+        tp(TP_FLAGPOLE, 39, 33); tp(TP_FLAGPOLE, 48, 33);   // in the gaps between the stalls, so the poles cross no stall front
+    }
+    // the fountain in the south court, a bench on each side of it
+    tp(TP_FOUNTAIN, 43, 36);
+    for (int cx : {41, 46}) {
+        const V2 a = at(cx, 36.9f);
+        props.push_back({P_BENCH, a.x + 4.f, a.y, 0});
+        solid[COY + 36][COX + cx] = true;
+    }
+    // the portal garden: a hedge round it, the Homestead Portal, beds and a bench; the way in is on the plaza side
+    {
+        auto hedge = [&](int cx, int cy) { tp((cx + cy) % 3 == 0 ? TP_HEDGE1 : TP_HEDGE0, cx, cy); };
+        for (int cx = 24; cx <= 33; cx++) { hedge(cx, 28); hedge(cx, 34); }
+        for (int cy : {29, 30, 31, 32, 33}) hedge(24, cy);
+        for (int cy : {29, 32, 33}) hedge(33, cy);
+        const V2 a = at(27, 31.9f);
+        props.push_back({P_HPORTAL, a.x, a.y, 0});
+        for (int i = 0; i < 3; i++) solid[COY + 31][COX + 26 + i] = true;
+        hportal = a;
+        lanterns.push_back({a.x, a.y - 22.f, 0.9f});
+        tp(TP_BED, 26, 29); tp(TP_BED, 30, 29); tp(TP_BED, 26, 33); tp(TP_BED, 30, 33);
+        const V2 b = at(31, 32.9f);
+        props.push_back({P_BENCH, b.x + 4.f, b.y, 0});
+        solid[COY + 32][COX + 31] = true;
+    }
+    // the yard: fences north and south, a hedge on the east, the cart, the trough and the crate stacks
+    {
+        for (int cx = 54; cx <= 63; cx++)
+            for (int cy : {28, 34}) {
+                const V2 a = at(cx, cy + 0.9f);
+                props.push_back({P_FENCE, a.x, a.y, 0});
+                solid[COY + cy][COX + cx] = true;
+            }
+        for (int cy = 29; cy <= 33; cy++) tp((63 + cy) % 3 == 0 ? TP_HEDGE1 : TP_HEDGE0, 63, cy);
+        tp(TP_CART, 56, 31); tp(TP_TROUGH, 60, 31);
+        tp(TP_STACK0, 56, 33); tp(TP_STACK1, 60, 33);
+    }
+    // planters along the south edge of street B
+    const int planters[][2] = {{30, 41}, {36, 41}, {51, 41}, {57, 41}};
     for (auto& b : planters) {
         const V2 a = at(b[0], b[1] + 0.95f);
         props.push_back({P_PLANTER, a.x, a.y, 0});
         solid[COY + b[1]][COX + b[0]] = true;
-    }
-    {
-        const V2 a = at(38, 31.9f);
-        props.push_back({P_WELL, a.x + 8.f, a.y, 0});
-        solid[COY + 31][COX + 38] = solid[COY + 31][COX + 39] = true;
-    }
-    {   // the Homestead Portal: a standing-stone gate on the west side of the plaza, between the flower shop and the well
-        const V2 a = at(33, 31.9f);
-        props.push_back({P_HPORTAL, a.x, a.y, 0});
-        for (int i = 0; i < 3; i++) solid[COY + 31][COX + 32 + i] = true;
-        hportal = a;
-        lanterns.push_back({a.x, a.y - 22.f, 0.9f});
     }
     {   // town signs where the streets leave the town
         const V2 w = at(TOWN_X0 - 1, 28.6f), e = at(TOWN_X1, 28.6f);
@@ -3410,26 +4989,53 @@ inline void World::generateTown() {
         markSolidAt(e.x, e.y - 2.f);
     }
     Rng tr(seed * 31337u + 4);
-    const int trees[][2] = {{26, 31}, {61, 31}, {25, 40}, {62, 40}, {35, 18}, {52, 18}, {27, 17}, {60, 17}};
+    const int trees[][2] = {{26, 36}, {30, 36}, {57, 36}, {61, 36}, {25, 41}, {62, 41}, {35, 19}, {52, 19}, {27, 19}, {60, 19}};
     for (auto& t : trees) {
         const V2 a = at(t[0], t[1] + 0.9f);
         props.push_back({tr.chance(0.5f) ? P_OAK0 : P_PINE, a.x, a.y, tr.f() * 6.28f});
         solid[COY + t[1]][COX + t[0]] = true;
     }
-    // flowers along the plaza edge (decor)
-    for (int i = 0; i < 40; i++) {
-        const int cx = 24 + (int)(tr.f() * 40), cy = 27 + (int)(tr.f() * 7);
+    // wild flowers on the open grass, and more in the portal garden (decor)
+    for (int i = 0; i < 28; i++) {
+        const int cx = 25 + (int)(tr.f() * 8), cy = 29 + (int)(tr.f() * 5);
         if (tile[COY + cy][COX + cx] == T_COBBLE || solid[COY + cy][COX + cx]) continue;
         decor.push_back({tr.irange(0, 2), (COX + cx) * (float)TS + tr.range(2, 14), (COY + cy) * (float)TS + tr.range(6, 15), tr.f() * 6.28f});
     }
-    // 5. where things are now: the hunter starts on the plaza; the old shop hut is gone (the General Store is a building)
-    spawn = V2((COX + 43.5f) * TS, (COY + 30.f) * TS);
-    questGiver = V2((COX + 45.75f) * TS, (COY + 31.6f) * TS);
+    for (int i = 0; i < 40; i++) {
+        const int cx = 24 + (int)(tr.f() * 40), cy = 27 + (int)(tr.f() * 14);
+        if (tile[COY + cy][COX + cx] == T_COBBLE || solid[COY + cy][COX + cx]) continue;
+        decor.push_back({tr.irange(0, 2), (COX + cx) * (float)TS + tr.range(2, 14), (COY + cy) * (float)TS + tr.range(6, 15), tr.f() * 6.28f});
+    }
+    // 5. where things are now: the hunter starts on the plaza, between the fire and the stalls; the old shop hut is gone (the General Store is a building)
+    spawn = V2((COX + 43.5f) * TS, (COY + 30.6f) * TS);
+    questGiver = V2((COX + ELDER_HOME_X) * TS, (COY + ELDER_HOME_Y) * TS);
     hut = keeper = V2(-99999.f, -99999.f);
     door = V2(bldDoorX(BLD_SHOP, COX), bldDoorY(BLD_SHOP, COY));
 }
 
 #include "farming/homestead_gen.hpp"
+
+// Cypress knees (D_CYPKNEE0-2): the little woody cones that rise round a cypress's foot, in the water and on the bank. Runs after the trees have been thinned, so
+// that no tree that is gone leaves its knees behind; every position is a hash of the tree's own spot (nothing random is used).
+inline void World::spreadCypressKnees() {
+    if (mapId != B_SWAMP) return;
+    for (const Prop& p : props) {
+        if (p.kind != P_CYPRESS0 && p.kind != P_CYPRESS1) continue;
+        const unsigned h0 = hash2((int)p.x, (int)p.y, 0xC1B0u);
+        const int n = (p.kind == P_CYPRESS0 ? 3 : 2) + (int)(h0 % 3u);  // 3-5 at a tall tree, 2-4 at a young one
+        for (int i = 0; i < n; i++) {
+            const unsigned h = hash2((int)p.x + i * 31, (int)p.y - i * 17, 0xC1B1u);
+            const float side = (h & 1u) ? 1.f : -1.f;
+            const float reach = (p.kind == P_CYPRESS0 ? 7.f : 5.f) + (float)((h >> 4) % 100u) * (p.kind == P_CYPRESS0 ? 0.12f : 0.09f);  // out from the trunk's foot
+            const float kx = p.x + side * reach, ky = p.y + (float)((h >> 12) % 7u) - 2.f;  // mostly beside and a little in front of the trunk
+            const int tx = (int)floorf(kx / TS), ty = (int)floorf(ky / TS);
+            if (tx < 2 || ty < 2 || tx >= MW - 2 || ty >= MH - 2) continue;
+            const uint8_t t = tile[ty][tx];
+            if (t == T_DIRT || t == T_BOG || plank[ty][tx]) continue;  // not on the trails or the decks, nor out in the deep
+            decor.push_back({D_CYPKNEE0 + (int)((h >> 20) % 3u), kx, ky, (float)((h >> 8) & 255u) / 255.f * 6.28f});
+        }
+    }
+}
 
 // Keeps trees (oaks, pines, snow spruces, dead and bare trees) from piling on top of each other. Runs once after a map is generated: walking the trees in order, a tree is
 // dropped when its canopy would cover more than TREE_OVERLAP (a share, 0 to 1) of an already kept tree's canopy (tree_lime.hpp). Rocks, bushes and everything else are left alone. Nothing random is used, so the map stays the same every run.
@@ -3442,12 +5048,13 @@ inline void World::thinTrees() {
     out.reserve(props.size());
     for (const Prop& p : props) {
         const bool tree = p.kind == P_OAK0 || p.kind == P_OAK1 || p.kind == P_PINE || p.kind == P_SNOWPINE || p.kind == P_DEADTREE0 ||
-                          p.kind == P_DEADTREE1 || p.kind == P_BARETREE;
+                          p.kind == P_DEADTREE1 || p.kind == P_BARETREE || p.kind == P_CYPRESS0 || p.kind == P_CYPRESS1;
         if (!tree) { out.push_back(p); continue; }
         const int tx = (int)(p.x / TS), ty = (int)(p.y / TS);
         float w = PINE_W, h = PINE_H;  // the size of the tree's sprite: how far its top reaches sideways and up
         if (p.kind == P_OAK0 || p.kind == P_OAK1) { const OakVar& v = OAK_VAR[oakVariantFor(tx, ty)]; w = (float)v.w; h = (float)v.h; }
         else if (p.kind == P_SNOWPINE) { w = SNOW_SPRUCE_W; h = SNOW_SPRUCE_H; }
+        else if (p.kind == P_CYPRESS0 || p.kind == P_CYPRESS1) { w = cypress::dim(p.kind == P_CYPRESS0 ? 0 : 1).w * 0.88f; h = cypress::dim(p.kind == P_CYPRESS0 ? 0 : 1).h * 0.95f; }  // (the crown's core: the moss and the outer sprays may overlap)
         else if (p.kind != P_PINE) { w = DEAD_SPRUCE_W; h = DEAD_SPRUCE_H; }
         const T t{p.x, p.y, w, h * 0.7f};
         const int cx = (int)(p.x / CELL), cy = (int)(p.y / CELL);
@@ -3475,6 +5082,48 @@ inline void World::thinTrees() {
     }
     props.swap(out);
 }
+
+// The pictures of the cacti and the ice spikes (width, height, and where the foot is): fitRocks needs them to keep these apart from the rocks and from each other.
+// `wildwood --spritecheck` compares them with the real sprites and fails when they differ, so they cannot go stale unnoticed.
+struct FootBox { int w, h, ax, ay; };
+constexpr FootBox CACTUS_BOX[2] = {{24, 26, 12, 24}, {16, 16, 8, 14}};
+constexpr FootBox ICESPIKE_BOX[ICE_SPIKE_STAGES] = {{19, 16, 9, 13}, {25, 21, 12, 18}, {29, 27, 14, 24}, {35, 34, 17, 31}, {39, 42, 19, 39}};
+// ...and the resource nodes (the ores are rocks, 30 x 30; every plant is 18 x 18) and the decor that stands like an object (a bush, a stump, a desert rock, a skull, a buried rock)
+inline FootBox nodeFoot(int kind) {
+    const bool ore = kind == RN_ORE || kind == RN_COPPER || kind == RN_SILVER || kind == RN_GOLD || kind == RN_COAL || kind == RN_AMBER;
+    return ore ? FootBox{30, 30, 15, 27} : FootBox{18, 18, 9, 16};
+}
+constexpr FootBox DESERT_ROCK_BOX[4] = {{21, 13, 10, 11}, {26, 17, 13, 15}, {21, 18, 10, 16}, {27, 22, 13, 20}};
+// the ruins and markers that decor must keep clear of (their pictures: the ruin walls, columns, arches, standing stones, graves, cairns and logs)
+inline bool propFoot(int kind, FootBox& f) {
+    switch (kind) {
+        case P_COLUMN: case P_STANDING: f = {16, 36, 8, 34}; return true;
+        case P_RUINWALL: f = {52, 22, 26, 20}; return true;
+        case P_ARCH: f = {56, 44, 28, 42}; return true;
+        case P_GRAVE: f = {16, 20, 8, 18}; return true;
+        case P_CAIRN: f = {18, 24, 9, 22}; return true;
+        case P_LOG: f = {28, 12, 14, 10}; return true;
+        case P_SNOWLOG: f = {20, 10, 10, 8}; return true;
+        default: return false;
+    }
+}
+// false for the decor that is ground cover (flowers, tufts, pebbles, tracks...): it is meant to overlap
+inline bool decorFoot(int kind, int mapId, FootBox& f) {
+    switch (kind) {
+        case D_BUSH0: case D_BUSH1:
+            if (kind == D_BUSH1 && (mapId == B_SNOW || mapId == B_MOUNTAIN)) f = {18, 14, 9, 12};
+            else if (kind == D_BUSH1 && mapId == B_SWAMP) f = {24, 20, 12, 15};
+            else f = {24, 19, 12, 16};
+            return true;
+        case D_DRYBUSH: f = {18, 14, 9, 12}; return true;
+        case D_SKULL: f = {10, 8, 5, 6}; return true;
+        case D_DROCK0: case D_DROCK1: case D_DROCK2: case D_DROCK3: f = DESERT_ROCK_BOX[kind - D_DROCK0]; return true;
+        case D_BURIEDROCK: f = {14, 10, 7, 8}; return true;
+        case D_STUMP: f = {14, 11, 7, 8}; return true;
+        default: return false;
+    }
+}
+
 
 // Gives every rock one of its 5 looks and makes it block as wide as that sprite is. A look is used only when all the extra tiles it
 // needs are free, plain ground (not a trail, water, a cliff or something already blocking); otherwise the next look is tried, and a
@@ -3505,6 +5154,81 @@ inline void World::fitRocks() {
         }
         return false;
     };
+    // Cliffs and plateaus: an object's base (its width and lowest 8 px: the foot, 6 above and 2 below) may not stand on a cliff face (more than a quarter of it), across the edge
+    // of a plateau top (half on the top, half on the lower ground) or on a ramp. `wildwood --spritecheck` (sprite_overlap_check.cpp) measures the same thing from the real pictures.
+    auto cliffBase = [&](float bx0, float bx1, float fy) {
+        const float by0 = fy - 6.f, by1 = fy + 2.f, area = std::max(1.f, (bx1 - bx0) * (by1 - by0));
+        float ca = 0.f;
+        bool top = false, low = false;
+        for (int ty = std::max(0, (int)floorf(by0 / TS)); ty <= std::min(MH - 1, (int)floorf((by1 - 0.01f) / TS)); ty++)
+            for (int tx = std::max(0, (int)floorf(bx0 / TS)); tx <= std::min(MW - 1, (int)floorf((bx1 - 0.01f) / TS)); tx++) {
+                const float iw = std::min(bx1, (tx + 1) * (float)TS) - std::max(bx0, tx * (float)TS), ih = std::min(by1, (ty + 1) * (float)TS) - std::max(by0, ty * (float)TS);
+                if (iw <= 0.f || ih <= 0.f) continue;
+                if (tile[ty][tx] == T_CLIFF) ca += iw * ih;
+                else if (plat[ty][tx] == 1) top = true;
+                else low = true;
+            }
+        if (ca / area > 0.25f || (top && low)) return true;
+        const int ftx = std::max(0, std::min(MW - 1, (int)(((bx0 + bx1) * 0.5f) / TS))), fty = std::max(0, std::min(MH - 1, (int)(fy / TS)));
+        return plat[fty][ftx] == 2;
+    };
+    // ...and the whole picture (a crown, a rock's body, a bush) may not be drawn mostly over a cliff face: more than half of it on cliff tiles
+    auto cliffPic = [&](const Box& b) {
+        const float area = std::max(1.f, (b.x1 - b.x0) * (b.y1 - b.y0));
+        float ca = 0.f;
+        for (int ty = std::max(0, (int)floorf(b.y0 / TS)); ty <= std::min(MH - 1, (int)floorf((b.y1 - 0.01f) / TS)); ty++)
+            for (int tx = std::max(0, (int)floorf(b.x0 / TS)); tx <= std::min(MW - 1, (int)floorf((b.x1 - 0.01f) / TS)); tx++) {
+                if (tile[ty][tx] != T_CLIFF) continue;
+                const float iw = std::min(b.x1, (tx + 1) * (float)TS) - std::max(b.x0, tx * (float)TS), ih = std::min(b.y1, (ty + 1) * (float)TS) - std::max(b.y0, ty * (float)TS);
+                if (iw > 0.f && ih > 0.f) ca += iw * ih;
+            }
+        return ca / area > 0.45f;  // (a little under the 0.5 that `wildwood --spritecheck` allows: a few of the sizes used here are the sprite's size, rounded)
+    };
+    auto inEdge = [&](float x, float y) { return x < 3 * TS || y < 3 * TS || x > MW * TS - 3 * TS || y > MH * TS - 3 * TS; };  // (the border wall is left as it is)
+    std::vector<bool> drop(props.size(), false);
+    // A rock does not stand on a tree's trunk either: the trees (already thinned, and never moved or dropped here) enter the list as a box over their trunk and roots.
+    for (size_t ti = 0; ti < props.size(); ti++) {
+        const Prop& t = props[ti];
+        if (!isTreeKind(t.kind) && t.kind != P_WITCHTREE) continue;
+        float w = PINE_W, h = PINE_H;  // the size of the tree's picture (as thinTrees reads it)
+        float fax = -1.f, fay = -1.f;  // where its foot is in the picture (-1: the middle of the bottom edge)
+        if (t.kind == P_OAK0 || t.kind == P_OAK1) { const OakVar& v = OAK_VAR[oakVariantFor((int)(t.x / TS), (int)(t.y / TS))]; w = (float)v.w; h = (float)v.h; fax = (float)v.ax; fay = (float)v.ay; }
+        else if (t.kind == P_SNOWPINE) { w = SNOW_SPRUCE_W; h = SNOW_SPRUCE_H; }
+        else if (t.kind == P_PALM) { w = 40.f; h = 52.f; }
+        else if (t.kind == P_WITCHTREE) { w = 72.f; h = 76.f; }
+        else if (t.kind != P_PINE) { w = DEAD_SPRUCE_W; h = DEAD_SPRUCE_H; }
+        if (!inEdge(t.x, t.y) && (cliffBase(t.x - w * 0.3f, t.x + w * 0.3f, t.y) || cliffPic(Box{t.x - (fax >= 0.f ? fax : w * 0.5f), t.y - (fay >= 0.f ? fay : h), t.x - (fax >= 0.f ? fax : w * 0.5f) + w, t.y - (fay >= 0.f ? fay : h) + h}))) {  // a tree on a cliff face or across a plateau's edge goes, and its tile is free again
+            drop[ti] = true;
+            const int tx = (int)(t.x / TS), ty = (int)(t.y / TS);
+            if (tx >= 0 && ty >= 0 && tx < MW && ty < MH) solid[ty][tx] = false;
+            continue;
+        }
+        kept.push_back(Box{t.x - w * 0.3f, t.y + 1.f - h * 0.3f, t.x + w * 0.3f, t.y + 1.f});  // the trunk and roots: the lowest 30% and the middle 60%
+    }
+    // The resource nodes are never moved or dropped here: a rock that would sit on one yields to it.
+    // A node that stands on a cliff or across a plateau's edge is moved a few pixels onto the ground beside it (it is a resource: it is not dropped).
+    for (ResNode& n : nodes) {
+        const FootBox f = nodeFoot(n.kind);
+        auto clash = [&](float x, float y) { return cliffBase(x - f.ax, x - f.ax + f.w, y) || cliffPic(Box{x - f.ax, y - f.ay, x - f.ax + f.w, y - f.ay + f.h}); };
+        if (!inEdge(n.x, n.y) && clash(n.x, n.y)) {
+            static const int DX[8] = {1, -1, 0, 0, 1, -1, 1, -1}, DY[8] = {0, 0, 1, -1, 1, 1, -1, -1};
+            bool moved = false;
+            for (int r = 3; r <= 15 && !moved; r += 3)
+                for (int d = 0; d < 8 && !moved; d++) {
+                    const float nx = n.x + DX[d] * r, ny = n.y + DY[d] * r;
+                    const int tx = (int)(nx / TS), ty = (int)(ny / TS);
+                    if (tx < 3 || ty < 3 || tx >= MW - 3 || ty >= MH - 3 || solid[ty][tx] || tileSolid(tile[ty][tx]) || clash(nx, ny)) continue;
+                    n.x = nx, n.y = ny, moved = true;
+                }
+        }
+        kept.push_back(Box{n.x - f.ax, n.y - f.ay, n.x - f.ax + f.w, n.y - f.ay + f.h});
+    }
+    // The summit cairn's boulders and the like stand beside a landmark on purpose: those keep their place. Every other boulder is judged like any other rock.
+    auto atLandmark = [&](const Prop& p) {
+        for (const Landmark& lm : landmarks)
+            if (fabsf(lm.x - p.x) < 6.f * TS && fabsf(lm.y - p.y) < 6.f * TS) return true;
+        return false;
+    };
     std::vector<size_t> order;
     for (int pass = 0; pass < 3; pass++)
         for (size_t i = 0; i < props.size(); i++) {
@@ -3512,7 +5236,6 @@ inline void World::fitRocks() {
             const int rc = rockClass(k);
             if (rc >= 0 && rc == 2 - pass) order.push_back(i);
         }
-    std::vector<bool> drop(props.size(), false);
     for (size_t i : order) {
         Prop& p = props[i];
         const int tx = (int)(p.x / TS), ty = (int)(p.y / TS);
@@ -3522,6 +5245,7 @@ inline void World::fitRocks() {
         for (int k = 0; k < ROCK_LOOKS && !done; k++) {
             const int look = (start + k) % ROCK_LOOKS;
             if (crowds(boxOf(p, look))) continue;
+            if (const Box lb = boxOf(p, look); cliffBase(lb.x0, lb.x1, p.y) || cliffPic(lb)) continue;  // another look may be narrow enough to stand clear of the cliff
             int x0, y0, x1, y1;
             rockFoot(p, look, false, x0, y0, x1, y1);
             bool ok = true;
@@ -3536,10 +5260,12 @@ inline void World::fitRocks() {
             done = true;
         }
         if (done) continue;
-        // no look fits without a crowded picture or a blocked footprint: a boulder stays as it is (blocking its own tile), the rest go
+        // no look fits without a crowded picture or a blocked footprint: a rock with a free picture stays as it is (blocking its own tile), a boulder beside a landmark too,
+        // the rest go (a boulder that was kept whatever stood there used to pile up with its neighbours; repairReach, which runs after this, reopens any way a drop cut)
         bool free = true;
         for (int k = 0; k < ROCK_LOOKS && free; k++) free = !crowds(boxOf(p, (start + k) % ROCK_LOOKS));
-        if (p.kind == P_BOULDER || p.kind == P_SANDBOULDER || free) {
+        const Box sb = boxOf(p, start);
+        if ((free && !cliffBase(sb.x0, sb.x1, p.y) && !cliffPic(sb)) || ((p.kind == P_BOULDER || p.kind == P_SANDBOULDER) && atLandmark(p))) {
             p.ph = 100.f + start;
             solid[ty][tx] = true;
             kept.push_back(boxOf(p, start));
@@ -3547,6 +5273,42 @@ inline void World::fitRocks() {
             drop[i] = true;
             solid[ty][tx] = false;  // it blocked its own tile (placed that way): the tile is free again
         }
+    }
+    // The cacti and the ice spikes come after the rocks and yield to them (and to each other, the bigger first): one that would cover more than ROCK_OVERLAP of a
+    // picture already kept is dropped, and its tile is free again.
+    for (size_t i = 0; i < props.size(); i++) {
+        const Prop& p = props[i];
+        const bool cactus = p.kind == P_CACTUS0 || p.kind == P_CACTUS1, spike = p.kind == P_ICESPIKE;
+        if (!cactus && !spike) continue;
+        const int tx = (int)(p.x / TS), ty = (int)(p.y / TS);
+        if (tx < 2 || ty < 2 || tx >= MW - 2 || ty >= MH - 2) continue;
+        const FootBox& f = cactus ? CACTUS_BOX[p.kind - P_CACTUS0] : ICESPIKE_BOX[std::max(0, std::min(ICE_SPIKE_STAGES - 1, (int)p.ph % ICE_SPIKE_STAGES))];
+        const Box b{p.x - f.ax, p.y - f.ay, p.x - f.ax + f.w, p.y - f.ay + f.h};
+        if (crowds(b) || cliffBase(b.x0, b.x1, p.y) || cliffPic(b)) {
+            drop[i] = true;
+            solid[ty][tx] = false;
+        } else kept.push_back(b);
+    }
+    // Last the decor that stands like an object: a bush, a stump, a desert rock, a skull or a buried rock that would cover more than ROCK_OVERLAP of anything already kept
+    // (the rocks, trees, nodes, cacti and ice spikes, and the decor before it) is dropped. It never blocks, so there is no tile to free.
+    for (const Prop& pr : props) {
+        FootBox f;
+        if (propFoot(pr.kind, f)) kept.push_back(Box{pr.x - f.ax, pr.y - f.ay, pr.x - f.ax + f.w, pr.y - f.ay + f.h});
+    }
+    {
+        std::vector<Decor> keptDecor;
+        keptDecor.reserve(decor.size());
+        for (const Decor& d : decor) {
+            FootBox f;
+            if (!decorFoot(d.kind, mapId, f)) { keptDecor.push_back(d); continue; }
+            const int tx = (int)(d.x / TS), ty = (int)(d.y / TS);
+            const Box b{d.x - f.ax, d.y - f.ay, d.x - f.ax + f.w, d.y - f.ay + f.h};
+            if (tx < 2 || ty < 2 || tx >= MW - 2 || ty >= MH - 2 || (!crowds(b) && !cliffBase(b.x0, b.x1, d.y) && !cliffPic(b))) {
+                keptDecor.push_back(d);
+                kept.push_back(b);
+            }
+        }
+        decor.swap(keptDecor);
     }
     std::vector<Prop> out;
     out.reserve(props.size());

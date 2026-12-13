@@ -80,6 +80,11 @@ inline void World::generateInterior(int kind) {
     landmarks.clear();
     lanterns.clear();
     camps.clear();
+    lairX = lairY = -1.f;
+    arenaX = arenaY = -1.f; arenaR = 0.f;
+    pierTiles.clear();
+    gladeX = gladeY = -1.f;
+    glowCaps.clear();
     npcs.clear();
     stations.clear();
     memset(solid, 0, sizeof(solid));
