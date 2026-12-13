@@ -62,3 +62,94 @@ inline void styleActor(Img& im, u32 outCol, int mode) {
         }
     im = o;
 }
+
+// Redraws a picture smaller (k < 1) about the point (ax, ay), which stays where it is (a foot anchor): each new pixel takes the colour that fills most of
+// the patch of old pixels it covers, so the flat bands of the cell shading stay flat and no new colours appear. A rarer colour that stands out from the
+// dominant one (an eye, a highlight, a tooth) is favoured, so small details survive; a pixel is empty when less than half its patch is drawn. Meant to be
+// applied BEFORE the contour is drawn. The canvas keeps its size.
+inline void shrinkAbout(Img& im, float k, float ax, float ay) {
+    if (k >= 0.999f) return;
+    const Img src = im;
+    const float half = 0.5f / k;
+    for (int y = 0; y < im.h; y++)
+        for (int x = 0; x < im.w; x++) {
+            const float sx = ax + (x + 0.5f - ax) / k, sy = ay + (y + 0.5f - ay) / k;
+            const int x0 = (int)ceilf(sx - half - 0.5f), x1 = (int)floorf(sx + half - 0.5f), y0 = (int)ceilf(sy - half - 0.5f), y1 = (int)floorf(sy + half - 0.5f);
+            u32 col[16]; int cnt[16], nc = 0, total = 0, solid = 0;
+            for (int yy = y0; yy <= y1; yy++)
+                for (int xx = x0; xx <= x1; xx++) {
+                    total++;
+                    const u32 c = src.get(xx, yy);
+                    if (cA(c) < 60) continue;
+                    solid++;
+                    int i = 0;
+                    while (i < nc && col[i] != c) i++;
+                    if (i == nc && nc < 16) { col[nc] = c; cnt[nc] = 0; nc++; }
+                    if (i < nc) cnt[i]++;
+                }
+            if (total == 0 || solid * 2 < total || nc == 0) { im.set(x, y, 0); continue; }
+            int dom = 0;
+            for (int i = 1; i < nc; i++) if (cnt[i] > cnt[dom]) dom = i;
+            int best = dom;
+            float bs = (float)cnt[dom];
+            for (int i = 0; i < nc; i++) {
+                if (i == dom) continue;
+                const float d = (abs((int)cR(col[i]) - (int)cR(col[dom])) + abs((int)cG(col[i]) - (int)cG(col[dom])) + abs((int)cB(col[i]) - (int)cB(col[dom]))) / 765.f;
+                const float sc = cnt[i] * (1.f + 1.6f * d);
+                if (sc > bs) { bs = sc; best = i; }
+            }
+            im.set(x, y, col[best]);
+        }
+}
+
+// Redraws a set of frames of one object smaller (k < 1) about its anchor (see shrinkAbout), crops them all to the same box (so the anchor still lines up from one frame to
+// the next and the texture holds no empty margin) and moves the anchor to match. k >= 1 leaves the frames as they are.
+inline void shrinkFrames(std::vector<Img>& frames, float k, int& ax, int& ay) {
+    if (k >= 0.999f || frames.empty()) return;
+    int x0 = 1 << 20, y0 = 1 << 20, x1 = -1, y1 = -1;
+    for (Img& im : frames) {
+        shrinkAbout(im, k, ax + 0.5f, ay + 1.f);
+        for (int y = 0; y < im.h; y++)
+            for (int x = 0; x < im.w; x++)
+                if (cA(im.get(x, y)) > 0) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+    }
+    if (x1 < 0) return;
+    x0 = std::max(0, x0 - 1); y0 = std::max(0, y0 - 1);
+    x1 = std::min(frames[0].w - 1, x1 + 1); y1 = std::min(frames[0].h - 1, y1 + 1);
+    for (Img& im : frames) {
+        Img o(x1 - x0 + 1, y1 - y0 + 1);
+        for (int y = 0; y < o.h; y++)
+            for (int x = 0; x < o.w; x++) o.set(x, y, im.get(x + x0, y + y0));
+        im = std::move(o);
+    }
+    ax -= x0;
+    ay -= y0;
+}
+
+// A lone shaded pixel (no 4-neighbour of its own colour) whose colour is close to what surrounds it is a shading step that landed on its own, not a detail:
+// it is folded into the neighbouring colour. Eyes, teeth and other contrasting details (further than maxDist from the neighbours) are kept. OUT stays as it is.
+inline void foldShadeNoise(Img& im, u32 outCol, int maxDist = 150, int passes = 2) {
+    for (int pass = 0; pass < passes; pass++) {
+        const Img src = im;
+        for (int y = 0; y < im.h; y++)
+            for (int x = 0; x < im.w; x++) {
+                const u32 c = src.get(x, y);
+                if (cA(c) < 255 || c == outCol) continue;
+                static const int DX[4] = {1, -1, 0, 0}, DY[4] = {0, 0, 1, -1};
+                u32 nb[4]; int n = 0;
+                bool same = false;
+                for (int k = 0; k < 4; k++) {
+                    const u32 o = src.get(x + DX[k], y + DY[k]);
+                    if (cA(o) < 255 || o == outCol) continue;
+                    if (o == c) same = true;
+                    nb[n++] = o;
+                }
+                if (same || n < 2) continue;
+                u32 best = 0; int bc = 1;
+                for (int i = 0; i < n; i++) { int cnt = 0; for (int j = 0; j < n; j++) cnt += nb[j] == nb[i]; if (cnt > bc) { bc = cnt; best = nb[i]; } }
+                if (bc < 2) continue;
+                const int d = abs((int)cR(c) - (int)cR(best)) + abs((int)cG(c) - (int)cG(best)) + abs((int)cB(c) - (int)cB(best));
+                if (d <= maxDist) im.set(x, y, best);
+            }
+    }
+}

@@ -88,6 +88,18 @@ inline Img restOnGround(const Img& src, int ground) {
     return o;
 }
 
+// How much smaller than first drawn a crawler is shown (applied to the finished picture, before its contour): the marsh frog was as big as a rabbit and
+// the alligator 1.6 moose lengths long. -DWW_CLASSIC_ANIMALS restores the old sizes.
+constexpr float SWAMP_FROG_K = 0.63f, SWAMP_GATOR_K = 0.83f;
+inline float crawlerShrink(int kind) {
+#ifdef WW_CLASSIC_ANIMALS
+    (void)kind;
+    return 1.f;
+#else
+    return kind == A_FROG ? SWAMP_FROG_K : kind == A_GATOR ? SWAMP_GATOR_K : 1.f;
+#endif
+}
+
 // One finished picture and where the animal's feet are in it.
 struct CArt {
     Img im;
@@ -116,6 +128,12 @@ inline Img rollImg(const Img& src, float roll, int ground) {
 
 // ================================================================= snakes (rattlesnake, water moccasin)
 constexpr u32 SNAKE_PINK = 0xffe56b7a;
+#ifndef WW_CLASSIC_ANIMALS
+namespace swc {  // (the cell-shaded swamp crawlers: sprites_swamp_crawl.hpp)
+inline void moccasinMarks(Cv& cv, const QuadSpec& s, const std::vector<float>& X, const std::vector<float>& Y, const std::vector<float>& TH, float x0);
+inline void moccasinHeadMarks(Cv& cv, const QuadSpec& s, float hx, float hy, const CPose& P);
+}
+#endif
 
 // The head, facing east, its centre at (hx, hy): closed, or with the jaws apart (the mouth showing, fangs hanging from the upper jaw).
 inline void paintSnakeHead(Cv& cv, const QuadSpec& s, float hx, float hy, const CPose& P, bool rattler) {
@@ -137,6 +155,9 @@ inline void paintSnakeHead(Cv& cv, const QuadSpec& s, float hx, float hy, const 
             if (P.jaw > 0.5f) cv.set(hx + s.hr - 2.4f, hy - up + 1.2f + k * 0.8f, HEX(0xf6f1de));
         }
     }
+#ifndef WW_CLASSIC_ANIMALS
+    if (!rattler) swc::moccasinHeadMarks(cv, s, hx, hy, P);
+#endif
     const float ex = hx + 0.8f, ey = hy - up - 0.8f;
     if (P.dead) {  // crossed out
         const u32 x = HEX(0x2a1a14);
@@ -222,13 +243,27 @@ inline void paintSnakeSide(Cv& cv, const QuadSpec& s, const CPose& P, bool rattl
     for (int i = 0; i < n; i++) {
         const float t = i / (float)(n - 1);  // 0 tail .. 1 head
         const float neck = expf(-powf((t - 0.9f) / 0.06f, 2.f));  // the neck is narrower than the head and the body behind it
-        float th = (0.9f + 1.9f * std::min(1.f, t * 2.4f)) * (1.f + 0.14f * P.breath * sinf(t * 3.14159f)) * (1.f - 0.25f * neck);
+#ifndef WW_CLASSIC_ANIMALS
+        const float girth = rattler ? 1.f : 1.16f;  // (the cottonmouth is a heavy-bodied snake)
+#else
+        const float girth = 1.f;
+#endif
+        float th = girth * (0.9f + 1.9f * std::min(1.f, t * 2.4f)) * (1.f + 0.14f * P.breath * sinf(t * 3.14159f)) * (1.f - 0.25f * neck);
         X[i] = x0 + t * len + P.ext * t * t * t - P.pull * t * t * t;
         float y = baseY - 0.5f - 1.7f * P.amp * sinf(t * freq + P.ph) * (0.35f + 0.65f * t) - P.lift * powf(t, 2.2f);
         Y[i] = std::min(y, ground - th * 0.9f);  // (nothing sinks into the ground)
         TH[i] = th;
     }
     for (int i = 0; i < n; i++) cv.ell(X[i], Y[i], TH[i], TH[i], s.body);  // the body
+#ifndef WW_CLASSIC_ANIMALS
+    if (!rattler) {
+        for (int i = 0; i < n; i++) cv.set(X[i], Y[i] - TH[i] * 0.62f, s.light);
+        swc::moccasinMarks(cv, s, X, Y, TH, x0);
+        paintSnakeTail(cv, s, X[0], Y[0], P, rattler);
+        paintSnakeHead(cv, s, X[n - 1] + 1.5f, Y[n - 1], P, rattler);
+        return;
+    }
+#endif
     for (int i = 0; i < n; i++) {                                           // the pale stripe along the back and the belly colour along the underside
         cv.set(X[i], Y[i] - TH[i] * 0.62f, s.light);
         cv.set(X[i], Y[i] + TH[i] * 0.72f, s.belly);
@@ -575,6 +610,10 @@ inline CPose frogPose(int st, int i) {
     return P;
 }
 
+#ifndef WW_CLASSIC_ANIMALS
+#include "animals/sprites_swamp_crawl.hpp"
+#endif
+
 // ================================================================= alligators
 constexpr u32 TEETH = 0xfff2ecd2, GATOR_MOUTH = 0xffb8454f, GATOR_TONGUE = 0xffe08a8a;
 
@@ -722,6 +761,8 @@ inline CPose gatorPose(int st, int i) {
     }
     return P;
 }
+
+#include "animals/sprites_boss_gator.hpp"
 
 // ================================================================= seals
 inline void paintSealSide(Cv& cv, const QuadSpec& s, const CPose& P) {
@@ -1005,8 +1046,14 @@ inline CArt paintCrawlerArt(int kind, const QuadSpec& s, int view, int st, int p
         switch (art) {
             case ART_SNAKE: paintSnakeSide(cv, s, P, s.tail == 9); break;
             case ART_LIZARD: paintLizardSide(cv, s, P); break;
-            case ART_FROG: paintFrogSide(cv, s, P); break;
-            case ART_GATOR: paintGatorSide(cv, s, P); break;
+            case ART_FROG:
+#ifndef WW_CLASSIC_ANIMALS
+                swc::paintFrogSide2(cv, s, P);
+#else
+                paintFrogSide(cv, s, P);
+#endif
+                break;
+            case ART_GATOR: if (s.bossArt) bg::paintBossGatorSide(cv, s, P); else paintGatorSide(cv, s, P); break;
             case ART_SEAL: paintSealSide(cv, s, P); break;
             default: {  // (no painter: the old walk picture)
                 Img old = paintAnimal(kind, s, st == AN_WALK || st == AN_RUN ? pose & 3 : 0, st == AN_DEATH && pose >= 3);
@@ -1015,6 +1062,9 @@ inline CArt paintCrawlerArt(int kind, const QuadSpec& s, int view, int st, int p
         }
         const int ground = (int)cv.oy + s.H - 2;
         Img im = cv.im;
+#ifndef WW_CLASSIC_ANIMALS
+        if (art == ART_FROG || (art == ART_SNAKE && s.tail != 9)) swc::tubeShade(im, s.body, s.light, s.belly, s.dark);
+#endif
         if (P.tilt > 0.f) im = rollImg(im, P.tilt, ground);
         if (P.drop != 0.f) {
             Img o(im.w, im.h);
@@ -1025,6 +1075,7 @@ inline CArt paintCrawlerArt(int kind, const QuadSpec& s, int view, int st, int p
                 }
             im = o;
         }
+        shrinkAbout(im, crawlerShrink(kind), s.cx + cv.ox, (float)ground + 1.f);
         im.outline(OUT);
         out.ax = (int)(s.cx + cv.ox);
         out.ay = ground;
@@ -1036,7 +1087,10 @@ inline CArt paintCrawlerArt(int kind, const QuadSpec& s, int view, int st, int p
         return out;
     }
     // front and back
-    Img im = paintCrawlerNS(art, s, P, view == 2);
+    Img im = (art == ART_GATOR && s.bossArt) ? bg::paintBossGatorNS(s, P, view == 2) : paintCrawlerNS(art, s, P, view == 2);
+#ifndef WW_CLASSIC_ANIMALS
+    if (art == ART_FROG || (art == ART_SNAKE && s.tail != 9)) swc::tubeShade(im, s.body, s.light, s.belly, s.dark);
+#endif
     int ground = im.h - 2 - CV_NS_PADB;  // (the picture's feet: the canvas keeps room below them)
     out.ax = im.w / 2;
     out.ay = ground;
@@ -1050,6 +1104,7 @@ inline CArt paintCrawlerArt(int kind, const QuadSpec& s, int view, int st, int p
             }
         im = o;
     }
+    shrinkAbout(im, crawlerShrink(kind), im.w * 0.5f, (float)ground + 1.f);
     im.outline(OUT);
     out.im = std::move(im);
     return out;
@@ -1067,8 +1122,11 @@ inline void buildCrawlerCombo(RendererT* r, CrawlerBank& B, int kind, int form, 
         for (int st = 0; st < AN_COUNT; st++)
             for (int i = 0; i < C->poses[st] && i < AN_MAXF; i++) {
                 CArt a = paintCrawlerArt(kind, sp, v, st, i);
+#ifndef WW_CLASSIC_ANIMALS
+                if (swampBeast(kind)) foldShadeNoise(a.im, OUT);
+#endif
                 richenActor(a.im, OUT);
-                styleActor(a.im, OUT, 1);
+                styleActor(a.im, OUT, sp.bossArt ? 0 : 1);  // animals get a warm-white rim; the boss a dark contour like its reference painting
                 B.s[combo][v][st][i] = makeSpr(r, a.im, a.ax, a.ay, true);
             }
     B.built[combo] = true;

@@ -202,11 +202,15 @@ struct WaterArt {
                 u32 c = PAL[lvl][patIdx(pat(px, py))];
                 if (land) {  // distance to the nearest dry land, in pixels
                     const float cx = x + 0.5f, cy = y + 0.5f;
-                    float dist = 99.f;
-                    if (N) dist = std::min(dist, cy);
-                    if (S) dist = std::min(dist, 16.f - cy);
-                    if (W) dist = std::min(dist, cx);
-                    if (E) dist = std::min(dist, 16.f - cx);
+                    float dN = N ? cy : 99.f, dS = S ? 16.f - cy : 99.f, dW = W ? cx : 99.f, dE = E ? 16.f - cx : 99.f;
+                    // a convex corner of the water (dry land on two sides that meet) bends round in a quarter circle instead of ending in a square: the rounded-rectangle distance, which
+                    // is the plain distance to the side everywhere but within RR pixels of the corner
+                    constexpr float RR = 6.f;
+                    if (N && W && cx < RR && cy < RR) dN = dW = RR - hypotf(RR - cx, RR - cy);
+                    if (N && E && 16.f - cx < RR && cy < RR) dN = dE = RR - hypotf(RR - (16.f - cx), RR - cy);
+                    if (S && W && cx < RR && 16.f - cy < RR) dS = dW = RR - hypotf(RR - cx, RR - (16.f - cy));
+                    if (S && E && 16.f - cx < RR && 16.f - cy < RR) dS = dE = RR - hypotf(RR - (16.f - cx), RR - (16.f - cy));
+                    float dist = std::min(std::min(dN, dS), std::min(dW, dE));
                     if (NW && !N && !W) dist = std::min(dist, hypotf(cx, cy));
                     if (NE && !N && !E) dist = std::min(dist, hypotf(16.f - cx, cy));
                     if (SW && !S && !W) dist = std::min(dist, hypotf(cx, 16.f - cy));

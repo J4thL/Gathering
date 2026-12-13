@@ -8,7 +8,7 @@ const u32 W = HEX(0xf4f8fc), W2 = HEX(0xdbe6f2), BL = HEX(0xaec3da), OUTL = HEX(
 }
 
 // The lookout (32 x 64, anchored at the middle of its foot): a stone tower with a timber platform and a brazier burning on top.
-inline Img mkLookout() {
+inline Img mkLookout(bool snow = true) {  // snow = false: the bare tower the mountains' Watchtower is below the snow line
     using namespace snowlm;
     Img im(32, 64);
     const u32 S1 = HEX(0x9aa2b2), S2 = HEX(0x7b8496), S3 = HEX(0x5c6578), MORT = HEX(0x4a5266);
@@ -30,15 +30,21 @@ inline Img mkLookout() {
     im.rect(15, 53, 3, 1, HEX(0x24180f));
     im.set(13, 58, WOOD); im.set(19, 58, WOOD2);
     im.rect(12, 34, 2, 4, HEX(0x1a1420)); im.rect(19, 40, 2, 4, HEX(0x1a1420));  // two arrow slits
-    // snow lying on the footing and in the courses
-    im.rect(4, 59, 24, 3, W); im.rect(6, 58, 8, 1, W); im.rect(19, 58, 7, 1, W2); im.rect(5, 61, 22, 1, W2);
-    for (int y = 28; y <= 52; y += 8) { im.set(10 - (y - 28) / 8, y, W); im.set(11 - (y - 28) / 8, y, W2); }
+    // snow lying on the footing and in the courses (bare: a plain footing of stone and a few stones fallen at its foot)
+    if (snow) {
+        im.rect(4, 59, 24, 3, W); im.rect(6, 58, 8, 1, W); im.rect(19, 58, 7, 1, W2); im.rect(5, 61, 22, 1, W2);
+        for (int y = 28; y <= 52; y += 8) { im.set(10 - (y - 28) / 8, y, W); im.set(11 - (y - 28) / 8, y, W2); }
+    } else {
+        im.rect(4, 59, 24, 3, S2); im.rect(6, 58, 8, 1, S1); im.rect(19, 58, 7, 1, S2); im.rect(5, 61, 22, 1, S3);
+        im.rect(3, 60, 3, 2, S1); im.rect(26, 60, 3, 2, S3);
+        for (int x = 6; x <= 24; x += 6) im.set(x, 59, MORT);
+    }
     // the platform: a timber deck jutting out round the top, with a rail
     im.rect(4, 17, 24, 3, WOOD); im.rect(4, 17, 24, 1, HEX(0xa8723d)); im.rect(4, 19, 24, 1, WOOD3);
     for (int x = 6; x <= 26; x += 4) im.rect(x, 20, 2, 3, WOOD2);  // brackets under the deck
     im.rect(4, 11, 1, 6, WOOD2); im.rect(27, 11, 1, 6, WOOD2); im.rect(15, 11, 2, 6, WOOD2);  // rail posts
     im.rect(4, 11, 24, 1, WOOD); im.rect(4, 12, 24, 1, WOOD3);
-    im.rect(4, 10, 24, 1, W); im.rect(5, 9, 4, 1, W); im.rect(22, 9, 5, 1, W2);  // snow along the rail
+    if (snow) { im.rect(4, 10, 24, 1, W); im.rect(5, 9, 4, 1, W); im.rect(22, 9, 5, 1, W2); }  // snow along the rail
     // the brazier: an iron bowl on a stand, the fire above it
     im.rect(12, 14, 8, 2, HEX(0x3a3d46)); im.rect(13, 13, 6, 1, HEX(0x555966));
     im.rect(10, 12, 12, 1, HEX(0x555966)); im.rect(11, 13, 10, 1, HEX(0x2a2c34));

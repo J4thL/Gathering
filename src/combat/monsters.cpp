@@ -4,12 +4,25 @@
 // to attack. Every attack has a windup (the animation and, for the big ones, a warning circle on the floor) so it can be dodged.
 #include <algorithm>
 #include "core/game.hpp"
+#include "player/xp_tuning.hpp"
 
 namespace {
 const float PI = 3.14159265f;
 struct AtkInfo { float windup, total; };
 // boss attacks: 0 swing, 1 slam, 2 ice bolts, 3 charge, 4 summon, 5 blizzard, 6 nova
 const AtkInfo BOSS_ATK[7] = {{0.70f, 1.15f}, {0.90f, 1.45f}, {0.80f, 1.35f}, {0.60f, 1.35f}, {1.00f, 1.70f}, {0.80f, 4.30f}, {1.10f, 1.80f}};
+// the hunting level at which a delve stops being a challenge (its XP then shrinks like a wild animal's: player/xp_tuning.hpp)
+int delveRecLevel(int delve, int endlessFloor) {
+    switch (delve) {
+        case DV_MINE: return 20;
+        case DV_FROST0: return 12;
+        case DV_FROST1: return 14;
+        case DV_FROST2: return 16;
+        case DV_FROST3: return 18;
+        default: return 22 + 3 * endlessTier(endlessFloor);  // the Endless Depths
+    }
+}
+int delveHuntXp(const Game& g, int base) { return delveXp(base, g.p.sk.level(SK_HUNTING), delveRecLevel(g.delve, g.endlessFloor)); }
 }  // namespace
 
 static void monsterHurt(Game& g, float dmg, V2 from, bool ice) {
@@ -20,6 +33,7 @@ static void monsterHurt(Game& g, float dmg, V2 from, bool ice) {
 
 void Game::playerPoison(float secs) {
     if (p.has(CG_VENOMWRAPS)) secs *= 0.5f;
+    if (mastered(B_SWAMP)) secs *= 0.5f;  // the swamp, mastered: its venom is an old acquaintance
     pPoisonT = std::max(pPoisonT, secs);
 }
 
@@ -246,7 +260,7 @@ bool Game::hitMonster(Monster& m, float dmg, V2 dir, bool crit, int wpn) {
     if (D.flags & MF_ICE) {
         for (int i = 0; i < (crit ? 9 : 5); i++) {
             const float a = rng.range(0, 6.28f), sp = rng.range(30, 90);
-            parts.push_back({m.pos.x, m.pos.y, rng.range(4, D.bodyH + 4), cosf(a) * sp, sinf(a) * sp * 0.6f, rng.range(30, 90), 0.6f, 0.6f, rng.chance(0.5f) ? HEX(0xcdf1ff) : HEX(0x8ecff0), 1, true});
+            parts.push_back({m.pos.x, m.pos.y, rng.range(4, D.bodyH + 4), cosf(a) * sp, sinf(a) * sp * 0.6f, rng.range(30, 90), 0.6f, 0.6f, coldFx(rng.chance(0.5f) ? HEX(0xcdf1ff) : HEX(0x8ecff0)), 1, true});
         }
     } else if (m.kind == MK_GOLEM) {
         for (int i = 0; i < 6; i++) parts.push_back({m.pos.x, m.pos.y, rng.range(4, 14), rng.range(-70, 70), rng.range(-30, 30), rng.range(30, 90), 0.5f, 0.5f, HEX(0x8a7a68), 1, true});
@@ -304,7 +318,7 @@ std::string Game::delveBossName() const {
 void Game::endlessBossKilled(const Monster& m) {
     const int lv = endlessFloor / ENDLESS_BOSS_EVERY;
     grantXp(SK_DEFENSE, 400);
-    grantXp(SK_HUNTING, 500 * lv);
+    grantXp(SK_HUNTING, delveHuntXp(*this, 250 * lv));
     const int bonus = 400 + 250 * lv;
     p.coins += bonus;
     endlessCheckpoint = std::max(endlessCheckpoint, endlessFloor);
@@ -344,7 +358,7 @@ void Game::killMonster(Monster& m) {
     hitStop = std::max(hitStop, (MONDEF(m.kind).flags & MF_BOSS) ? 0.14f : 0.08f);
     shakeAmt = std::max(shakeAmt, boss ? 9.f : 2.f);
     const float xpK = (1.f + 0.6f * m.depth) * (m.elite ? 1.8f : 1.f);
-    const int xp = (int)(D.xp * xpK);
+    const int xp = delveHuntXp(*this, (int)(D.xp * xpK));
     grantXp(SK_HUNTING, xp);
     grantXp(SK_RANGED, std::max(1, xp / 2));
     if (boss && delve == DV_ENDLESS) endlessBossKilled(m);
@@ -353,7 +367,7 @@ void Game::killMonster(Monster& m) {
         if (kingTier > 0) {  // a stronger return is worth more
             const int bonus = KING_TIER_COINS * kingTier;
             p.coins += bonus;
-            grantXp(SK_HUNTING, 500 * kingTier);
+            grantXp(SK_HUNTING, delveHuntXp(*this, 250 * kingTier));
             msg("TIER " + S(kingTier) + " KING SLAIN: +" + S(bonus) + " COINS", C_GOLD);
         }
         kingTier = std::min(kingTier + 1, KING_TIERS);
@@ -476,7 +490,7 @@ void Game::bossThink(Monster& m, float dt) {
             switch (T) {
                 case 0:
                     if (d < D.range + 14.f) { monsterHurt(*this, m.dmg * k, m.pos, true); pSlowT = std::max(pSlowT, 1.5f); }
-                    puff(m.pos + m.aim * 24, 8, HEX(0xdff6ff));
+                    puff(m.pos + m.aim * 24, 8, coldFx(HEX(0xdff6ff)));
                     audio.play(S_HIT, 0.8f);
                     break;
                 case 1: audio.play(S_FELL, 0.8f); shakeAmt = 6.f; break;  // (the circle was placed at the start of the windup)
@@ -502,7 +516,7 @@ void Game::bossThink(Monster& m, float dt) {
                         Monster* s = spawnMonster(i % 2 ? MK_ICESKEL : MK_FROSTWOLF, sp, 0.6f, false, -1);
                         s->awake = true;
                         s->state = MN_CHASE;
-                        puff(sp, 8, HEX(0xdff6ff));
+                        puff(sp, 8, coldFx(HEX(0xdff6ff)));
                     }
                     audio.play(S_FELL, 0.6f);
                     break;
@@ -585,7 +599,7 @@ void Game::updateMonsters(float dt) {
                 m.state = MN_CHASE;
                 m.atkCd = 0.5f;
                 ftext(m.pos + V2(0, -D.bodyH - 14), "!", C_RED, 1.f);
-                puff(m.pos + V2(0, -4), 10, (D.flags & MF_ICE) ? HEX(0xdff6ff) : HEX(0x8a7a68));
+                puff(m.pos + V2(0, -4), 10, (D.flags & MF_ICE) ? coldFx(HEX(0xdff6ff)) : HEX(0x8a7a68));
                 shakeAmt = std::max(shakeAmt, 2.f);
                 audio.play((D.flags & MF_ICE) ? S_FELL : S_BREAK, 0.6f);
             } else {
@@ -634,11 +648,11 @@ void Game::updateMonsters(float dt) {
                         const float a = rng.range(0.f, 6.28f);
                         const V2 q = p.pos + V2(cosf(a), sinf(a)) * rng.range(105.f, 145.f);
                         if (world.blocked(q.x, q.y, 6.f) || dist(q, m.pos) < 60.f || !lineClear(q, p.pos, -1, -1)) continue;
-                        puff(m.pos + V2(0, -D.bodyH), 8, HEX(0xdff6ff));
+                        puff(m.pos + V2(0, -D.bodyH), 8, coldFx(HEX(0xdff6ff)));
                         m.pos = q;
                         m.home = q;
                         m.atkCd = std::min(m.atkCd, 0.3f);  // (it casts soon after: the blink is to get the room to do it)
-                        puff(q + V2(0, -D.bodyH), 8, HEX(0xdff6ff));
+                        puff(q + V2(0, -D.bodyH), 8, coldFx(HEX(0xdff6ff)));
                         audio.play(S_FELL, 0.35f);
                         done = true;
                     }
@@ -690,7 +704,7 @@ void Game::updateHazards(float dt) {
                 monsterHurt(*this, h.dmg, h.pos, h.slow);
                 if (h.slow) pSlowT = std::max(pSlowT, 2.f);
             }
-            const u32 col = h.kind == HZ_ROCK ? HEX(0x8a7a68) : HEX(0xdff6ff);
+            const u32 col = h.kind == HZ_ROCK ? HEX(0x8a7a68) : coldFx(HEX(0xdff6ff));
             const int n = h.kind == HZ_NOVA ? 26 : (int)(h.r / 3);
             for (int k = 0; k < n; k++) {
                 const float a = rng.range(0, 6.28f), rr = rng.range(0, h.r);
@@ -726,7 +740,7 @@ void Game::updateMProjs(float dt) {
         }
         if (rng.chance(dt * 30.f)) parts.push_back({b.pos.x, b.pos.y + 9.f, 6, rng.range(-8, 8), rng.range(-8, 8), rng.range(0, 10), 0.3f, 0.3f, b.kind == 1 ? HEX(0x9be15d) : HEX(0xaee8ff), 1, false});
         if (done) {
-            puff(b.pos + V2(0, 8), 5, b.kind == 1 ? HEX(0xc4f08f) : HEX(0xdff6ff));
+            puff(b.pos + V2(0, 8), 5, b.kind == 1 ? HEX(0xc4f08f) : coldFx(HEX(0xdff6ff)));
             mprojs.erase(mprojs.begin() + i);
         } else i++;
     }
@@ -743,7 +757,7 @@ void Game::updateTraps(float dt) {
             if (t.t >= 2.2f && t.t < 2.9f && d < 9.f) monsterHurt(*this, 15.f * (1.f + 0.8f * t.depth), t.pos, false);
         } else {
             if (t.t >= 2.2f && t.t < 3.0f) {
-                if (rng.chance(dt * 40.f)) parts.push_back({t.pos.x + rng.range(-4, 4), t.pos.y, 2, rng.range(-6, 6), rng.range(-4, 4), rng.range(40, 80), 0.6f, 0.6f, HEX(0xdff6ff), 2, false});
+                if (rng.chance(dt * 40.f)) parts.push_back({t.pos.x + rng.range(-4, 4), t.pos.y, 2, rng.range(-6, 6), rng.range(-4, 4), rng.range(40, 80), 0.6f, 0.6f, coldFx(HEX(0xdff6ff)), 2, false});
                 if (d < 14.f && pSlowT < 1.f) {
                     monsterHurt(*this, 9.f * (1.f + 0.8f * t.depth), t.pos, true);
                     pSlowT = 2.2f;

@@ -40,7 +40,7 @@ inline const MonsterDef& MONDEF(int k) {
         {"ICE GOLEM", 320, 30, 26, 12, 14, 100, 24, 0.90f, 1.0f, 2.4f, 70, 18, MF_SLAM | MF_ICE, {{M_ICESHARD, 0.85f, 2, 4}, {M_ETERNALICE, 0.18f, 1, 1}, {M_CRYSTAL, 0.20f, 1, 1}, {}}},
         {"FROZEN KNIGHT", 210, 26, 40, 8, 13, 120, 18, 0.60f, 0.8f, 1.6f, 64, 16, MF_UNDEAD | MF_ICE | MF_BLOCK, {{M_KNIGHTPLATE, 0.50f, 1, 1}, {M_FROSTRUNE, 0.12f, 1, 1}, {M_IRONBAR, 0.20f, 1, 1}, {M_ICEBONE, 0.5f, 1, 2}}},
         {"FROST MAGE", 95, 18, 34, 7, 13, 170, 130, 0.90f, 0.8f, 2.2f, 56, 14, MF_UNDEAD | MF_ICE | MF_RANGED, {{M_FROSTRUNE, 0.35f, 1, 1}, {M_ICESHARD, 0.55f, 1, 2}, {M_ICEBONE, 0.3f, 1, 1}, {}}},
-        {"THE FROSTBOUND KING", 2400, 38, 40, 14, 20, 260, 30, 0.80f, 1.0f, 1.8f, 2500, 800, MF_UNDEAD | MF_ICE | MF_BOSS | MF_BLOCK, {{M_FROSTRUNE, 1.0f, 3, 5}, {M_ETERNALICE, 1.0f, 3, 5}, {M_KNIGHTPLATE, 1.0f, 2, 3}, {M_ICESHARD, 1.0f, 6, 10}}},
+        {"THE FROSTBOUND KING", 2400, 38, 40, 14, 20, 260, 30, 0.80f, 1.0f, 1.8f, 600, 800, MF_UNDEAD | MF_ICE | MF_BOSS | MF_BLOCK, {{M_FROSTRUNE, 1.0f, 3, 5}, {M_ETERNALICE, 1.0f, 3, 5}, {M_KNIGHTPLATE, 1.0f, 2, 3}, {M_ICESHARD, 1.0f, 6, 10}}},
     };
     return D[k];
 }

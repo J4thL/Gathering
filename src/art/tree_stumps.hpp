@@ -18,6 +18,7 @@ enum StumpKind {
     STUMP_BIRCH,      // the snowfield's birches: pale bark, dark marks
     STUMP_CACTUS,     // the cactus: a green cut base with spines
     STUMP_LOG,        // the fallen log: chips of bark and wood
+    STUMP_CYPRESS,    // the swamp's bald cypress: a wide flared stump with buttress roots and moss, in damp grey bark
     STUMP_COUNT
 };
 
@@ -206,6 +207,11 @@ inline StumpArt mkStumpArt(int kind) {
             StumpLook l{6, 4, HEX(0x4f9a3e), HEX(0x72bb62), HEX(0x2f6a2c), HEX(0xb8d890), HEX(0x8ec06a), HEX(0x6a9a48), 0};
             l.spine = HEX(0xf2ecc8);
             return mkTreeStump(l, 0x0a0bu);
+        }
+        case STUMP_CYPRESS: {
+            StumpLook l{10, 4, HEX(0x5a5043), HEX(0x756957), HEX(0x2b251f), HEX(0xa89a78), HEX(0x8a7a58), HEX(0x6a5a3c), 3};
+            l.roots = true; l.moss = true;
+            return mkTreeStump(l, 0x0a0cu);
         }
         default: return mkLogRemains();
     }

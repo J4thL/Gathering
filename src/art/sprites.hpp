@@ -29,6 +29,14 @@ inline int patHash(int x, int y) { return (int)((uint32_t)x * 73856093u) ^ (int)
 #include "art/tree_stumps.hpp"
 #include "art/camp_fire_art.hpp"
 #include "art/tree_dead_spruce.hpp"
+#include "art/cypress_art.hpp"
+#include "art/swamp_anim_art.hpp"
+#include "art/swamp_detail_art.hpp"
+#include "art/swamp_tree_art.hpp"
+#include "art/swamp_node_art.hpp"
+#include "art/swamp_wildlife_art.hpp"
+#include "art/forest_wildlife_art.hpp"
+#include "art/foot_decor_art.hpp"
 #include "art/tree_snow_birch.hpp"
 #include "art/rock_sprites.hpp"
 #include "art/remains_sprites.hpp"
@@ -644,6 +652,7 @@ struct QuadSpec {
     int horns;    // 0 none, 1 short goat horns, 2 curled ram horns, 3 flat palmate moose antlers
     int mane;     // 1 = mane around the head (drawn in the 'dark' colour)
     u32 horn;     // horn colour (0 = default dark)
+    int bossArt;  // != 0: drawn by a boss painter of its own (animals/sprites_boss_gator.hpp)
 };
 
 inline QuadSpec specRabbit() {
@@ -1126,6 +1135,15 @@ inline Img mkAmmoWorld(int a) {
 }
 
 // ================================================================= the sprite bank
+// How much smaller than first drawn the swamp's big landmarks and the reeds are shown. The Elder Cypress was bigger than the Frost Fortress, the trapper's shed twice a house, the chapel and the
+// punt longer than a hut, the rune stone four times the mountains' standing stone. Each frame is redrawn smaller about its anchor before it is uploaded. -DWW_CLASSIC_SWAMP_SIZES: first sizes
+// (the world's footprints and offsets in worldgen.hpp follow swampSizeK, so they go back with it).
+#ifndef WW_CLASSIC_SWAMP_SIZES
+constexpr float SW_ELDER_K = 0.77f, SW_CHAPEL_K = 0.71f, SW_SHED_K = 0.67f, SW_PUNT_K = 0.71f, SW_STONE_K = 0.66f, SW_CAP_K = 0.69f, SW_REEDS_K = 0.78f;
+#else
+constexpr float SW_ELDER_K = 1.f, SW_CHAPEL_K = 1.f, SW_SHED_K = 1.f, SW_PUNT_K = 1.f, SW_STONE_K = 1.f, SW_CAP_K = 1.f, SW_REEDS_K = 1.f;
+#endif
+
 struct Assets {
     Spr grass[4], dirt[2];
     Spr lip[LIP_COUNT][4], dirtTone[3][4], dirtRock[3][2];  // the face of raised ground (grass, sand, snow, stone, paving); dirt in three tones, and rocky dirt
@@ -1136,6 +1154,13 @@ struct Assets {
     Spr flower[3], flowerX[2], tuft, blades, iceHole, den, mushroom, pebbles, bush[2], homeBush;  // flowerX: violet and poppy (the flower fields)
     Spr oak[OAK_VARIANTS][OAK_FRAMES], pine[PINE_FRAMES], treeGrass[GRASS_SETS][GRASS_FRAMES], rock[2];
     Spr campFire[CAMP_FIRE_FRAMES], campCold, campColdSnow;  // the abandoned camps' fire, lit (animated) and cold (camp_fire_art.hpp)
+    Spr elder[CYPRESS_FRAMES], glowWisp;
+    Spr gatorDen[SW_FRAMES], chapel[SW_FRAMES], trapperShed[SW_FRAMES], punt[SW_FRAMES], wispStone[SW_FRAMES], glowCap[GLOWCAP_LOOKS][SW_FRAMES];  // the swamp's landmarks, SW_FRAMES frames each (art/swamp_anim_art.hpp)
+    Spr reedA[swlm::REEDS_LOOKS][SW_FRAMES], fernA[SW_FRAMES], bubbleA[SW_FRAMES], witchA[SW_FRAMES], stiltA[SW_FRAMES];  // and the swamp's scenery: reeds, the fern, bog bubbles, the witch tree, the stilt hut  // the swamp's Elder Cypress (its moss sways) and the gator den (art/swamp_landmark_art.hpp)
+    Spr cypress[CYPRESS_SIZES][CYPRESS_LOOKS][CYPRESS_FRAMES], cypressKnee[CYPRESS_KNEES], snag[swlm::SNAG_LOOKS][SW_FRAMES], swNode[swlm::NODE_KINDS][SW_FRAMES], mossA[SW_FRAMES], amberA[SW_FRAMES],
+        heron[swlm::wl::HE_STATES][SW_FRAMES], turtle[swlm::wl::TURTLE_VAR][swlm::wl::TU_STATES][SW_FRAMES], fishLeap[SW_FRAMES], fishShade[SW_FRAMES], bat[SW_FRAMES], cfrog[swlm::wl::CF_VAR][swlm::wl::CF_STATES][SW_FRAMES];  // (the swamp's ambient wildlife, art/swamp_wildlife_art.hpp)  // (swNode: the swamp's reeds, bogwort and nightshade, art/swamp_node_art.hpp)  // (snag: the swamp's dead tree, art/swamp_tree_art.hpp)  // the swamp's bald cypresses (their moss sways from frame to frame) and the knees round their feet
+    Spr butterfly[fwl::BFLY_VAR][fwl::BFLY_FR], forestBird[fwl::BIRD_VAR][fwl::BIRD_FR], leafFx[fwl::LEAF_VAR][fwl::LEAF_FR];  // the home forest's ambient life (art/forest_wildlife_art.hpp)
+    Spr footBack[fd::FT_COUNT][fd::FD_CLASSES][fd::FD_VAR], footFront[fd::FT_COUNT][fd::FD_CLASSES][fd::FD_VAR][fd::FD_FRAMES];  // the ground cover round the foot of props: the patch under them and the tufts over them (art/foot_decor_art.hpp)
     Spr treeStump[STUMP_COUNT];  // what each kind of tree leaves when felled (tree_stumps.hpp)
     Spr snowGrass[GRASS_FRAMES], snowSpruce[SNOW_SPRUCE_FRAMES], deadSpruce[DEAD_SPRUCE_FRAMES], snowBirch[SNOW_BIRCH_FRAMES];  // animated snow and dead spruces, and the snowfield's bare birch
     Spr rockGrass[3][ROCK_LOOKS][ROCK_GRASS_FRAMES];  // swaying grass round minable rocks (tiny, small, large), see mkRockGrass
@@ -1165,6 +1190,7 @@ struct Assets {
     DelveAssets D;
     hart::HomeAssets H;  // the Homestead: building pieces, crops and portal (sprites_homestead.hpp)
     DomBank Dom;    // the farm animals of the Homestead: built on first entry (buildDomBank)
+    MonsterBank MD;  // the Endless Depths' creatures in their tomb dress (built when the Depths are first entered)
     MonsterBank M;  // the delve creatures: built on first entry (buildMonsterBank)  // the Abandoned Mine and the Frozen Dungeon (sprites_delve.hpp)
     TileBlend blend;  // soft borders between ground tiles (tile_edges.hpp)
     BiomeAssets B;  // desert / swamp / snow / mountain art (sprites_biome.hpp)
@@ -1295,6 +1321,96 @@ inline void buildAssets(SDL_Renderer* r, Assets& a) {
     a.R.placeIcon[PL_CAMPFIRE] = makeSpr(r, mkCampfire(0), 9, 9);
     a.R.placeIcon[PL_CHEST] = makeSpr(r, mkChest(), 8, 7);
     a.R.stump = makeSpr(r, mkStump(), 7, 8);
+    for (int sz = 0; sz < CYPRESS_SIZES; sz++)
+        for (int lk = 0; lk < CYPRESS_LOOKS; lk++)
+            for (int f = 0; f < CYPRESS_FRAMES; f++) a.cypress[sz][lk][f] = makeSpr(r,
+#ifdef WW_CLASSIC_TREES
+                                                                                  mkCypress(sz, lk, f),
+#else
+                                                                                  swlm::mkCypressFrame(sz, lk, f),
+#endif
+                                                                                  cypressAnchorX(sz, lk), cypress::dim(sz).ay);
+    {   // the swamp's big landmarks and the reeds, redrawn smaller (SW_*_K, see the top of this file): the Elder Cypress was bigger than the Frost Fortress, the shed bigger than a house
+        auto frames = [&](int n, auto&& mk) { std::vector<Img> v; for (int f = 0; f < n; f++) v.push_back(mk(f)); return v; };
+        auto upload = [&](std::vector<Img>& v, float k, int ax, int ay, Spr* out, int stride, int detail = -1) {
+            shrinkFrames(v, k, ax, ay);
+            if (detail >= 0 && k < 0.999f)  // the fine marks the shrinking lost, painted back by hand (art/swamp_detail_art.hpp)
+                for (Img& im : v) swdet::paint((swdet::Kind)detail, im, ax, ay);
+            for (size_t f = 0; f < v.size(); f++) out[f * stride] = makeSpr(r, v[f], ax, ay);
+        };
+        {
+            auto v = frames(CYPRESS_FRAMES, [](int f) { return mkElderCypress(f); });
+            upload(v, SW_ELDER_K, ELDER_AX, ELDER_AY, a.elder, 1, swdet::ELDER);
+        }
+        {
+            auto v = frames(SW_FRAMES, [](int f) { return swlm::mkChapelFrame(f); });
+            upload(v, SW_CHAPEL_K, CHAPEL_AX, CHAPEL_AY, a.chapel, 1, swdet::CHAPEL);
+            v = frames(SW_FRAMES, [](int f) { return swlm::mkShedFrame(f); });
+            upload(v, SW_SHED_K, SHED_AX, SHED_AY, a.trapperShed, 1, swdet::SHED);
+            v = frames(SW_FRAMES, [](int f) { return swlm::mkPuntFrame(f); });
+            upload(v, SW_PUNT_K, PUNT_AX, PUNT_AY, a.punt, 1, swdet::PUNT);
+            v = frames(SW_FRAMES, [](int f) { return swlm::mkWispStoneFrame(f); });
+            upload(v, SW_STONE_K, WISPSTONE_AX, WISPSTONE_AY + swlm::STONE_PAD, a.wispStone, 1, swdet::STONE);
+            for (int l = 0; l < GLOWCAP_LOOKS; l++) {
+                v = frames(SW_FRAMES, [l](int f) { return swlm::mkGlowCapFrame(l, f); });
+                upload(v, SW_CAP_K, GLOWCAP_AX, GLOWCAP_AY + swlm::GLOWCAP_PAD, a.glowCap[l], 1);
+            }
+            for (int l = 0; l < swlm::REEDS_LOOKS; l++) {
+                v = frames(SW_FRAMES, [l](int f) { return swlm::mkReedsFrame(l, f); });
+                upload(v, SW_REEDS_K, swlm::REEDS_AX, swlm::REEDS_AY, a.reedA[l], 1);
+            }
+        }
+    }
+    for (int f = 0; f < SW_FRAMES; f++) {
+        a.gatorDen[f] = makeSpr(r, swlm::mkGatorDenFrame(f), GATORDEN_AX, GATORDEN_AY);
+
+        a.fernA[f] = makeSpr(r, swlm::mkFernFrame(f), swlm::FERN_AX, swlm::FERN_AY);
+        a.bubbleA[f] = makeSpr(r, swlm::mkBubblesFrame(f), swlm::BUBBLE_AX, swlm::BUBBLE_AY);
+        a.witchA[f] = makeSpr(r, swlm::mkWitchFrame(f), swlm::WITCH_AX, swlm::WITCH_AY);
+        a.stiltA[f] = makeSpr(r, swlm::mkStiltFrame(f), swlm::STILT_AX, swlm::STILT_AY);
+        {
+            static const Img amberRock = mkOreRock(OREM_AMBER, B_SWAMP);  // (the swamp-stone amber rock, brought to life)
+            a.amberA[f] = makeSpr(r, swlm::mkAmberFrame(amberRock, f), swlm::AMBER_AX, swlm::AMBER_AY, false, true);
+        }
+        for (int k = 0; k < swlm::NODE_KINDS; k++) a.swNode[k][f] = makeSpr(r, swlm::mkSwNodeFrame(k, f), swlm::NODE_AX, swlm::NODE_AY);
+        for (int lk = 0; lk < swlm::SNAG_LOOKS; lk++) a.snag[lk][f] = makeSpr(r, swlm::mkSnagFrame(lk, f), swlm::SNAG_AX, swlm::SNAG_AY);
+    }
+    for (int v = 0; v < fwl::BFLY_VAR; v++)  // the home forest's ambient life: butterflies, songbirds (facing right, mirrored by the game) and falling leaves
+        for (int f = 0; f < fwl::BFLY_FR; f++) a.butterfly[v][f] = makeSpr(r, fwl::mkButterflyFrame(v, f), fwl::BFLY_AX, fwl::BFLY_AY);
+    for (int v = 0; v < fwl::BIRD_VAR; v++)
+        for (int f = 0; f < fwl::BIRD_FR; f++) a.forestBird[v][f] = makeSpr(r, fwl::mkBirdFrame(v, f), fwl::BIRD_AX, fwl::BIRD_AY);
+    for (int v = 0; v < fwl::LEAF_VAR; v++)
+        for (int f = 0; f < fwl::LEAF_FR; f++) a.leafFx[v][f] = makeSpr(r, fwl::mkLeafFrame(v, f), fwl::LEAF_AX, fwl::LEAF_AY);
+    for (int f = 0; f < SW_FRAMES; f++) {  // the swamp's ambient wildlife: all facing right, mirrored by the game
+        using namespace swlm::wl;
+        for (int st = 0; st < HE_STATES; st++)
+            a.heron[st][f] = st == HE_FLY ? makeSpr(r, mkHeronFrame(st, f), HERON_FAX, HERON_FAY) : makeSpr(r, mkHeronFrame(st, f), HERON_AX, HERON_AY);
+        for (int v = 0; v < TURTLE_VAR; v++)
+            for (int st = 0; st < TU_STATES; st++) a.turtle[v][st][f] = makeSpr(r, mkTurtleFrame(v, st, st == TU_EMPTY ? 0 : f), TURTLE_AX, TURTLE_AY);
+        a.fishLeap[f] = makeSpr(r, mkFishLeapFrame(f), FISH_AX, FISH_AY);
+        a.fishShade[f] = makeSpr(r, mkFishShadeFrame(f), SHADE_AX, SHADE_AY);
+        a.bat[f] = makeSpr(r, mkBatFrame(f), BAT_AX, BAT_AY);
+        for (int v = 0; v < CF_VAR; v++)
+            for (int st = 0; st < CF_STATES; st++) a.cfrog[v][st][f] = makeSpr(r, mkChorusFrogFrame(v, st, f), CF_AX, CF_AY);
+    }
+    for (int th = 0; th < fd::FT_COUNT; th++) {  // the foot decor: the crystal's and the fire's skirts only come in the small sizes
+        for (int c = 0; c < fd::builtClasses(th); c++)
+            for (int v = 0; v < fd::FD_VAR; v++) {
+                const Img b = fd::mkBack(th, c, v);
+                a.footBack[th][c][v] = makeSpr(r, b, b.w / 2, b.h - 1);
+                for (int f = 0; f < fd::FD_FRAMES; f++) {
+                    const Img fi = fd::mkFront(th, c, v, f);
+                    a.footFront[th][c][v][f] = makeSpr(r, fi, fi.w / 2, fi.h - 1);
+                }
+            }
+    }
+    a.glowWisp = makeSpr(r, mkGlow(HEX(0x8ff5e0), 22), 11, 11);
+    SDL_SetTextureBlendMode(a.glowWisp.t, SDL_BLENDMODE_ADD);
+    for (int k = 0; k < CYPRESS_KNEES; k++) {
+        int kx, ky;
+        cypressKneeAnchor(k, kx, ky);
+        a.cypressKnee[k] = makeSpr(r, mkCypressKnee(k), kx, ky);
+    }
     for (int k = 0; k < STUMP_COUNT; k++) {
         const StumpArt sa = mkStumpArt(k);
         a.treeStump[k] = makeSpr(r, sa.img, sa.ax, sa.ay);
@@ -1353,9 +1469,17 @@ inline void buildAssets(SDL_Renderer* r, Assets& a) {
         a.ammoWorld[k] = makeSpr(r, im, im.w / 2, im.h / 2);
     }
     buildBiomeAssets(r, a.B, &a.blend);
+#ifndef WW_CLASSIC_TREES
+    for (int f = 0; f < SW_FRAMES; f++) a.mossA[f] = makeSpr(r, swlm::mkMossBushFrame(f), swlm::MOSSBUSH_AX, swlm::MOSSBUSH_AY);  // the swamp's moss bush, cell shaded and breathing (swamp_node_art.hpp)
+#endif
     buildDelveAssets(r, a.D);
     hart::buildHomeAssets(r, a.H);
     buildTownAssets(r, a.T);
+    {  // the town's paving grows over the grass and dirt next to it (tile_edges.hpp): the first four paving variants are its textures
+        Rng cg(424242);
+        for (int i = 0; i < 4; i++) a.blend.src[BL_COBBLE][i] = mkCobble(i, cg);
+        a.blend.nvar[BL_COBBLE] = 4;
+    }
     a.coin = makeSpr(r, mkCoin(), 5, 5);
     a.heart = makeSpr(r, mkHeart(), 5, 5);
     a.bolt = makeSpr(r, mkBolt(), 4, 6);

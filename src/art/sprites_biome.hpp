@@ -13,6 +13,37 @@ inline Img mkSpeckleTile(u32 base, u32 dark, u32 light, int nd, int nl, Rng& r) 
     for (int i = 0; i < nl; i++) im.set(r.irange(0, 15), r.irange(0, 15), light);
     return im;
 }
+// The art style of the sand: a little darker and a touch more orange than the first palette, so the greens, the hunter and the blooms stand out from it and the dunes keep their
+// shape at dusk (a ground of about #C9AA73 where it was #DEC17E). Applied to the finished sand and dune tiles, so it changes no random draw. 1 and 0 = the old colours.
+constexpr float SAND_VAL = 0.91f, SAND_HUE_SHIFT = -4.f;
+inline u32 sandGrade(u32 c) {
+    if ((c >> 24) == 0) return c;
+    const float r = ((c >> 16) & 255) / 255.f, g = ((c >> 8) & 255) / 255.f, b = (c & 255) / 255.f;
+    const float mx = std::max(r, std::max(g, b)), mn = std::min(r, std::min(g, b)), d = mx - mn;
+    float h = 0.f;
+    if (d > 0.f) {
+        if (mx == r) h = std::fmod((g - b) / d, 6.f);
+        else if (mx == g) h = (b - r) / d + 2.f;
+        else h = (r - g) / d + 4.f;
+        h *= 60.f;
+        if (h < 0.f) h += 360.f;
+    }
+    const float s = mx > 0.f ? d / mx : 0.f, v = mx * SAND_VAL;
+    h = std::fmod(h + SAND_HUE_SHIFT + 360.f, 360.f);
+    const float C = v * s, X = C * (1.f - std::fabs(std::fmod(h / 60.f, 2.f) - 1.f)), m = v - C;
+    float rr = 0.f, gg = 0.f, bb = 0.f;
+    switch ((int)(h / 60.f)) {
+        case 0: rr = C, gg = X; break;
+        case 1: rr = X, gg = C; break;
+        case 2: gg = C, bb = X; break;
+        case 3: gg = X, bb = C; break;
+        case 4: rr = X, bb = C; break;
+        default: rr = C, bb = X; break;
+    }
+    auto q = [](float f) { return (u32)std::max(0.f, std::min(255.f, f * 255.f + 0.5f)); };
+    return (c & 0xFF000000u) | (q(rr + m) << 16) | (q(gg + m) << 8) | q(bb + m);
+}
+inline void sandGradeImg(Img& im) { for (u32& px : im.p) px = sandGrade(px); }
 inline Img mkSand(int v, Rng& r) {
     // (a quiet, seamless tile: every mark wraps round the tile edge, so neighbours never show a seam. A slow two-tone mottling, fine grain in short grains and pairs,
     //  and, on some variants, a soft wind ripple with a lit lip or a pebble. The ripples, the light and the ground colour are laid over it by the baked detail.)
@@ -21,9 +52,9 @@ inline Img mkSand(int v, Rng& r) {
     // 1) the body: the plain sand colour, with a scatter of faint grains one step off it (a low-contrast under-texture; the big soft variation across the desert is the baked ground colour's job,
     //    and a mottling painted into a 16-pixel tile only shows up as a repeating grid)
     im.fill(HEX(0xdfc582));
-    for (int i = 0; i < 26; i++) put(r.irange(0, 15), r.irange(0, 15), i & 1 ? HEX(0xe2c98a) : HEX(0xdcc17a));
+    for (int i = 0; i < 14; i++) put(r.irange(0, 15), r.irange(0, 15), i & 1 ? HEX(0xe2c98a) : HEX(0xdcc17a));  // (a cleaner ground: about half the faint grain it had)
     // 2) fine grain: single grains and short pairs, dark ones a little commoner than light ones
-    const int nd = 8 + (v & 1), nl = 5 + (v >> 1 & 1);
+    const int nd = 5 + (v & 1), nl = 3 + (v >> 1 & 1);
     for (int i = 0; i < nd + nl; i++) {
         const u32 c = i < nd ? HEX(0xd3b86f) : HEX(0xe9d595);
         const int x = r.irange(0, 15), y = r.irange(0, 15);
@@ -46,6 +77,7 @@ inline Img mkSand(int v, Rng& r) {
             put(x - 1, y - 1, HEX(0xeedaa2));
         }
     }
+    sandGradeImg(im);
     return im;
 }
 inline Img mkDune(int v, Rng& r) {
@@ -60,6 +92,7 @@ inline Img mkDune(int v, Rng& r) {
         }
     }
     for (int i = 0; i < 6; i++) im.set(r.irange(0, 15), r.irange(0, 15), HEX(0xb9964f));
+    sandGradeImg(im);
     return im;
 }
 inline Img mkMud(int v, Rng& r) {
@@ -159,6 +192,7 @@ inline Img mkDesertStone(int v, Rng& r) {
         im.set(x + 2, y + 1, HEX(0x8c6448));
     }
     for (int i = 0; i < 3; i++) im.set(r.irange(1, 14), r.irange(1, 14), HEX(0xa86a4c));  // rust
+    sandGradeImg(im);  // as the sand it lies in, or the hardpan loses contrast against it
     return im;
 }
 inline Img mkStone(int v, Rng& r) {
@@ -203,6 +237,7 @@ inline Img mkSnowCliff(int v, bool cap, Rng& r) {
 #include "art/snow_tent_old_art.hpp"  // ... and the one that has come down
 #include "art/snow_tent_art.hpp"  // the snowfield's hand-drawn tent
 #include "art/snow_props.hpp"  // the snowfield's redrawn snowmen, lamp, stumps, logs and ground clutter
+#include "art/mountain_sign.hpp"  // the mountains' signpost
 // ---- snowfield props: the town's sign, lamp and fence and the forest's stump, drawn again with snow lying on them, and a snowman
 inline Img mkSnowSign(const char* text) {
     Img im(32, 26);
@@ -871,16 +906,19 @@ inline Img mkSkull() {
     im.line(1, 7, 3, 6, HEX(0xd4ccb4));  // a rib
     return im;
 }
-inline Img mkAgave(Rng& r) {  // a rosette of pointed blue-green leaves with a tall pink bloom (replaces the sand tuft)
+// Four looks (v): 0 the original, blue-green with a tall pink bloom; 1 a grey-green rosette with no bloom; 2 the blue-green one with a pale yellow bloom; 3 a squat olive rosette with no bloom.
+inline Img mkAgave(Rng& r, int v = 0) {  // a rosette of pointed blue-green leaves with a tall pink bloom (replaces the sand tuft)
     Img im(22, 22);
-    const u32 DK = HEX(0x2f5f4a), MD = HEX(0x4f8f6a), LT = HEX(0x7fbf8a), HL = HEX(0xb5e0a8);
+    const u32 DK = v == 1 ? HEX(0x3f5a4a) : v == 3 ? HEX(0x4a5a34) : HEX(0x2f5f4a), MD = v == 1 ? HEX(0x6f8f78) : v == 3 ? HEX(0x768a4a) : HEX(0x4f8f6a),
+              LT = v == 1 ? HEX(0x9bb59a) : v == 3 ? HEX(0xa3b366) : HEX(0x7fbf8a), HL = v == 1 ? HEX(0xc9d9bd) : v == 3 ? HEX(0xd0d78e) : HEX(0xb5e0a8);
+    const float lenK = v == 3 ? 0.78f : v == 1 ? 0.92f : 1.f;
     const float cx = 11.f, cy = 16.f;
     struct Lf { float a; };
     float ang[11];
     for (int k = 0; k < 11; k++) ang[k] = 6.2832f * k / 11.f + r.range(-0.12f, 0.12f);
     std::sort(ang, ang + 11, [](float p, float q) { return sinf(p) < sinf(q); });  // far (upper) leaves first, near ones over them
     for (int k = 0; k < 11; k++) {
-        const float a = ang[k], L = 8.8f * r.range(0.86f, 1.04f);
+        const float a = ang[k], L = 8.8f * lenK * r.range(0.86f, 1.04f);
         const float dx = cosf(a), dy = sinf(a) * 0.55f, dl = sqrtf(dx * dx + dy * dy);
         const float ux = dx / dl, uy = dy / dl, px = -uy, py = ux;
         const float lit = -ux * 0.5f - uy * 0.85f;
@@ -896,14 +934,16 @@ inline Img mkAgave(Rng& r) {  // a rosette of pointed blue-green leaves with a t
         }
     }
     im.ellipse(cx, cy, 2.f, 1.4f, DK);
-    softRim(im, HEX(0x1f3f33), DK);
-    // the bloom: a thin stalk and a pink spike with a darker rim
+    softRim(im, v == 1 ? HEX(0x2c3f33) : v == 3 ? HEX(0x33401f) : HEX(0x1f3f33), DK);
+    if (v == 1 || v == 3) return im;  // no bloom
+    // the bloom: a thin stalk and a spike with a darker rim (pink, or pale yellow)
+    const bool yel = v == 2;
     for (int y = 9; y <= 15; y++) im.set(11, y, MD);
-    im.ellipse(11.f, 5.5f, 2.6f, 4.4f, HEX(0x7a2a52));
-    im.ellipse(11.f, 5.5f, 1.7f, 3.6f, HEX(0xd8608a));
-    for (int y = 3; y <= 7; y++) im.set(10, y, HEX(0xf6a0c4));
-    for (int y = 5; y <= 8; y++) im.set(12, y, HEX(0xa8386a));
-    im.set(8, 8, HEX(0xd8608a)); im.set(14, 7, HEX(0xd8608a)); im.set(8, 9, HEX(0x7a2a52)); im.set(14, 8, HEX(0x7a2a52));
+    im.ellipse(11.f, 5.5f, 2.6f, 4.4f, yel ? HEX(0x8a6a22) : HEX(0x7a2a52));
+    im.ellipse(11.f, 5.5f, 1.7f, 3.6f, yel ? HEX(0xe6c458) : HEX(0xd8608a));
+    for (int y = 3; y <= 7; y++) im.set(10, y, yel ? HEX(0xfff0a8) : HEX(0xf6a0c4));
+    for (int y = 5; y <= 8; y++) im.set(12, y, yel ? HEX(0xb8902f) : HEX(0xa8386a));
+    im.set(8, 8, yel ? HEX(0xe6c458) : HEX(0xd8608a)); im.set(14, 7, yel ? HEX(0xe6c458) : HEX(0xd8608a)); im.set(8, 9, yel ? HEX(0x8a6a22) : HEX(0x7a2a52)); im.set(14, 8, yel ? HEX(0x8a6a22) : HEX(0x7a2a52));
     return im;
 }
 // A fuzzy, spiky-edged shrub seen from slightly above, in the same soft no-black-outline style as the meadow ground:
@@ -1222,16 +1262,34 @@ inline Img mkFog() {
     return im;
 }
 
+// the same puff in the retro look: four opacity steps laid out with a Bayer pattern instead of a smooth gradient (the swamp, with "swamp dithering" on)
+inline Img mkFogDither() {
+    static const int bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+    Img im(112, 44);
+    for (int y = 0; y < 44; y++)
+        for (int x = 0; x < 112; x++) {
+            float dx = (x + 0.5f - 56.f) / 56.f, dy = (y + 0.5f - 22.f) / 22.f;
+            float d = sqrtf(dx * dx + dy * dy);
+            float n = (float)(hash2(x / 4, y / 3, 77) & 255) / 255.f * 0.35f;
+            float a = std::max(0.f, 1.f - d - n * d);
+            a = a * a;                                              // the smooth puff's falloff, 0..1
+            const float t = (bayer[y & 3][x & 3] + 0.5f) / 16.f;
+            const int lv = (int)floorf(a * 3.f * 1.15f + t);        // 0..3 steps
+            im.set(x, y, RGBA(255, 255, 255, std::min(3, std::max(0, lv)) * 44));  // (the smooth one peaks at 120)
+        }
+    return im;
+}
+
 // ================================================================= bank
 struct BiomeAssets {
-    Spr sand[4], dune[2], mud[2], murk[4], bog[4], snow[3], snowp[2], ice[2], stone[3], dstone[3], cliff[3], snowCliff[3], snowCliffCap[3], lookout, fishRack, firewood, tentOld[2], ashRing, fishHole, snowSign[4], snowLamp, snowFence, snowStump[3], snowman[4], snowFire[3], snowTent, snowTentSnowy, snowLog[3], frostCrack[4], tracks[4], buriedRock[4], leafyBirch[LEAFY_BIRCH_FRAMES], youngPine;
+    Spr sand[4], dune[2], mud[2], murk[4], bog[4], snow[3], snowp[2], ice[2], stone[3], dstone[3], cliff[3], snowCliff[3], snowCliffCap[3], lookout, lookoutBare, fishRack, firewood, tentOld[2], ashRing, fishHole, snowSign[4], snowLamp, snowFence, snowStump[3], snowman[4], snowFire[3], snowTent, snowTentSnowy, snowLog[3], frostCrack[4], tracks[4], buriedRock[4], leafyBirch[LEAFY_BIRCH_FRAMES], youngPine;
     Spr cactus[2], palm, column, ruinwall, arch;
     Spr deadtree[2], log, stilthut, witchtree, grave;
     Spr snowpine, baretree, crystal, icehut, cairn;
-    Spr cave, boulder, standing, bsign[4];
-    Spr swampBush[2], snowBush[2], snowBushBare[2], mountainBush[2], drybush, skull, sandtuft, reeds[2], lily, bubbles, drift, frosttuft, alpine, gravel;
+    Spr cave, boulder, standing, bsign[4], mtSign[32], mtCairn[2], mtSummit[2];  // mtSign: which text | direction << 3 | snow << 4
+    Spr swampBush[2], snowBush[2], snowBushBare[2], mountainBush[2], drybush, skull, sandtuft[4], reeds[2], lily, bubbles, drift, frosttuft, alpine, gravel;
     Spr node[RN_COUNT];
-    Spr fog;
+    Spr fog, fogD;
 };
 
 inline void buildBiomeAssets(SDL_Renderer* r, BiomeAssets& b, TileBlend* tb = nullptr) {
@@ -1291,6 +1349,8 @@ inline void buildBiomeAssets(SDL_Renderer* r, BiomeAssets& b, TileBlend* tb = nu
         }
         static const char* signText[4] = {"HUT", "LAKE", "CAIRN", "FORT"};
         for (int i = 0; i < 4; i++) b.snowSign[i] = makeSpr(r, mkSnowSign(signText[i]), 16, 24);
+        for (int c = 0; c < 32; c++) b.mtSign[c] = makeSpr(r, mkMountainSign(mtSignText(c & 7), (c >> 3 & 1) != 0, (c >> 4 & 1) != 0), 20, 35);
+        for (int v = 0; v < 2; v++) b.mtCairn[v] = makeSpr(r, mkTrailCairn(v != 0), 13, 27), b.mtSummit[v] = makeSpr(r, mkSummitMarker(v != 0), 38, 101);
         b.snowLamp = makeSpr(r, mkSnowLampV(), 5, 35);
         b.snowFence = makeSpr(r, mkSnowFence(), 9, 16);
         for (int i = 0; i < 3; i++) b.snowStump[i] = makeSpr(r, mkSnowStumpV(i), 7, 8);
@@ -1300,6 +1360,7 @@ inline void buildBiomeAssets(SDL_Renderer* r, BiomeAssets& b, TileBlend* tb = nu
         b.snowTentSnowy = makeSpr(r, mkSnowTentSnowyArt(), 16, 29);
         for (int i = 0; i < 3; i++) b.snowLog[i] = makeSpr(r, mkSnowLogV(i), 10, 8);
         b.lookout = makeSpr(r, mkLookout(), 16, 62);
+        b.lookoutBare = makeSpr(r, mkLookout(false), 16, 62);
         b.fishRack = makeSpr(r, mkFishRack(), 13, 20);
         b.firewood = makeSpr(r, mkFirewood(), 10, 12);
         for (int i = 0; i < 2; i++) b.tentOld[i] = makeSpr(r, mkSnowTentOldArt(i), 16, 29);
@@ -1334,6 +1395,8 @@ inline void buildBiomeAssets(SDL_Renderer* r, BiomeAssets& b, TileBlend* tb = nu
         }
         static const char* signText[4] = {"HUT", "LAKE", "CAIRN", "FORT"};
         for (int i = 0; i < 4; i++) b.snowSign[i] = makeSpr(r, mkSnowSign(signText[i]), 16, 24);
+        for (int c = 0; c < 32; c++) b.mtSign[c] = makeSpr(r, mkMountainSign(mtSignText(c & 7), (c >> 3 & 1) != 0, (c >> 4 & 1) != 0), 20, 35);
+        for (int v = 0; v < 2; v++) b.mtCairn[v] = makeSpr(r, mkTrailCairn(v != 0), 13, 27), b.mtSummit[v] = makeSpr(r, mkSummitMarker(v != 0), 38, 101);
         b.snowLamp = makeSpr(r, mkSnowLampV(), 5, 35);
         b.snowFence = makeSpr(r, mkSnowFence(), 9, 16);
         for (int i = 0; i < 3; i++) b.snowStump[i] = makeSpr(r, mkSnowStumpV(i), 7, 8);
@@ -1377,7 +1440,11 @@ inline void buildBiomeAssets(SDL_Renderer* r, BiomeAssets& b, TileBlend* tb = nu
 
     b.drybush = makeSpr(r, mkDryBush(dr), 9, 12);
     b.skull = makeSpr(r, mkSkull(), 5, 6);
-    b.sandtuft = makeSpr(r, mkAgave(dr), 11, 19);
+    b.sandtuft[0] = makeSpr(r, mkAgave(dr), 11, 19);
+    {
+        Rng ar(20261204);  // the other three looks have a stream of their own: nothing drawn after them changes
+        for (int v = 1; v < 4; v++) b.sandtuft[v] = makeSpr(r, mkAgave(ar, v), 11, 19);
+    }
     Rng sr(20241117);  // the swamp's two bushes (the swamp reuses the bush decor kinds; the renderer picks these when you are in the swamp)
     b.swampBush[0] = makeSpr(r, mkMossBush(sr), 12, 16);
     b.swampBush[1] = makeSpr(r, mkSwampFern(sr), 12, 15);
@@ -1398,6 +1465,7 @@ inline void buildBiomeAssets(SDL_Renderer* r, BiomeAssets& b, TileBlend* tb = nu
     b.gravel = makeSpr(r, mkGravel(), 5, 5);
     for (int k = 0; k < RN_COUNT; k++) b.node[k] = makeSpr(r, k < RN_HERB ? mkNode(k) : mkNodeNew(k), 9, 16);
     b.fog = makeSpr(r, mkFog(), 56, 22);
+    b.fogD = makeSpr(r, mkFogDither(), 56, 22);
     b.snowBushBare[0] = makeSpr(r, mkSnowBush(wb, false), 12, 16);  // (last, so the pictures drawn after them in the stream do not change)
     b.snowBushBare[1] = makeSpr(r, mkFrostTwigs(wb, false), 9, 12);
 }

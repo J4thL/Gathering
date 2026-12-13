@@ -118,6 +118,48 @@ inline std::vector<Mat> mats(int kind, float tint) {
     return m;
 }
 
+// the Endless Depths' creatures: the same bodies in the dress of a desert tomb (skin 1): sandstone, linen, bronze, gold and turquoise
+inline std::vector<Mat> matsRuins(int kind, float tint) {
+    auto T = [&](u32 c) { return tint > 0.f ? mixc(c, HEX(0xe03a30), std::min(1.f, tint)) : c; };
+    auto M = [&](u32 base, u32 under, u32 top, float fur = 0.f, bool glow = false) { return Mat{glow ? base : T(base), T(under), T(top), fur, glow}; };
+    std::vector<Mat> m(7);
+    switch (kind) {
+        case MK_BAT:  // a tomb bat: dust-brown fur, leathery tan wings, amber eyes
+            m = {M(HEX(0x6a5038), HEX(0x3e2e20), HEX(0x8a6a48), 0.4f), M(HEX(0x9a6a40), HEX(0x5a3c24), HEX(0xbc8a58)), M(HEX(0x241810), HEX(0x241810), HEX(0x241810)),
+                 M(HEX(0xffc040), 0, 0, 0, true), M(HEX(0xe8e0d0), HEX(0xb8b0a0), HEX(0xfff8e8)), M(HEX(0x6a5038), HEX(0x3e2e20), HEX(0x8a6a48)), M(HEX(0x6a5038), 0, 0)};
+            break;
+        case MK_SPIDER:  // a tomb spider: rust-brown with an orange hourglass
+            m = {M(HEX(0x5a4430), HEX(0x38281a), HEX(0x7a5e42), 0.3f), M(HEX(0xd08a30), HEX(0x8a5418), HEX(0xf0b050)), M(HEX(0x2a1c10), HEX(0x2a1c10), HEX(0x2a1c10), 0.2f),
+                 M(HEX(0xffa030), 0, 0, 0, true), M(HEX(0xe8e0d0), HEX(0xb8b0a0), HEX(0xfff8e8)), M(HEX(0x6a5038), HEX(0x3e2e20), HEX(0x8a6a48)), M(0, 0, 0)};
+            break;
+        case MK_GOLEM:  // a sandstone golem with turquoise runes and a core of sun-fire
+            m = {M(HEX(0xc8a46c), HEX(0x8a6c40), HEX(0xe8c88c)), M(HEX(0x40c8b8), HEX(0x1e8078), HEX(0x80f0e0)), M(HEX(0x4a3a24), HEX(0x4a3a24), HEX(0x5a4830)),
+                 M(HEX(0xffd060), 0, 0, 0, true), M(HEX(0xa8864e), HEX(0x6e5430), HEX(0xc8a468)), M(HEX(0xd8b47c), HEX(0x9a7a48), HEX(0xf0d09c)), M(0, 0, 0)};
+            break;
+        case MK_ICESKEL:  // a tomb skeleton: yellowed bone, linen wrappings, turquoise eyes
+            m = {M(HEX(0xe0d0a0), HEX(0xa89868), HEX(0xfff2c8)), M(HEX(0xc8b890), HEX(0x8a7a58), HEX(0xe8dcb8)), M(HEX(0x3a2a18), HEX(0x3a2a18), HEX(0x3a2a18)),
+                 M(HEX(0x60f0d8), 0, 0, 0, true), M(HEX(0xb08a40), HEX(0x7a5c24), HEX(0xe0b860)), M(HEX(0x8a6a48), HEX(0x5a4430), HEX(0xa88862)), M(0, 0, 0)};
+            break;
+        case MK_ICEGOLEM:  // an ancient colossus: red sandstone plated in gold
+            m = {M(HEX(0xb06a48), HEX(0x784430), HEX(0xd88c64)), M(HEX(0xf0c850), HEX(0xb08a28), HEX(0xfff0a0)), M(HEX(0x4a2a1c), HEX(0x4a2a1c), HEX(0x5e3826)),
+                 M(HEX(0x70f4e0), 0, 0, 0, true), M(HEX(0x8a5438), HEX(0x5a3424), HEX(0xaa7050)), M(HEX(0xd8a070), HEX(0x9a6c46), HEX(0xf0c090)), M(0, 0, 0)};
+            break;
+        case MK_KNIGHT:  // a tomb guard: bronze scale, linen kilt, a red cloth shield
+            m = {M(HEX(0xb08848), HEX(0x76582a), HEX(0xd8b068)), M(HEX(0xf0e4c0), HEX(0xb8a880), HEX(0xffffff)), M(HEX(0x3a2c1c), HEX(0x3a2c1c), HEX(0x4a3a28)),
+                 M(HEX(0x60f0d8), 0, 0, 0, true), M(HEX(0xc8a060), HEX(0x8a6c38), HEX(0xe8c080)), M(HEX(0x9a2e26), HEX(0x64201a), HEX(0xc04a38)), M(HEX(0x6a4e2e), HEX(0x4a3620), HEX(0x8a6a44))};
+            break;
+        case MK_MAGE:  // a sun priest: crimson robes, a gold collar, a staff of dark wood
+            m = {M(HEX(0x9a2e26), HEX(0x64201a), HEX(0xc04a38)), M(HEX(0xf4e4b8), HEX(0xc0a878), HEX(0xffffff)), M(HEX(0x2a1410), HEX(0x2a1410), HEX(0x3a2018)),
+                 M(HEX(0xffd060), 0, 0, 0, true), M(HEX(0x8a6a4a), HEX(0x5a4430), HEX(0xa88862)), M(HEX(0xe0c070), HEX(0xa08a40), HEX(0xfff0a8)), M(HEX(0x7a2820), HEX(0x4e1a14), HEX(0x9a3a30))};
+            break;
+        case MK_KING:  // the Depth Warden: gold and lapis, a linen wrap, turquoise fire in the eyes
+            m = {M(HEX(0xe0b040), HEX(0xa07c1c), HEX(0xf8d870)), M(HEX(0xf4ecd0), HEX(0xc8bc98), HEX(0xffffff)), M(HEX(0x1c2456), HEX(0x1c2456), HEX(0x2a3470)),
+                 M(HEX(0x70f4e0), 0, 0, 0, true), M(HEX(0xe8c868), HEX(0xa88a38), HEX(0xfff0b0)), M(HEX(0x2c3e94), HEX(0x1a2660), HEX(0x4862c8)), M(HEX(0x4a4e8e), HEX(0x2e3260), HEX(0x6a70b0))};
+            break;
+    }
+    return m;
+}
+
 // rotate the whole model about the Y axis through the origin (toppling backwards: +Z falls towards -X)
 inline void topple(std::vector<Prim>& ps, float th) {
     const float c = cosf(th), s = sinf(th);
@@ -432,9 +474,12 @@ inline MonsterArt monsterArt(int k) {
     return A[k];
 }
 // the wolves are the animal skeleton in other colours
-inline QuadSpec monsterWolfSpec(int kind) {
+inline QuadSpec monsterWolfSpec(int kind, int skin = 0) {
     QuadSpec s = specWolf();
-    if (kind == MK_CAVEWOLF) {
+    if (skin == 1) {  // the tomb's hounds: a tawny jackal and a black one with a gold glint
+        if (kind == MK_CAVEWOLF) { s.body = HEX(0xb8905a); s.light = HEX(0xd8b078); s.belly = HEX(0xecd8a8); s.dark = HEX(0x6a4a2c); s.snout = HEX(0xd8b078); s.eye = HEX(0xffd040); }
+        else { s.body = HEX(0x2c2a34); s.light = HEX(0x4a4654); s.belly = HEX(0x6a6474); s.dark = HEX(0x16141a); s.snout = HEX(0x4a4654); s.eye = HEX(0x70f4e0); }
+    } else if (kind == MK_CAVEWOLF) {
         s.body = HEX(0x4e4852); s.light = HEX(0x6a6270); s.belly = HEX(0x8a8294); s.dark = HEX(0x2c2832);
         s.snout = HEX(0x7a7280); s.eye = HEX(0xff7a40);
     } else {
@@ -459,7 +504,7 @@ struct MonsterBank {
 inline bool monsterHasCast(int k) { return k == MK_MAGE || k == MK_KING || k == MK_GOLEM || k == MK_ICEGOLEM; }
 
 struct MonsterImg { Img im; int ax = 0, ay = 0; float sc = 1.f; };
-inline void paintMonsterFrame(int k, int v, int st, int i, MonsterImg& o) {
+inline void paintMonsterFrame(int k, int v, int st, int i, MonsterImg& o, int skin = 0) {
     static const float ALPHA[AV_VIEWS] = {1.5708f, 0.f, -1.5708f, 3.14159f};  // S, E, N, W
         const MonsterArt A = monsterArt(k);
         std::vector<m3::Prim> prims;
@@ -476,7 +521,7 @@ inline void paintMonsterFrame(int k, int v, int st, int i, MonsterImg& o) {
             else if (st == MS_HURT) P = quadPose(AN_HURT, 1);
             else P = quadPose(AN_DEATH, DEATHI[i]);
             m3::buildQuad(Q, P, 1.f, 1.f, 1.f, false, prims);
-            const QuadSpec sp = monsterWolfSpec(k);
+            const QuadSpec sp = monsterWolfSpec(k, skin);
             ms = m3::quadMats(sp, P.tint, 0.15f);
             pxu = Q.pxu; ox = Q.ox; oy = Q.oy;
             const int cell = 64;
@@ -492,7 +537,7 @@ inline void paintMonsterFrame(int k, int v, int st, int i, MonsterImg& o) {
                 else { mart::topple(prims, 1.50f * P.fall); for (m3::Prim& p : prims) p.c.z += 1.2f * P.fall; }
             }
             if (k == MK_KING) mart::scaleAll(prims, 1.0f);
-            ms = mart::mats(k, P.tint);
+            ms = skin == 1 ? mart::matsRuins(k, P.tint) : mart::mats(k, P.tint);
             o.im = m3::render(prims, ms, ALPHA[v], 0.70f, pxu, A.cell, A.cell, ox, oy, 3);
         }
         styleActor(o.im, OUT, 0);
@@ -509,7 +554,7 @@ inline void paintMonsterFrame(int k, int v, int st, int i, MonsterImg& o) {
         }
     }
 
-inline void buildMonsterBank(SDL_Renderer* r, MonsterBank& bank) {
+inline void buildMonsterBank(SDL_Renderer* r, MonsterBank& bank, int skin = 0) {  // skin 1: the Endless Depths' tomb creatures
     struct Job { int k, v, st, i; };
     struct Out { Img im; int ax = 0, ay = 0; float sc = 1.f; };
     std::vector<Job> jobs;
@@ -523,7 +568,7 @@ inline void buildMonsterBank(SDL_Renderer* r, MonsterBank& bank) {
     auto gen = [&](size_t j) {
         const Job& jb = jobs[j];
         MonsterImg mi;
-        paintMonsterFrame(jb.k, jb.v, jb.st, jb.i, mi);
+        paintMonsterFrame(jb.k, jb.v, jb.st, jb.i, mi, skin);
         outs[j].im = std::move(mi.im); outs[j].ax = mi.ax; outs[j].ay = mi.ay; outs[j].sc = mi.sc;
     };
     std::atomic<size_t> next{0};

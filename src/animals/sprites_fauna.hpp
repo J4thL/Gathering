@@ -54,7 +54,11 @@ inline QuadSpec fauSpec0(int kind, int form) {
         case A_SEAL: return mkQ(30, 20, 12, 19, 10.5f, 0, 0, HEX(0x8b929c), HEX(0xb2b9c2), HEX(0xe2e6ea), HEX(0x4a505a), HEX(0x4a505a), HEX(0x2a2c32), HEX(0x15171c), 3.3f, 0, 0, 0, 0, 0);  // a plump grey seal
         case A_LIZARD: return mkQ(30, 12, 13, 10, 4, 0, 0, HEX(0xb59a5a), HEX(0xd0b878), HEX(0xeee0b0), HEX(0x7a6232), HEX(0x7a6232), HEX(0xe56b7a), HEX(0x241a14), 2.2f, 0, 0, 0, 0, 0);
         // ---- swamp
+#ifndef WW_CLASSIC_ANIMALS
+        case A_FROG: return mkQ(20, 16, 9, 10, 6, 0, 0, HEX(0x4f8a3a), HEX(0x6fae4c), HEX(0xd8e8a8), HEX(0x2f5a26), HEX(0x2f5a26), HEX(0xe56b7a), HEX(0xf2c94c), 2.2f, 0, 0, 0, 0, 0);
+#else
         case A_FROG: return mkQ(14, 12, 6, 8, 5, 0, 0, HEX(0x4f8a3a), HEX(0x6fae4c), HEX(0xd8e8a8), HEX(0x2f5a26), HEX(0x2f5a26), HEX(0xe56b7a), HEX(0xf2c94c), 2.2f, 0, 0, 0, 0, 0);
+#endif
         case A_DUCK: {
             QuadSpec s = mkQ(32, 22, 13, 14, 8, 3, 1, HEX(0x8c8570), HEX(0xa8a088), HEX(0xd8d2c0), HEX(0x5e5848), HEX(0xe8963a), HEX(0xe8c040), HEX(0x241a14), 3.1f, 2.5f, -3.5f, 3.5f, 0, 3);
             s.horn = HEX(0x2f7a4a);  // green head
@@ -166,6 +170,15 @@ inline QuadSpec scaleSpec(QuadSpec s, float k) {
 }
 
 inline QuadSpec fauSpec(int kind, int form, int tier) {
+    if (kind == A_GATOR && form == 1) {  // OLD SNAPJAW: its own painter (animals/sprites_boss_gator.hpp), drawn at its final size (no rarity look, no tier scaling)
+        QuadSpec b = fauSpec0(A_GATOR, 0);
+        b.W = 158; b.H = 92; b.cx = 66.f; b.bw = 46.f; b.bh = 30.f; b.legLen = 9; b.legW = 4;
+        b.body = HEX(0x4e432d); b.light = HEX(0x6b5c3c); b.belly = HEX(0xb09674); b.dark = HEX(0x2c2519);
+        b.hoof = HEX(0x2c2519); b.snout = HEX(0x4e432d); b.eye = HEX(0xe2a73c);
+        b.hr = 7.4f; b.snoutLen = 34.f;
+        b.bossArt = 1;
+        return b;
+    }
     QuadSpec s = fauSpec0(kind, form);
     if (tier > 0) {
         applyLook(s, ANIMAL[kind].looks[tier - 1]);

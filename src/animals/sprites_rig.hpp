@@ -479,6 +479,9 @@ inline RigShape hareShape() {  // leaner, longer in the leg and ear
 }
 inline float rigScale(const RigShape& R) { return R.scale > 0.f ? R.scale : 1.f; }
 
+// the species of the swamp, whose pictures get the cell-shaded finish (lone shading pixels folded away)
+inline bool swampBeast(int kind) { return kind == A_FROG || kind == A_DUCK || kind == A_MARSHDEER || kind == A_MOCCASIN || kind == A_GATOR || kind == A_PANTHER; }
+
 inline RigShape duckShape() {
     RigShape r{};
     r.tx = 4.0f; r.ty = 2.7f; r.tz = 2.5f; r.zb = 3.0f;
@@ -486,6 +489,9 @@ inline RigShape duckShape() {
     r.bird = 1; r.wingL = 7.f; r.wingC = 3.2f; r.neckL = 1.7f; r.billL = 2.f; r.tailL = 2.f;
     r.legY = 1.2f; r.legFx = 0.f; r.legBx = 0.f;
     r.strideMul = r.liftMul = r.airMul = 1.f;
+#ifndef WW_CLASSIC_ANIMALS
+    r.scale = 1.32f;  // the drake is drawn larger so that its plumage can be painted (the canvas below grows with it)
+#endif
     r.W = 30; r.H = 24;
     return r;
 }
@@ -614,14 +620,36 @@ inline Img paintQuad(const QuadSpec& sp, const RigShape& R, float tierK, int vie
         const float zb = R.zb * (1.f - 0.75f * P.lie) + P.bob + P.air, bx = P.bodyDx, pz = P.pitch;
         const u32 wingC = tintC(mixc(sp.body, sp.dark, 0.55f), P.tint), wingLt = tintC(mixc(sp.light, sp.dark, 0.35f), P.tint),
                   headC = tintC(sp.horn ? sp.horn : sp.body, P.tint);
+#ifndef WW_CLASSIC_ANIMALS
+        const bool mallard = R.bird == 1;
+        const u32 chestL = tintC(HEX(0xbe7650), P.tint), chestM = tintC(HEX(0x9a553a), P.tint), chestD = tintC(HEX(0x62301f), P.tint),
+                  ringW = tintC(HEX(0xf6f2e4), P.tint), ringD = tintC(HEX(0xbcb6a2), P.tint), blackL = tintC(HEX(0x4c4a5a), P.tint), blackD = tintC(HEX(0x24222c), P.tint),
+                  specB = tintC(HEX(0x4a74c8), P.tint), specD = tintC(HEX(0x24407e), P.tint), flankL = tintC(HEX(0xd6d1bd), P.tint), flankM = tintC(HEX(0xaaa48e), P.tint),
+                  flankD = tintC(HEX(0x756f5e), P.tint);
+        if (mallard) {  // a mallard drake: pale grey flanks vermiculated by the light, a white belly, a chestnut breast, a white neck ring, black rump and curled tail
+            ell(bx, 0, zb, R.tx, R.ty, R.tz + P.breathe - P.squash, flankL, flankM, flankD);                              // torso (grey)
+            ell(bx, 0, zb - R.tz * 0.38f, R.tx * 0.9f, R.ty * 0.9f, R.tz * 0.55f, belly, belly, flankM);                  // the white belly
+            ell(bx - R.tx * 0.9f, 0, zb + 0.25f, R.tx * 0.2f, R.ty * 0.62f, R.tz * 0.5f, blackL, blackD, blackD);        // the black rump
+            ell(bx + R.tx * 0.5f, 0, zb + 0.15f + pz * 0.5f, R.tx * 0.55f, R.ty * 0.95f, R.tz * 0.95f, chestL, chestM, chestD);  // the chestnut breast
+        } else
+#endif
+        {
         ell(bx, 0, zb, R.tx, R.ty, R.tz + P.breathe - P.squash, light, body, dk);                                  // torso
         ell(bx + R.tx * 0.42f, 0, zb - 0.3f + pz * 0.5f, R.tx * 0.62f, R.ty * 0.92f, R.tz * 0.92f, belly, belly, dk);  // breast
+        }
         const float hx = bx + R.tx * 0.8f + R.hdx + P.headDx + pz * 0.8f;
         const float hz = zb + R.tz * 0.55f + R.neckL + P.headDz + pz * 1.0f;
         for (int i = 1; i <= 2; i++) {  // neck
             const float t = i / 3.f;
             ell(bx + R.tx * 0.6f + (hx - bx - R.tx * 0.6f) * t, 0, zb + R.tz * 0.3f + (hz - zb - R.tz * 0.3f) * t, R.hry * 0.95f, R.hry * 0.9f, R.hrz * 0.95f, light, body, dk);
         }
+#ifndef WW_CLASSIC_ANIMALS
+        if (mallard) {
+            const u32 hdL = tintC(mixc(sp.horn ? sp.horn : sp.body, HEX(0x7ee0a0), 0.45f), P.tint), hdM = headC, hdD = tintC(shadeC(sp.horn ? sp.horn : sp.body, 0.55f), P.tint);
+            ell(bx + R.tx * 0.6f + (hx - bx - R.tx * 0.6f) * 0.34f, 0, zb + R.tz * 0.3f + (hz - zb - R.tz * 0.3f) * 0.34f, R.hry * 1.18f, R.hry * 1.18f, R.hrz * 0.8f, ringW, ringW, ringD);  // the white ring
+            ell(hx, 0, hz, R.hrx, R.hry, R.hrz, hdL, hdM, hdD);                                                       // the glossy green head
+        } else
+#endif
         ell(hx, 0, hz, R.hrx, R.hry, R.hrz, light, headC, dk);                                                     // head
         const u32 bill = tintC(sp.snout, P.tint), billD = tintC(shadeC(sp.snout, 0.75f), P.tint);
         if (R.bird == 1) ell(hx + R.hrx + 0.9f, 0, hz - 0.4f, 1.8f, 1.1f, 0.55f, bill, bill, billD);                // flat duck bill
@@ -644,7 +672,12 @@ inline Img paintQuad(const QuadSpec& sp, const RigShape& R, float tierK, int vie
         } else if (R.bird == 3) {
             ell(bx - R.tx - R.tailL * 0.45f, 0, zb - 0.3f + tup, R.tailL * 0.6f, R.ty * 0.75f, 0.8f, wingLt, wingC, dk);
         } else {
+#ifndef WW_CLASSIC_ANIMALS
+            ell(bx - R.tx - 0.7f, 0, zb + 0.6f + tup, 1.4f, 1.0f, 0.9f, flankM, flankD, flankD);
+            ell(bx - R.tx - 1.5f, 0, zb + 1.5f + tup, 0.8f, 0.6f, 0.8f, blackL, blackD, blackD);  // the curled drake feather
+#else
             ell(bx - R.tx - 0.8f, 0, zb + 0.8f + tup, 1.6f, 1.2f, 1.1f, light, body, dk);
+#endif
         }
         // legs: two thin stalks. On the ground they swing and lift; in the air they trail under the tail (tuck 1) or reach ahead (tuck -1).
         for (int sd = -1; sd <= 1; sd += 2) {
@@ -669,6 +702,15 @@ inline Img paintQuad(const QuadSpec& sp, const RigShape& R, float tierK, int vie
         for (int sd = -1; sd <= 1; sd += 2) {
             const float rootY = sd * R.ty * 0.75f, rootZ = zb + R.tz * 0.45f, rootX = bx + 0.6f;
             if (P.spread < 0.35f) {
+#ifndef WW_CLASSIC_ANIMALS
+                if (mallard) {
+                    ell(bx - 0.4f, sd * R.ty * 0.95f, zb + 0.2f, R.tx * 0.72f, 0.8f, R.tz * 0.62f, flankM, flankD, flankD);
+                    ell(bx - R.tx * 0.8f, sd * R.ty * 0.9f, zb - 0.1f, R.tx * 0.35f, 0.7f, R.tz * 0.35f, blackL, blackD, blackD);
+                    ell(bx - R.tx * 0.32f, sd * R.ty * 1.02f, zb - 0.15f, R.tx * 0.3f, 0.5f, R.tz * 0.2f, specB, specB, specD);  // the blue speculum with its white edge
+                    ell(bx - R.tx * 0.32f, sd * R.ty * 1.02f, zb - 0.62f, R.tx * 0.32f, 0.45f, R.tz * 0.07f, ringW, ringW, ringD);
+                    continue;
+                }
+#endif
                 ell(bx - 0.4f, sd * R.ty * 0.95f, zb + 0.2f, R.tx * 0.72f, 0.8f, R.tz * 0.62f, wingLt, wingC, dk);
                 ell(bx - R.tx * 0.8f, sd * R.ty * 0.9f, zb - 0.1f, R.tx * 0.35f, 0.7f, R.tz * 0.35f, wingC, dk, dk);
             } else {
@@ -976,6 +1018,9 @@ inline void buildRichCombo(SDL_Renderer* r, RichAnimal& bank, int kind, int form
         int ax, ay;
         const BPose pose = animPose(R, jb.st, jb.i);
         im = paintQuad(sp, R, TIER[tier].scale, jb.v, pose);
+#ifndef WW_CLASSIC_ANIMALS
+        if (swampBeast(kind)) foldShadeNoise(im, OUT);  // (the swamp animals' shading steps that landed on their own)
+#endif
         if (!R.flat) richenActor(im, OUT);  // the reference-finish animals (deer, boar) keep their own palette
         styleActor(im, OUT, R.flat ? 2 : 0);  // mode 0: dark contour tinted from the fill (as in the boar style reference); mode 2: no contour
         ax = im.w / 2;
