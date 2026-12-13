@@ -1,7 +1,9 @@
 // game_render.cpp - 2D drawing primitives, title / pause menus and the frame render / present.
 #include <cstdio>
+#include <functional>
 #include "core/game.hpp"
 #include "core/logic_util.hpp"
+#include "core/ui_style.hpp"
 #include "devui/dev_ui.hpp"
 
 // ================================================================= 2D primitives
@@ -80,10 +82,12 @@ static int lumaOf(u32 c) { return (cR(c) * 3 + cG(c) * 6 + cB(c)) / 10; }
 u32 Game::skinFill(u32 c) const {
     if (!packSkin) return c;
     const int l = lumaOf(c);
-    return l < 48 ? HEX(0xd9d5ca) : l < 70 ? HEX(0xa5a094) : l < 100 ? HEX(0xeeeae0) : c;  // inset / frame / highlight; brighter colours are already skin colours
+    return l < 48 ? ui::PARCH : l < 70 ? ui::PARCH_FRAME : l < 100 ? ui::PARCH_HI : c;  // parchment inset / tan frame / highlight; brighter colours are already skin colours
 }
 static u32 skinText(u32 c) {
-    const int l = lumaOf(c), f = l > 180 ? 28 : 50;  // pale text gets very dark, coloured text a little less
+    const int l = lumaOf(c), f = 50;
+    if (l > 180) return ui::INK;  // pale text becomes warm ink, the colour of writing on parchment
+    // coloured text keeps its hue, a little darker
     return HEX((u32)(((cR(c) * f / 100) << 16) | ((cG(c) * f / 100) << 8) | (cB(c) * f / 100)));
 }
 
@@ -140,8 +144,15 @@ void Game::qualityFrame(int x, int y, int w, int h, int q) {
 }
 
 void Game::panel(int x, int y, int w, int h, u32 fill) {
-    const u32 UI_BORDER = packSkin ? HEX(0x6b665c) : ::UI_BORDER;
+    const u32 UI_BORDER = packSkin ? ui::PARCH_EDGE : ::UI_BORDER;
     fill = skinFill(fill);
+    // a soft shadow under and to the right of anything panel-sized, so it lifts off what is behind it
+    if (w >= 40 && h >= 18) {
+        fillRect(x + 2, y + h, w - 2, 1, RGBA(0, 0, 0, 70));
+        fillRect(x + 3, y + h + 1, w - 3, 1, RGBA(0, 0, 0, 34));
+        fillRect(x + w, y + 2, 1, h - 2, RGBA(0, 0, 0, 56));
+        fillRect(x + w + 1, y + 3, 1, h - 3, RGBA(0, 0, 0, 26));
+    }
     fillRect(x + 1, y, w - 2, h, UI_BORDER);
     fillRect(x, y + 1, w, h - 2, UI_BORDER);
     fillRect(x + 1, y + 1, w - 2, h - 2, fill);
@@ -149,35 +160,262 @@ void Game::panel(int x, int y, int w, int h, u32 fill) {
     fillRect(x + 1, y + 1, 1, h - 2, shadeC(fill, 1.2f));
     fillRect(x + 1, y + h - 2, w - 2, 1, shadeC(fill, 0.7f));
     fillRect(x + w - 2, y + 1, 1, h - 2, shadeC(fill, 0.8f));
+    if (packSkin) {
+        // parchment: a few fibres in the paper, and a thin ink rule inside the edge of a big sheet
+        if (w >= 100 && h >= 60) {
+            const int n = w * h / 420;
+            for (int i = 0; i < n; i++) {
+                const unsigned hs = ui::hash2(i, w * 977u + h);
+                fillRect(x + 3 + (int)(hs % (unsigned)(w - 6)), y + 3 + (int)((hs >> 12) % (unsigned)(h - 6)), 1 + (int)((hs >> 24) & 1), 1, RGBA(122, 98, 64, 16));
+            }
+            const u32 rule = RGBA(122, 98, 64, 70);
+            fillRect(x + 4, y + 3, w - 8, 1, rule);
+            fillRect(x + 4, y + h - 4, w - 8, 1, rule);
+            fillRect(x + 3, y + 4, 1, h - 8, rule);
+            fillRect(x + w - 4, y + 4, 1, h - 8, rule);
+        }
+        return;
+    }
+    // carved wood: faint grain along the panel (stable, made from the panel's size), then on big windows a brass inlay and studs at the foot
+    if (w >= 50 && h >= 24) {
+        for (int ry = y + 4; ry < y + h - 3; ry += 3) {
+            const unsigned hs = ui::hash2(ry - y, w * 31u + h);
+            const int len = 10 + (int)(hs % 34u), span = std::max(1, w - len - 8), off = (int)((hs >> 8) % (unsigned)span);
+            fillRect(x + 3 + off, ry, std::min(len, w - 6), 1, RGBA(0, 0, 0, 14 + (int)((hs >> 20) % 10u)));
+            if ((hs >> 5) % 3u == 0) fillRect(x + 3 + (off + 19) % std::max(1, w - 14), ry + 1, 6, 1, RGBA(255, 230, 180, 9));
+        }
+    }
+    if (w >= 100 && h >= 60) {
+        const u32 inlay = RGBA(201, 151, 58, 62);
+        fillRect(x + 5, y + 3, w - 10, 1, inlay);
+        fillRect(x + 5, y + h - 4, w - 10, 1, inlay);
+        fillRect(x + 3, y + 5, 1, h - 10, inlay);
+        fillRect(x + w - 4, y + 5, 1, h - 10, inlay);
+        for (int sx : {x + 4, x + w - 6}) {  // a brass stud in each lower corner (the upper corners are where the title strips go)
+            const int sy = y + h - 7;
+            fillRect(sx, sy, 3, 3, ui::BRASS);
+            fillRect(sx, sy, 2, 1, ui::BRASS_LIGHT);
+            fillRect(sx, sy, 1, 2, ui::BRASS_LIGHT);
+            fillRect(sx + 2, sy + 2, 1, 1, ui::BRASS_DEEP);
+        }
+    }
+}
+
+void Game::titleStrip(int x, int y, int w, int h) {
+    fillRect(x, y, w, h, UI_BG);
+    fillRect(x, y, w, h / 2, RGBA(255, 235, 190, 10));  // a faint sheen across the top half
+    fillRect(x, y + h, w, 1, ui::BRASS_DARK);           // a brass rule under the strip, with its shadow
+    fillRect(x, y + h + 1, w, 1, RGBA(0, 0, 0, 70));
+}
+
+void Game::titleRibbon(int X, int Y, const std::string& label, int glyph, u32 textCol, int accent) {
+    // a ribbon laid across the title strip: it hangs 2 pixels past the window's left edge (with a little fold behind it) and ends in a swallowtail
+    const ui::RibbonCol rc = ui::ribbonCol(accent);
+    const int rx = X - 2, ry = Y + 4, rh = 12, rw = 6 + 9 + 4 + textW(label) + 10;
+    fillRect(rx, ry + rh, 3, 2, rc.dark);  // the fold
+    fillRect(rx + 1, ry + rh + 2, 2, 1, rc.dark);
+    for (int c = 0; c < rw; c++) {
+        const int tail = c >= rw - 3 ? (c - (rw - 3) + 1) * 2 : 0;  // 2, 4, 6 rows cut out of the middle of the last three columns
+        const int top = (rh - tail) / 2;
+        fillRect(rx + c, ry, 1, top, rc.base);
+        fillRect(rx + c, ry + rh - top, 1, top, rc.base);
+    }
+    fillRect(rx, ry, rw - 3, 1, rc.light);
+    fillRect(rx, ry + rh - 1, rw - 3, 1, rc.dark);
+    drawGlyph(rx + 6, ry + 2, glyph, ui::BRASS_LIGHT);  // the picture
+    text(rx + 6 + 9 + 4, Y + 7, label, textCol);
+}
+
+void Game::drawGlyph(int x, int y, int glyph, u32 col) {
+    const char* const* rows = ui::glyphRows(glyph);
+    for (int r = 0; r < 9; r++)
+        for (int c = 0; c < 9; c++)
+            if (rows[r][c] == '#') fillRect(x + c + 1, y + r + 1, 1, 1, RGBA(0, 0, 0, 120));
+    for (int r = 0; r < 9; r++)
+        for (int c = 0; c < 9; c++)
+            if (rows[r][c] == '#') fillRect(x + c, y + r, 1, 1, col);
+}
+
+void Game::drawBanner(int cx, int y, const std::string& title, const std::string& sub, u32 col, int glyph, float elapsed) {
+    // a hanging banner: a dark plaque with a coloured top edge, a medallion carrying the area's picture, notched cloth tails at both ends,
+    // and a bright glint that sweeps across it once as it arrives
+    const int w = std::max(textW(title, 2), textW(sub)) + 24 + 22, h = sub.empty() ? 24 : 35;
+    const int x = cx - w / 2;
+    hudTopAt = timeAcc;
+    hudTopY = 21 + h + 3;  // (callers put the banner at y = 21 once it has slid in)
+    const u32 tail = shadeC(col, 0.45f), tailHi = shadeC(col, 0.7f);
+    const int th = h - 10;
+    for (int side = 0; side < 2; side++)
+        for (int c = 0; c < 7; c++) {
+            const int tx = side == 0 ? x - 7 + c : x + w + c;
+            const int o = side == 0 ? c : 6 - c;  // 0 = the outer end, 6 = next to the plaque
+            const int cut = o == 0 ? 6 : o == 1 ? 4 : o == 2 ? 2 : 0;
+            const int top = (th - cut) / 2;
+            fillRect(tx, y + 5, 1, top, tail);
+            fillRect(tx, y + 5 + th - top, 1, top, tail);
+            fillRect(tx, y + 5, 1, 1, tailHi);
+        }
+    panel(x, y, w, h, HEX(0x2b1d12));
+    fillRect(x + 2, y + 2, w - 4, 2, col);
+    fillRect(x + 2, y + 4, w - 4, 1, shadeC(col, 0.5f));
+    for (int sx : {x + 3, x + w - 5}) {  // a brass stud at each lower corner
+        fillRect(sx, y + h - 6, 2, 2, ui::BRASS);
+        fillRect(sx, y + h - 6, 1, 1, ui::BRASS_LIGHT);
+    }
+    // the medallion
+    const int mx = x + 18, my = y + h / 2 + 1;
+    for (int dy = -9; dy <= 9; dy++) {
+        const int ho = (int)sqrtf((float)(81 - dy * dy));
+        fillRect(mx - ho, my + dy, 2 * ho, 1, ui::BRASS_DARK);
+    }
+    for (int dy = -8; dy <= 8; dy++) {
+        const int hi = (int)sqrtf((float)(64 - dy * dy));
+        fillRect(mx - hi, my + dy, 2 * hi, 1, HEX(0x1c130c));
+    }
+    drawGlyph(mx - 4, my - 4, glyph, col);
+    const int tcx = x + 34 + (w - 34 - 10) / 2;
+    textC(tcx, y + 8, title, col, 2);
+    if (!sub.empty()) textC(tcx, y + 23, sub, C_DIM);
+    // the glint
+    if (elapsed >= 0.3f && elapsed < 1.2f) {
+        const float s = (elapsed - 0.3f) / 0.9f;
+        const int px = x + (int)(s * (w + 30)) - 15;
+        for (int r = 4; r < h - 1; r++) {
+            const int sx0 = std::max(x + 1, px + (h - r) / 3), sx1 = std::min(x + w - 1, px + (h - r) / 3 + 7);
+            if (sx1 > sx0) fillRect(sx0, y + r, sx1 - sx0, 1, RGBA(255, 255, 255, 30));
+        }
+    }
+}
+
+void Game::drawBossFrame(const std::string& name, float f, u32 barCol, int phases, bool enraged, const std::string& hpText) {
+    // the fight's bar: a framed plate with a skull at each end, the boss's name on a red ribbon, a bar with a pale trail that drains slowly
+    // behind the real health (so a big hit is seen), notches where the phases change, and a pulsing red edge once it is enraged
+    static float trail = 1.f, lastT = -10.f, shownAt = -10.f;
+    const float now = timeAcc;
+    f = clampf(f, 0.f, 1.f);
+    if (now - lastT > 0.5f) {  // a new fight: slide in, and the trail starts at the bar
+        shownAt = now;
+        trail = f;
+    }
+    const float dt = clampf(now - lastT, 0.f, 0.1f);
+    lastT = now;
+    hudTopAt = now;
+    hudTopY = 38;
+    if (f > trail)
+        trail = f;
+    else
+        trail = std::max(f, trail - dt * 0.35f);
+    const float k = std::min(1.f, (now - shownAt) / 0.45f), ease = 1.f - (1.f - k) * (1.f - k);
+    const int pw = 236, px = (LW - pw) / 2, py = 4 - (int)((1.f - ease) * 34.f), bx = px + 18, bw = pw - 36, by = py + 15;
+    panel(px, py, pw, 30, HEX(0x241812));
+    if (enraged) {
+        const int a = (int)(90 + 100 * (0.5f + 0.5f * sinf(now * 7.f)));
+        const u32 rc = RGBA(216, 68, 63, a);
+        fillRect(px, py, pw, 1, rc);
+        fillRect(px, py + 29, pw, 1, rc);
+        fillRect(px, py, 1, 30, rc);
+        fillRect(px + pw - 1, py, 1, 30, rc);
+    }
+    drawGlyph(px + 5, py + 12, ui::G_SKULL, enraged ? C_RED : ui::BRASS);
+    drawGlyph(px + pw - 14, py + 12, ui::G_SKULL, enraged ? C_RED : ui::BRASS);
+    // the name on its ribbon
+    {
+        const int rw = textW(name) + 26, rh = 11, rx = LW / 2 - rw / 2, ry = py + 2;
+        const u32 base = enraged ? HEX(0xa8342c) : HEX(0x8a2e2a), light = enraged ? HEX(0xd05a4a) : HEX(0xb04a40), dark = HEX(0x5a1e1c);
+        for (int c = 0; c < rw; c++) {
+            const int cut = c < 3 ? (3 - c) * 2 : c >= rw - 3 ? (c - (rw - 3) + 1) * 2 : 0;
+            const int top = (rh - cut) / 2;
+            fillRect(rx + c, ry, 1, top, base);
+            fillRect(rx + c, ry + rh - top, 1, top, base);
+        }
+        fillRect(rx + 3, ry, rw - 6, 1, light);
+        fillRect(rx + 3, ry + rh - 1, rw - 6, 1, dark);
+        textC(LW / 2, ry + 3, name, C_GOLD, 1, true);
+    }
+    bar(bx, by, bw, 7, f, barCol, HEX(0x14202e));
+    if (trail > f + 0.002f) fillRect(bx + (int)(bw * f), by, (int)ceilf(bw * (trail - f)), 7, RGBA(255, 255, 255, 150));
+    for (int ph = 1; ph < phases; ph++) fillRect(bx + bw * ph / phases, by, 1, 7, HEX(0x0c141e));
+    if (!hpText.empty()) textC(LW / 2, by + 1, hpText, C_TEXT, 1, true);
+}
+
+int Game::keyCap(int x, int y, const std::string& k) {
+    const int w = textW(k) + 6;
+    fillRect(x, y + 10, w, 1, HEX(0x7a6a50));  // the key's thickness
+    fillRect(x, y, w, 10, HEX(0xe8dcc0));
+    fillRect(x, y, w, 1, HEX(0xf8f0dc));
+    text(x + 3, y + 2, k, ui::INK, 1, false);
+    return w;
+}
+
+void Game::keyHints(int cx, int y, const std::vector<std::pair<std::string, std::string>>& hints) {
+    int total = -9;
+    for (const auto& h : hints) total += textW(h.first) + 6 + 3 + textW(h.second) + 9;
+    int x = cx - total / 2;
+    for (const auto& h : hints) {
+        x += keyCap(x, y - 2, h.first) + 3;
+        text(x, y, h.second, C_DIM, 1, false);
+        x += textW(h.second) + 9;
+    }
 }
 
 void Game::bar(int x, int y, int w, int h, float f, u32 fill, u32 back) {
     fillRect(x - 1, y - 1, w + 2, h + 2, UI_BORDER);
     fillRect(x, y, w, h, back);
+    if (h >= 4) fillRect(x, y, w, 1, RGBA(0, 0, 0, 70));  // the inside of the groove is shaded along its top
     int fw = (int)(w * clampf(f, 0, 1));
     if (fw > 0) {
         fillRect(x, y, fw, h, fill);
         fillRect(x, y, fw, 1, shadeC(fill, 1.35f));
         if (h > 2) fillRect(x, y + h - 1, fw, 1, shadeC(fill, 0.7f));
+        if (h >= 4) fillRect(x, y + 1, fw, 1, RGBA(255, 255, 255, 26));  // a soft gloss under the top highlight
+        if (fw > 2 && fw < w) fillRect(x + fw - 1, y, 1, h, shadeC(fill, 1.5f));  // a bright edge where the bar ends
     }
+    if (w >= 40)  // notches at the quarters, so a bar can be read at a glance
+        for (int q = 1; q < 4; q++) fillRect(x + w * q / 4, y, 1, h, RGBA(0, 0, 0, 52));
 }
 
 bool Game::button(int x, int y, int w, int h, const std::string& label, bool enabled, u32 base) {
     bool hov = enabled && inRect(x, y, w, h);
     bool down = hov && in.l;
     if (packSkin) {  // tan buttons, tinted by the colour they would have had, lighter under the mouse
-        const u32 tint = base == HEX(0x8a6a3a) ? HEX(0xf6f3ea) : base == UI_BTN ? HEX(0xd9d5ca) : HEX(((cR(base) + 0xe0) / 2 << 16) | ((cG(base) + 0xa8) / 2 << 8) | ((cB(base) + 0x78) / 2));
+        const u32 tint = base == HEX(0x8a6a3a) ? ui::PARCH_LIGHT : base == UI_BTN ? ui::PARCH : HEX(((cR(base) + 0xe0) / 2 << 16) | ((cG(base) + 0xa8) / 2 << 8) | ((cB(base) + 0x78) / 2));
         const u32 fill = !enabled ? HEX(0xb08a68) : hov ? HEX(0xf8dcae) : tint;
         panel(x, y + (down ? 1 : 0), w, h, fill);
+        if (enabled) fillRect(x + 2, y + 2 + (down ? 1 : 0), w - 4, std::max(1, (h - 4) / 3), RGBA(255, 255, 255, 38));  // a gloss on the top third
         textC(x + w / 2, y + (h - 5) / 2 + (down ? 1 : 0), label, enabled ? C_TEXT : HEX(0x9a7a5a));
     } else {
-        panel(x, y + (down ? 1 : 0), w, h, !enabled ? UI_BTN_OFF : hov ? UI_BTN_HOV : base);
-        textC(x + w / 2, y + (h - 5) / 2 + (down ? 1 : 0), label, enabled ? C_TEXT : HEX(0x6e5f4a));
+        const int dy = down ? 1 : 0;
+        panel(x, y + dy, w, h, !enabled ? UI_BTN_OFF : hov ? UI_BTN_HOV : base);
+        if (enabled) {
+            fillRect(x + 2, y + 2 + dy, w - 4, std::max(1, (h - 4) / 3), RGBA(255, 235, 190, 24));  // a gloss on the top third
+            if (hov) {  // under the mouse: a thin brass line just inside the edge
+                const u32 br = RGBA(242, 201, 76, down ? 70 : 120);
+                fillRect(x + 2, y + 1 + dy, w - 4, 1, br);
+                fillRect(x + 2, y + h - 2 + dy, w - 4, 1, br);
+                fillRect(x + 1, y + 2 + dy, 1, h - 4, br);
+                fillRect(x + w - 2, y + 2 + dy, 1, h - 4, br);
+            }
+            if (down) fillRect(x + 1, y + 1 + dy, w - 2, h - 2, RGBA(0, 0, 0, 34));  // pressed in
+        }
+        textC(x + w / 2, y + (h - 5) / 2 + dy, label, enabled ? C_TEXT : HEX(0x6e5f4a));
     }
+    // a very soft tick when the mouse moves onto a button (once per button, not every frame)
+    static unsigned hoverId = 0;
+    const unsigned hid = 1u + (unsigned)x + 512u * (unsigned)y + 262144u * (unsigned)w;
+    if (hov) {
+        if (hoverId != hid) {
+            hoverId = hid;
+            audio.playUI(S_UI_HOVER, 0.5f, 0.06f);
+        }
+    } else if (hoverId == hid)
+        hoverId = 0;
     if (hov && in.uiClick) {
         in.uiClick = false;   // only one button may react to a click
         in.lPressed = false;  // don't also start a weapon throw
-        audio.play(S_CLICK);
+        if (base == HEX(0x5d7a2e))
+            audio.playUI(S_UI_CONFIRM, 0.55f, 0.02f);  // the green buttons say yes: a warm two-note confirm
+        else
+            audio.playUI(S_CLICK, 0.7f, 0.05f);
         return true;
     }
     return false;
@@ -211,6 +449,10 @@ void Game::drawTitle() {
     int bob = (int)(sinf(titleT * 1.6f) * 2);
     textC(LW / 2, 22 + bob, "WILDWOOD", mixc(HEX(0xf6d96a), HEX(0xfff6c0), 0.5f + 0.5f * sinf(titleT * 1.3f)), 6);  // (the gold slowly breathes)
     textC(LW / 2, 56 + bob, "HUNTER", HEX(0xf3e9d2), 6);
+    {  // a dim band behind the tagline, so it reads over the busy ground
+        const int tw = textW("A TOP-DOWN HUNTING ADVENTURE");
+        fillRect(LW / 2 - tw / 2 - 8, 90, tw + 16, 11, RGBA(8, 6, 16, 120));
+    }
     textC(LW / 2, 92, "A TOP-DOWN HUNTING ADVENTURE", C_TEXT);
     if (shapeWait > 0) {  // the world is being built (a moment: every new world is checked and repaired first)
         panel(LW / 2 - 90, 90, 180, 46, HEX(0x4a3524));
@@ -232,6 +474,10 @@ void Game::drawTitle() {
         return;
     }
     int bx = LW / 2 - 55, by = 110;
+    for (int i = 0; i < 5; i++) {  // a soft dark glow behind the four buttons, so they stand out from the moving world
+        const int g = (4 - i) * 2;
+        fillRect(bx - 16 - g, by - 8 - g, 142 + 2 * g, 94 + 2 * g, RGBA(14, 10, 6, 46));
+    }
     // the menu works with the keyboard (up / down / Enter) and the mouse; the mouse only takes the highlight when it moves
     static float lastMx = -1.f, lastMy = -1.f;
     const bool mouseMoved = in.mx != lastMx || in.my != lastMy;
@@ -241,6 +487,11 @@ void Game::drawTitle() {
         if (enabled && mouseMoved && inRect(bx, y, 110, 20)) menuSel = idx;
         const bool hit = button(bx, y, 110, 20, label, enabled, col);
         if (menuSel == idx && enabled) {
+            const u32 hi = RGBA(242, 201, 76, 210);  // a gold outline on the chosen button
+            fillRect(bx - 1, y - 1, 112, 1, hi);
+            fillRect(bx - 1, y + 20, 112, 1, hi);
+            fillRect(bx - 1, y, 1, 20, hi);
+            fillRect(bx + 110, y, 1, 20, hi);
             const int nudge = (int)(sinf(titleT * 5.f) * 1.5f);
             text(bx - 9 - nudge, y + 7, ">", C_GOLD);
             text(bx + 113 + nudge, y + 7, "<", C_GOLD);
@@ -257,7 +508,7 @@ void Game::drawTitle() {
     by += 22;
     if (item(3, by, "QUIT", true, HEX(0x7a3a2a))) running = false;
     if (hasSave && saveInfo.ok) {  // what is on the save: so a player can tell their games apart before loading one
-        const int cx = bx + 122, cy = 104, cw = 128, ch = 66;
+        const int cx = bx + 134, cy = 104, cw = 116, ch = 66;  // (right of the menu's glow, and inside the screen)
         panel(cx, cy, cw, ch, HEX(0x4a3524));
         fillRect(cx + 3, cy + 3, cw - 6, 11, UI_BG);
         text(cx + 7, cy + 6, "SAVED GAME", C_GOLD);
@@ -270,16 +521,18 @@ void Game::drawTitle() {
         text(cx + 68, cy + 40, "MAPS " + S(saveInfo.maps), C_DIM);
         text(cx + 68, cy + 51, "GATES " + S(saveInfo.gates), C_DIM);
     }
+    fillRect(0, LH - 28, LW, 28, RGBA(8, 6, 16, 110));  // a dim strip under the footer text
+    fillRect(0, LH - 28, LW, 1, RGBA(146, 105, 58, 120));
     textC(LW / 2, LH - 22, "HUNT  GATHER  CRAFT  TRADE", C_GOLD, 1);
     text(LW - 78, LH - 12, "F11 FULLSCREEN", C_DIM, 1, false);
     textC(LW / 2, LH - 12, "MOVE " + keyName(K_UP) + keyName(K_LEFT) + keyName(K_DOWN) + keyName(K_RIGHT) + "   MOUSE AIM   LMB THROW   " + keyName(K_USE) + " INTERACT", C_DIM, 1);
 }
 
 void Game::drawPause() {
-    fillRect(0, 0, LW, LH, RGBA(10, 6, 4, 150));
-    panel(LW / 2 - 90, 34, 180, 156, HEX(0x4a3524));
-    textC(LW / 2, 44, "PAUSED", C_GOLD, 3);
-    int bx = LW / 2 - 60, by = 68;
+    fillRect(0, 0, LW, LH, RGBA(10, 6, 4, 200));
+    panel(LW / 2 - 90, 22, 180, 180, HEX(0x4a3524));
+    textC(LW / 2, 32, "PAUSED", C_GOLD, 3);
+    int bx = LW / 2 - 60, by = 58;
     if (button(bx, by, 120, 17, "RESUME", true, HEX(0x5d7a2e))) state = ST_PLAY;
     by += 21;
     if (button(bx, by, 120, 17, audio.muted ? "SOUND: OFF" : "SOUND: ON")) {
@@ -295,8 +548,10 @@ void Game::drawPause() {
         save();
         state = ST_TITLE;
     }
-    textC(LW / 2, by + 24, "KILLS " + S(kills) + "    COINS EARNED " + S(sold), C_DIM, 1, false);
-    textC(LW / 2, by + 34, "F11: FULLSCREEN     WORLD " + std::to_string(worldSeed), C_DIM, 1, false);
+    fillRect(LW / 2 - 70, by + 23, 140, 1, HEX(0x6b4a2e));
+    textC(LW / 2, by + 29, "KILLS " + S(kills) + "    COINS EARNED " + S(sold), C_DIM, 1, false);
+    textC(LW / 2, by + 39, "WORLD " + std::to_string(worldSeed), C_DIM, 1, false);
+    textC(LW / 2, by + 49, "F11 FULLSCREEN", C_DIM, 1, false);
 }
 
 // draw into the canvas in logical coordinates: with hi-res on, the canvas holds LS x LS real pixels for each logical one
@@ -312,6 +567,44 @@ void Game::render() {
     SDL_RenderClear(ren);
     renderWorld(true);
     if (debugAI) drawAIDebug();
+    // screens ease in: when one opens it slides up about ten pixels over a tenth of a second. (Not in test and tool runs, which capture exact frames.)
+    static int slidePrev = -1;
+    static Uint32 slideT0 = 0;
+    static const bool slideOn = !(getenv("WILDWOOD_SAVE_DIR") && *getenv("WILDWOOD_SAVE_DIR"));
+    if (state != slidePrev) {
+        // a screen opening or closing has its own soft sound (not the title, and not build mode, which is not a window)
+        auto overlay = [](int s) { return s != ST_PLAY && s != ST_TITLE && s != ST_BUILD; };
+        if (slidePrev >= 0 && !overlay(slidePrev) && slidePrev != ST_TITLE && overlay(state))
+            audio.playUI(S_UI_OPEN, 0.55f, 0.05f);
+        else if (slidePrev >= 0 && overlay(slidePrev) && state == ST_PLAY)
+            audio.playUI(S_UI_CLOSE, 0.5f, 0.05f);
+        slidePrev = state;
+        slideT0 = SDL_GetTicks();
+    }
+    {  // a tab or page changing inside the same screen gets a small tick
+        static int tabKey = -1, tabState = -1;
+        const int tk = state == ST_INVENTORY ? invTab : state == ST_SHOP ? 10 + shopTab : state == ST_SETTINGS ? 20 + settingsTab : state == ST_HELP ? 30 + helpPage : state == ST_SERVICE ? 40 + svcTab : -1;
+        if (tk >= 0 && state == tabState && tabKey >= 0 && tk != tabKey) audio.playUI(S_UI_TAB, 0.6f, 0.06f);
+        tabKey = tk;
+        tabState = state;
+    }
+    int slideY = 0;
+    if (slideOn && state != ST_PLAY && state != ST_TITLE && state != ST_MAP) {
+        float k = std::min(1.f, (SDL_GetTicks() - slideT0) / 110.f);
+        k = 1.f - (1.f - k) * (1.f - k);
+        slideY = (int)((1.f - k) * 10.f);
+    }
+    auto slide = [&](const std::function<void()>& draw) {
+        if (slideY <= 0) {
+            draw();
+            return;
+        }
+        const SDL_Rect vp = {0, slideY * LS, LW * LS, (LH - slideY) * LS};
+        SDL_RenderSetViewport(ren, &vp);
+        draw();
+        SDL_RenderSetViewport(ren, nullptr);
+    };
+    if (slideY > 0) fillRect(0, 0, LW, slideY, RGBA(10, 6, 4, 170));  // (the strip the sliding screen has left behind, dimmed like the rest)
     switch (state) {
         case ST_TITLE: drawTitle(); break;
         case ST_PLAY: drawHud(); drawHsHud(); drawPortalFx(); break;
@@ -322,24 +615,28 @@ void Game::render() {
             drawHud();
             const bool modal = amtCtx != AMT_NONE, clk = in.uiClick;  // the sell slider takes every click while open
             if (modal) in.uiClick = false;
-            drawShop();
+            if (boardMode) drawBoard();
+            else drawShop();
             if (modal) in.uiClick = clk;
             amountDraw();
             break;
         }
         case ST_SERVICE: drawHud(); drawService(); break;
-        case ST_PAUSE: drawHud(); drawPause(); break;
-        case ST_SETTINGS: drawHud(); drawSettings(); break;
-        case ST_HELP: drawHud(); drawHelp(); break;
-        case ST_QUEST: drawHud(); drawQuestPanel(); break;
-        case ST_GATE: drawHud(); drawGatePanel(); break;
+        case ST_PAUSE: drawHud(); slide([&] { drawPause(); }); break;
+        case ST_SETTINGS: drawHud(); slide([&] { drawSettings(); }); break;
+        case ST_HELP: drawHud(); slide([&] { drawHelp(); }); break;
+        case ST_QUEST: drawHud(); slide([&] { drawQuestPanel(); }); break;
+        case ST_GATE: drawHud(); slide([&] { drawGatePanel(); }); break;
         case ST_INVENTORY: case ST_CHEST: {
             drawHud();
+            if (state == ST_INVENTORY) fillRect(0, 0, LW, LH, RGBA(10, 6, 4, 170));  // the world behind the book, so nothing shows through the strip above the tabs
             // while the amount slider is open it takes every click: the screen under it is drawn but does not react
             const bool modal = amtCtx != AMT_NONE, clk = in.uiClick;
             if (modal) in.uiClick = false;
-            if (state == ST_INVENTORY) drawInventory();
-            else drawChest();
+            slide([&] {
+                if (state == ST_INVENTORY) drawInventory();
+                else drawChest();
+            });
             if (modal) in.uiClick = clk;
             amountDraw();
             break;

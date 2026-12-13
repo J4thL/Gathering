@@ -568,7 +568,7 @@ int homesteadTest(Game& g) {
         g.dayT = DAY_LEN * 0.2f; g.helpT = 0;
         g.travelCd = 0;
         g.hs.animals.resize(std::min<size_t>(g.hs.animals.size(), 2));
-        g.travelTo(B_HOME, COX + 33, COY + 33, false);
+        g.travelTo(B_HOME, COX + TOWN_PORTAL_TX, COY + TOWN_PORTAL_TY, false);
         steps(g, 60);
         shot("a_town_portal.bmp");
         g.travelTo(B_HOMESTEAD, HS_PORTAL_X, HS_PORTAL_Y + 2, false);

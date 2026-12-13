@@ -8,8 +8,8 @@ void Game::drawQuestPanel() {
     fillRect(0, 0, LW, LH, RGBA(10, 6, 4, 140));
     const int X = 60, Y = 36, W = 280, H = 146;
     panel(X, Y, W, H, HEX(0x4a3524));
-    fillRect(X + 3, Y + 3, W - 6, 14, UI_BG);
-    text(X + 8, Y + 7, "ELDER HOLT - HUNTING QUESTS", C_GOLD);
+    titleStrip(X + 3, Y + 3, W - 6, 14);
+    titleRibbon(X, Y, "ELDER HOLT - HUNTING QUESTS", ui::G_SCROLL, C_GOLD, ui::ACC_RED);
     std::string qn = "QUEST " + S(questIdx + 1);
     text(X + W - 8 - textW(qn), Y + 7, qn, C_DIM);
     // portrait of the elder
@@ -70,8 +70,8 @@ void Game::drawShop() {
     fillRect(0, 0, LW, LH, RGBA(10, 6, 4, 140));
     const int X = 36, Y = 12, W = 328, H = 201;
     panel(X, Y, W, H, HEX(0x4a3524));
-    fillRect(X + 3, Y + 3, W - 6, 14, UI_BG);
-    text(X + 8, Y + 7, "GENERAL STORE", C_GOLD);
+    titleStrip(X + 3, Y + 3, W - 6, 14);
+    titleRibbon(X, Y, "GENERAL STORE", ui::G_COIN, C_GOLD, ui::ACC_BRASS);
     {
         std::string c = S(p.coins);
         int cw = textW(c);
@@ -226,32 +226,82 @@ void Game::drawShop() {
             text(x0, Y + 22 + VIS * ROWH + 1, S(shopScroll + 1) + "-" + S(std::min(NG, shopScroll + VIS)) + " OF " + S(NG) + "   WHEEL TO SCROLL", C_DIM, 1, false);
         }
     }
-    // ---------------- ORDERS: three crafted things the store wants today
-    if (shopTab == 2) {
-        for (int i = 0; i < 3; i++) {
-            const Order& o = orders[i];
-            const int y = Y + 22 + i * 42;
-            panel(x0, y, cw, 38, HEX(0x3a2a1a));
-            if (o.item < 0) {
-                textC(x0 + cw / 2, y + 17, "NO ORDER", C_DIM);
-                continue;
-            }
-            qualityFrame(x0 + 5, y + 5, 28, 28, o.q);
-            icon(itemIcon(o.item), x0 + 19, y + 19, 22);
-            text(x0 + 38, y + 5, item(o.item).name.substr(0, 16) + " X" + S(o.n), C_GOLD);
-            text(x0 + 38, y + 14, o.q == Q_NORMAL ? std::string("ANY QUALITY") : std::string("AT LEAST ") + qualityDef(o.q).name, o.q == Q_NORMAL ? C_DIM : qualityCol(o.q));
-            int have = 0;
-            for (int q = o.q; q < Q_COUNT; q++) have += p.inv.countQ(o.item, q);
-            text(x0 + 38, y + 24, "HAVE " + S(have), have >= o.n ? C_GREEN : C_TEXT);
-            icon(A.coin, x0 + 92, y + 27, 8);
-            text(x0 + 98, y + 24, S(bonusPrice(o.pay)) + " +" + S(o.rep) + " REP", C_GOLD);
-            const bool can = orderCanFill(o);
-            if (button(x0 + 186, y + 11, 48, 16, o.done ? "DONE" : "GIVE", can, HEX(0x5d7a2e))) fillOrder(i);
-        }
-        text(x0, Y + 22 + 3 * 42 + 1, "NEW ORDERS EVERY DAY - DAY " + S(lastDay), C_DIM, 1, false);
-        text(x0, Y + 22 + 3 * 42 + 11, "FILLED ORDERS AND BIG SALES RAISE YOUR REPUTATION", C_DIM, 1, false);
-    }
+    // ---------------- ORDERS: what the store and the market stalls want today
+    if (shopTab == 2) drawOrders(x0, Y, cw);
     textC(X + W / 2, Y + H - 10, "ESC OR E: LEAVE     TAB OR 1-3: SWITCH TAB     " + kgNum(p.inv.totalWeight()) + "/" + kgNum(p.inv.maxWeight) + " KG", C_DIM, 1, false);
+}
+
+// The day's three orders, one row each: the item and how many, the quality asked for, what the hunter carries, the pay, and on the right who is
+// asking and whether it is a RUSH order (double pay, until dusk) or the FESTIVAL order. y0 is the panel's top, so the rows start 22 below it.
+void Game::drawOrders(int x0, int y0, int cw) {
+    for (int i = 0; i < 3; i++) {
+        const Order& o = orders[i];
+        const int y = y0 + 22 + i * 42;
+        const bool late = orderExpired(o);
+        panel(x0, y, cw, 38, o.kind == OK_FESTIVAL ? HEX(0x4a3414) : HEX(0x3a2a1a));
+        if (o.item < 0) {
+            textC(x0 + cw / 2, y + 17, "NO ORDER", C_DIM);
+            continue;
+        }
+        qualityFrame(x0 + 5, y + 5, 28, 28, o.q);
+        icon(itemIcon(o.item), x0 + 19, y + 19, 22);
+        text(x0 + 38, y + 5, item(o.item).name.substr(0, 16) + " X" + S(o.n), C_GOLD);
+        text(x0 + 38, y + 14, o.q == Q_NORMAL ? std::string("ANY QUALITY") : std::string("AT LEAST ") + qualityDef(o.q).name, o.q == Q_NORMAL ? C_DIM : qualityCol(o.q));
+        int have = 0;
+        for (int q = o.q; q < Q_COUNT; q++) have += p.inv.countQ(o.item, q);
+        text(x0 + 38, y + 24, "HAVE " + S(have), have >= o.n ? C_GREEN : C_TEXT);
+        icon(A.coin, x0 + 92, y + 27, 8);
+        text(x0 + 98, y + 24, S(bonusPrice(o.pay)) + " +" + S(o.rep) + " REP", C_GOLD);
+        text(x0 + 186, y + 3, orderClientTag(o.client), C_TEXT, 1, false);   // who asks
+        const bool can = orderCanFill(o);
+        if (button(x0 + 186, y + 13, 48, 16, o.done ? "DONE" : (late ? "LATE" : "GIVE"), can, HEX(0x5d7a2e))) fillOrder(i);
+        if (!o.done && o.kind == OK_RUSH) text(x0 + 186, y + 30, late ? "MISSED" : "TO DUSK", late ? C_RED : C_ORANGE, 1, false);
+        else if (o.kind == OK_FESTIVAL) text(x0 + 186, y + 30, "FESTIVAL", C_GOLD, 1, false);
+    }
+    text(x0, y0 + 22 + 3 * 42 + 1, "NEW ORDERS EVERY DAY - DAY " + S(lastDay) + "     ALL THREE: +8 REP", C_DIM, 1, false);
+    text(x0, y0 + 22 + 3 * 42 + 11, "FILLED ORDERS AND BIG SALES RAISE YOUR REPUTATION", C_DIM, 1, false);
+}
+
+// The notice board in the street: the same orders as the store's ORDERS tab, with today's hunt trial and the hunter's standing beside them.
+void Game::drawBoard() {
+    fillRect(0, 0, LW, LH, RGBA(10, 6, 4, 140));
+    const int X = 36, Y = 12, W = 328, H = 201;
+    panel(X, Y, W, H, HEX(0x4a3524));
+    fillRect(X + 3, Y + 3, W - 6, 14, UI_BG);
+    text(X + 8, Y + 7, "NOTICE BOARD", C_GOLD);
+    {
+        std::string c = S(p.coins);
+        const int cw = textW(c);
+        icon(A.coin, X + W - 10 - cw - 8, Y + 10, 10);
+        text(X + W - 8 - cw, Y + 7, c, C_GOLD);
+    }
+    // left column: standing with the village, and today's hunt trial
+    text(X + 6, Y + 24, std::string("REP ") + repName(), C_GOLD, 1, false);
+    {
+        const int nx = repNext();
+        fillRect(X + 6, Y + 34, 66, 4, HEX(0x2b1d12));
+        fillRect(X + 6, Y + 34, nx > 0 ? std::min(66, rep * 66 / nx) : 66, 4, C_GOLD);
+    }
+    int filled = 0;
+    for (const Order& o : orders) filled += o.item >= 0 && o.done;
+    text(X + 6, Y + 46, "ORDERS " + S(filled) + "/3", filled == 3 ? C_GREEN : C_TEXT, 1, false);
+    panel(X + 6, Y + 62, 66, 100, HEX(0x2b1d12));
+    text(X + 10, Y + 66, "HUNT TRIAL", C_GOLD, 1, false);
+    {
+        const std::string t = trialLabel();
+        std::string a, b;
+        const size_t sp = t.rfind(' ');
+        a = sp == std::string::npos ? t : t.substr(0, sp);
+        b = sp == std::string::npos ? "" : t.substr(sp + 1);
+        text(X + 10, Y + 80, a.substr(0, 10), C_TEXT, 1, false);
+        if (!b.empty()) text(X + 10, Y + 90, b.substr(0, 10), C_TEXT, 1, false);
+        text(X + 10, Y + 106, trial.done ? "DONE" : S(trial.got) + "/" + S(trial.need), trial.done ? C_GREEN : C_TEXT, 1, false);
+        icon(A.coin, X + 14, Y + 124, 8);
+        text(X + 20, Y + 121, "+" + S(trial.pay), C_GOLD, 1, false);
+    }
+    text(X + 6, Y + 168, "E: CLOSE", C_DIM, 1, false);
+    drawOrders(X + 84, Y, W - 90);
+    textC(X + W / 2, Y + H - 10, "ESC OR E: LEAVE     " + kgNum(p.inv.totalWeight()) + "/" + kgNum(p.inv.maxWeight) + " KG", C_DIM, 1, false);
 }
 
 // ================================================================= inventory screen
@@ -311,15 +361,114 @@ void Game::drawPaperDoll(int x, int y, int w, bool dropNow, int dragSlot) {
     HAnimal* sm = saddledMount();
     const bool riding = riddenMount() != nullptr;
     ds[n++] = {4, 0, x + 8 * rw, ry, rw - 1, 19, sm ? itemBaby(sm->species) : -1, 0, riding || parked.active, "MT"};
-    // the silhouette between the two columns
+    // ---- the hunter in a niche between the two columns: the real character, standing in warm light, looking towards the mouse
     {
-        const int cx = x + w / 2, top = y + 1;
-        const u32 sil = HEX(0xcbc6ba), sil2 = HEX(0xc1bcaf);
-        fillRect(cx - 5, top, 10, 13, sil); fillRect(cx - 6, top + 2, 12, 9, sil);
-        fillRect(cx - 2, top + 13, 4, 4, sil2);
-        fillRect(cx - 12, top + 17, 24, 3, sil); fillRect(cx - 10, top + 20, 20, 24, sil);
-        fillRect(cx - 16, top + 19, 5, 26, sil2); fillRect(cx + 11, top + 19, 5, 26, sil2);
-        fillRect(cx - 9, top + 44, 8, 33, sil); fillRect(cx + 1, top + 44, 8, 33, sil);
+        const int nx = x + cw + 3, nw = w - 2 * (cw + 3), ny = y, nh = 5 * gap - 1;
+        const int cx = nx + nw / 2, floorY = ny + nh - 17;
+        int hov = -1;  // the slot under the mouse (or accepting the dragged stack): its place on the body is marked below
+        for (int i = 0; i < n; i++) {
+            const DS& d = ds[i];
+            if (d.what > 1 || !inRect(d.x, d.y, d.w, d.h)) continue;
+            hov = i;
+        }
+        // the niche: an arch of dark wood, deeper towards the floor, in a thin gold frame with a stud in each corner
+        fillRect(nx - 1, ny - 1, nw + 2, nh + 2, HEX(0x92693a));
+        for (int r = 0; r < nh; r++) {
+            const int inset = r == 0 ? 4 : r == 1 ? 2 : r < 4 ? 1 : 0;
+            const int band = std::min(6, r * 7 / nh);
+            static const u32 wall[7] = {0x2a1d14, 0x2e2017, 0x33241a, 0x38281c, 0x3d2c1f, 0x433122, 0x4a3524};
+            fillRect(nx + inset, ny + r, nw - 2 * inset, 1, HEX(wall[band]));
+        }
+        fillRect(nx, floorY, nw, ny + nh - floorY, HEX(0x5c4430));  // the floor
+        fillRect(nx, floorY, nw, 1, HEX(0x7a5c3c));
+        fillRect(nx, floorY + 1, nw, 1, HEX(0x6a5036));
+        for (int c = 0; c < 4; c++) fillRect((c & 1) ? nx + nw - 3 : nx + 1, (c & 2) ? ny + nh - 3 : ny + 1, 2, 2, C_GOLD);
+        // warm light behind the hunter: a few soft discs one over the other
+        for (int i = 0; i < 5; i++) {
+            const int R = 36 - i * 6, gy = floorY - 26;
+            for (int dy = -R; dy <= R; dy += 1) {
+                const int half = (int)sqrtf((float)(R * R - dy * dy));
+                const int lx = std::max(nx + 1, cx - half), rx = std::min(nx + nw - 1, cx + half);
+                if (rx > lx && gy + dy > ny + 1 && gy + dy < floorY) fillRect(lx, gy + dy, rx - lx, 1, RGBA(255, 196, 110, 13));
+            }
+        }
+        // a few fireflies drifting about
+        for (int i = 0; i < 6; i++) {
+            const float t = timeAcc;
+            const int fx = cx + (int)(sinf(t * 0.7f + i * 1.9f) * (nw * 0.40f));
+            const int fy = ny + 10 + (int)((cosf(t * 0.5f + i * 2.3f) * 0.5f + 0.5f) * (floorY - ny - 18));
+            const float a = 0.45f + 0.55f * sinf(t * 2.1f + i * 1.3f);
+            fillRect(fx - 1, fy - 1, 3, 3, RGBA(255, 210, 100, (int)(28 * std::max(0.f, a))));
+            fillRect(fx, fy, 1, 1, RGBA(255, 238, 160, (int)(230 * std::max(0.f, a))));
+        }
+        // the shadow under the feet
+        for (int r = 0; r < 3; r++) fillRect(cx - 13 + r * 3, floorY + 3 + r, 26 - r * 6, 1, RGBA(10, 6, 4, 100));
+        // the hunter: idle, as large as the niche allows, turned to face the mouse; a click makes them hop
+        static float hopAt = -10.f;
+        if (in.uiClick && inRect(nx, ny, nw, nh) && hov < 0) {
+            in.uiClick = false;
+            in.lPressed = false;
+            hopAt = timeAcc;
+            audio.playUI(S_CLICK, 0.35f, 0.12f);
+        }
+        const float hopT = timeAcc - hopAt;
+        const int hop = hopT >= 0.f && hopT < 0.32f ? (int)(sinf(hopT / 0.32f * 3.14159f) * 7.f) : 0;
+        const int face = in.mx < cx - 20 ? 3 : in.mx > cx + 20 ? 1 : 0;
+        const FacingView fv = facingView(face);
+        const int pose = (int)(timeAcc * 1.6f) % std::max(1, hunterPoseCount(HS_IDLE));
+        const Spr& hs = A.hunter[fv.view][HS_IDLE][pose];
+        int figTop = floorY, figH = 1;
+        if (hs.t) {
+            const int sc = hs.h * 3 <= nh - 26 ? 3 : hs.h * 2 <= nh - 24 ? 2 : 1;
+            const int ax = fv.mirror ? hs.w - 1 - hs.ax : hs.ax;
+            SDL_Rect d{cx - ax * sc, floorY + 1 - hs.ay * sc - hop, hs.w * sc, hs.h * sc};
+            SDL_RenderCopyEx(ren, hs.t, nullptr, &d, 0, nullptr, fv.mirror ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
+            figTop = d.y;
+            figH = d.h;
+        }
+        // hovering a gear slot: a dotted line to the place on the body it covers, and a pulsing marker there
+        if (hov >= 0) {
+            const DS& d = ds[hov];
+            const float fr = d.what == 1 ? 0.45f : d.idx == EQ_HEAD ? 0.18f : d.idx == EQ_BODY ? 0.42f : d.idx == EQ_CLOAK ? 0.36f : d.idx == EQ_BELT ? 0.62f : d.idx == EQ_FEET ? 0.92f : d.idx == EQ_BACK ? 0.45f : 0.55f;
+            const bool left = d.x < cx;
+            const int sy = d.y + d.h / 2, ex = left ? d.x + d.w : d.x, mx = cx + (left ? -5 : 5), my = figTop + (int)(figH * fr);
+            const u32 lc = RGBA(242, 201, 76, 200);
+            for (int px = std::min(ex, mx); px <= std::max(ex, mx); px += 2) fillRect(px, sy, 1, 1, lc);
+            for (int py = std::min(sy, my); py <= std::max(sy, my); py += 2) fillRect(mx, py, 1, 1, lc);
+            const int pr = 2 + ((int)(timeAcc * 6.f) & 1);
+            fillRect(mx - pr, my - pr, pr * 2 + 1, pr * 2 + 1, RGBA(242, 201, 76, 70));
+            fillRect(mx - 1, my - 1, 3, 3, C_GOLD);
+        }
+        // vitals on the left wall and coins and speed on the right: icon and number
+        auto chip = [&](int px, int py, const Spr& ic, const std::string& v, bool rightAlign) {
+            const int tw = textW(v), bw = 12 + tw + 3;
+            const int bx = rightAlign ? px - bw : px;
+            fillRect(bx, py - 1, bw, 11, RGBA(10, 6, 4, 110));
+            icon(ic, bx + 6, py + 4, 9);
+            text(bx + 12, py + 1, v, C_TEXT, 1, true);
+        };
+        chip(nx + 4, ny + 7, A.heart, S((int)ceilf(p.hp)), false);
+        chip(nx + 4, ny + 20, A.bolt, S((int)p.stamina), false);
+        chip(nx + nw - 4, ny + 7, A.coin, S(p.coins), true);
+        {
+            const int spd = (int)lroundf(100.f * (1.f + (BOOT_MUL[p.bootsLv()] - 1.f) * qualityDef(p.bootsQ()).stat) * (p.has(CG_FARMBOOTS) ? 1.10f : 1.f));
+            const std::string sv = "SPD " + S(spd) + "%";
+            fillRect(nx + nw - 4 - textW(sv) - 4, ny + 19, textW(sv) + 6, 11, RGBA(10, 6, 4, 110));
+            text(nx + nw - 4 - textW(sv) - 1, ny + 21, sv, C_TEXT, 1, true);
+        }
+        // a ribbon with the hunter's rank, from their hunting skill
+        {
+            const int lv = p.sk.level(SK_HUNTING);
+            const char* rank = lv < 5 ? "GREENHORN" : lv < 15 ? "TRACKER" : lv < 30 ? "HUNTER" : lv < 50 ? "WARDEN" : "LEGEND";
+            const std::string rs = std::string(rank) + "  LV " + S(lv);
+            const int rw = textW(rs) + 14, rx = cx - rw / 2, ry2 = ny + nh - 11;
+            fillRect(rx - 3, ry2 + 2, 4, 7, HEX(0x5a1e1c));  // the ribbon's tails
+            fillRect(rx + rw - 1, ry2 + 2, 4, 7, HEX(0x5a1e1c));
+            fillRect(rx, ry2, rw, 9, HEX(0x8a2e2a));
+            fillRect(rx, ry2, rw, 1, HEX(0xb04a40));
+            fillRect(rx, ry2 + 8, rw, 1, HEX(0x5a1e1c));
+            textC(cx, ry2 + 2, rs, C_GOLD, 1, true);
+        }
     }
     dh = DollHover();
     for (int i = 0; i < n; i++) {
@@ -365,7 +514,7 @@ void Game::drawInventory() {
     const int X = 4, Y = 12, W = 392, H = 212;  // one size for every tab of the book
     // ---- the book: a leather cover, two pages and the spine
     {
-        const u32 cover = HEX(0x4a3a30), coverHi = HEX(0x6a5646), page = HEX(0xd9d5ca), pageEdge = HEX(0xb4afa2);
+        const u32 cover = HEX(0x4a3a30), coverHi = HEX(0x6a5646), page = HEX(0xe6dcbe), pageEdge = HEX(0xc2b088);
         fillRect(X + 1, Y, W - 2, H, cover);
         fillRect(X, Y + 1, W, H - 2, cover);
         fillRect(X + 1, Y + 1, W - 2, 1, coverHi);
@@ -395,7 +544,7 @@ void Game::drawInventory() {
         int tx = X + 24;
         for (int i = 0; i < 5; i++) {
             const bool on = invTab == i, over = inRect(tx, 0, 24, 14);
-            panel(tx, on ? 0 : 1, 24, on ? 15 : 13, on ? HEX(0xf6f3ea) : over ? HEX(0xe4e0d6) : HEX(0xb4afa2));
+            panel(tx, on ? 0 : 1, 24, on ? 15 : 13, on ? HEX(0xfaf3dc) : over ? HEX(0xeee4c8) : HEX(0xc2b088));
             icon(A.tabIcon[TI[i]], tx + 12, on ? 7 : 7, 11, on ? 1.f : 0.75f);
             if (over && in.uiClick) {
                 in.uiClick = false;
@@ -414,7 +563,7 @@ void Game::drawInventory() {
     if (invTab != 0) {  // the other pages of the book: a heading over the page (the pack's two pages need none)
         static const char* HEAD[5] = {"BACKPACK", "CRAFTING", "SKILLS", "BESTIARY", "JOURNAL"};
         text(X + 14, Y + 10, HEAD[invTab], C_GOLD);
-        fillRect(X + 12, Y + 21, W - 24, 1, HEX(0x6b665c));
+        fillRect(X + 12, Y + 21, W - 24, 1, HEX(0x7a6240));
     }
     // category filter for the grid: only the items of the chosen category are listed (the stacks keep their slots)
     auto filterOf = [](int id) {
@@ -441,7 +590,7 @@ void Game::drawInventory() {
             const bool on = invFilter == i;
             const int sx = X + 6 + (on ? 0 : -2), sy = gy + i * 22, sw = on ? 24 : 20;
             const bool over = inRect(X + 4, sy, 24, 20);
-            panel(sx, sy, sw, 20, on ? HEX(0xf6f3ea) : over ? HEX(0xe4e0d6) : HEX(0xb4afa2));
+            panel(sx, sy, sw, 20, on ? HEX(0xfaf3dc) : over ? HEX(0xeee4c8) : HEX(0xc2b088));
             icon(A.tabIcon[SUBI[i]], sx + 10, sy + 10, 12, on ? 1.f : 0.75f);
             if (over && in.uiClick) {
                 in.uiClick = false;
@@ -546,8 +695,8 @@ void Game::drawInventory() {
         text(ax, wy, "CARRYING", C_DIM, 1, false);
         const std::string ws = kgNum(tw) + " / " + kgNum(mw) + " KG";
         text(ax + aw - textW(ws), wy, ws, wcol, 1, false);
-        fillRect(ax - 1, wy + 8, aw + 2, 9, HEX(0x6b665c));
-        fillRect(ax, wy + 9, aw, 7, HEX(0xd9d5ca));
+        fillRect(ax - 1, wy + 8, aw + 2, 9, HEX(0x7a6240));
+        fillRect(ax, wy + 9, aw, 7, HEX(0xe6dcbe));
         fillRect(ax + 1, wy + 10, (int)((aw - 2) * frac), 5, wcol);
         // ---- right page: the paper doll, then the details of the hovered (or selected) slot
         const int dx = X + W / 2 + 8, dw = X + W - 9 - dx;

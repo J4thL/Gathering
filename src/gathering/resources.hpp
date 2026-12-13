@@ -26,6 +26,7 @@ enum ResId {
     RS_VOIDSTONE, RS_GLOWCAP,  // the Endless Depths only
     // tiny rocks (bare hands work)
     RS_TINYROCK,
+    RS_CYPRESS,               // the swamp's bald cypress (axe); appended last
     RS_COUNT
 };
 enum ResClass { RCL_PLANT, RCL_TREE, RCL_ROCK, RCL_ORE };  // decides the sound, the particles and how the depleted state looks
@@ -96,6 +97,7 @@ static const ResDef RES[RS_COUNT] = {
     {"VOID STONE",    RCL_ORE,   TT_PICK, 4, 9, 1.25f, {{M_VOIDSHARD, 1, 2, 1.f, 0}, {M_RELIC, 1, 1, 0.08f, 0}, {-1, 0, 0, 0, 0}},     1200, 0, 0, 0x8a5ad8, 30},
     {"GLOWCAPS",      RCL_PLANT, -1,      0, 1, 0.60f, {{M_GLOWCAP, 1, 3, 1.f, 0}, {-1, 0, 0, 0, 0}, {-1, 0, 0, 0, 0}},               600, 0, 0, 0x3ae8c0},
     {"TINY ROCK",     RCL_ROCK,  TT_PICK, 0, 2, 0.80f, {{M_STONE, 1, 1, 1.f, 0}, {-1, 0, 0, 0, 0}, {-1, 0, 0, 0, 0}},                  240, 0, 0, 0xa9acb8},
+    {"CYPRESS TREE",  RCL_TREE,  TT_AXE,  1, 5, 1.00f, {{M_WOOD, 3, 4, 1.f, 0}, {M_BRANCH, 1, 2, 0.6f, 0}, {M_FIBER, 1, 2, 0.35f, 0}},  480, 0, 0, 0x6a5a46},  // hard, rot-proof wood; the moss gives a little fibre
 };
 
 // resource of a world node kind (always one)
@@ -111,6 +113,7 @@ inline int propRes(int propKind) {
         case P_OAK0: case P_OAK1: return RS_OAK;
         case P_PINE: return RS_PINE;
         case P_DEADTREE0: case P_DEADTREE1: return RS_DEADTREE;
+        case P_CYPRESS0: case P_CYPRESS1: return RS_CYPRESS;
         case P_PALM: return RS_PALM;
         case P_SNOWPINE: return RS_SNOWPINE;
         case P_BARETREE: return RS_BARETREE;

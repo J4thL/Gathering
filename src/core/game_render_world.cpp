@@ -1,7 +1,10 @@
 // game_render_world.cpp - drawing the world: ground, props, animals, the hunter, weather and light.
+#include <unordered_map>
 #include <cstdio>
 #include "core/game.hpp"
 #include "core/logic_util.hpp"
+#include "art/desert_tiles.hpp"
+#include "art/mountain_face.hpp"
 
 
 // ================================================================= ground edge blending
@@ -19,6 +22,27 @@ static SDL_Rect chunkSrc(SDL_Texture* t, int tx, int ty) {
     return SDL_Rect{(tx & 7) * TS * k, (ty & 7) * TS * k, TS * k, TS * k};
 }
 static bool s_snowEdges = false;    // the snowfield's baked ground tone (snowToneChunk) draws the loose / packed snow border itself, in world pixels, so blendEdges skips that pair
+// swampTile: the tile-faithful look (the noise sampled on 2 x 2 pixel cells) against the finer, smoother one; swampDither: Bayer-dithered gradients (on) or flat bands with hard edges (off)
+static inline int swAnimFrame(const World& w, float clock, float ph) { return w.tune.swampAnim > 0.5f ? swFrame(clock, ph) : 0; }  // which frame of a swamp sprite loop (0 = still, with the animation switched off)
+static inline bool swTileOn(const World& w) { return w.tune.swampTile > 0.5f; }
+static inline bool swDitherOn(const World& w) { return w.tune.swampDither > 0.5f; }  // Bayer-dithered gradients (the retro look) against flat bands
+static inline uint32_t swKey(const World& w) { return w.genCount * 4u + (swTileOn(w) ? 1u : 0u) + (swDitherOn(w) ? 2u : 0u); }  // what the baked swamp chunks were made for
+// The swamp's grass is the forest's dark grass tile, a bright lime that jumps out of the mud and the murk: here it is multiplied toward a dull, yellowish olive.
+static inline bool swGrassMod(const World& w, Uint8& r, Uint8& g, Uint8& b) {
+    if (w.mapId != B_SWAMP || w.tune.swampGrass < 0.02f) return false;
+    const float k = clampf(w.tune.swampGrass, 0.f, 1.f);
+    r = (Uint8)(255.f + k * (236.f - 255.f)), g = (Uint8)(255.f + k * (184.f - 255.f)), b = (Uint8)(255.f + k * (196.f - 255.f));
+    return true;
+}
+static const uint8_t BAYER4[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+static bool s_swMoss = false;       // the swamp's baked edges draw the moss/mud line: blendEdges leaves the moss strip off the mud
+static bool s_swTrail = false;      // the swamp's baked trails draw their own edge: blendEdges leaves the dirt lip off the mud and the moss
+// the desert's tile pieces (art/desert_tiles.hpp), by what is in them. Walking the whole desert makes about 26,000 of them, which is far more than a screen needs: the ones not used
+// for three seconds are thrown away (see renderWorld), so what is kept follows the view
+struct DtPiece { Spr spr; uint32_t used = 0; };
+static std::unordered_map<uint64_t, DtPiece> s_dtCache;
+static uint32_t s_dtFrame = 0;
+static bool s_desertBeds = false;   // the desert drawn from tiles: a dry riverbed blends like the hardpan (clay)
 static bool s_desertEdges = false;  // the desert's baked detail draws the stone creeping over the sand itself (desertDetailChunk), so the tile strip of blendEdges stays out of it
 static int blendClass(uint8_t t) {
     switch (t) {
@@ -36,20 +60,36 @@ static int blendClass(uint8_t t) {
         case T_SNOW: return BL_SNOW;
         case T_SNOWP: return BL_SNOWP;
         case T_STONE: return s_desertStone ? BL_DSTONE : BL_STONE;
+        case T_COBBLE: return BL_COBBLE;  // the town's paving: grows over the grass and the dirt roads with a kerb line (tile_edges.hpp)
         case T_ICE: return BL_ICE;  // never grows over anything (lowest priority, no texture of its own to grow), only receives the snow round a lake
         default: return -1;
     }
 }
 // draws, over tile (tx, ty), the texture of every neighbouring ground type of a higher priority, grown a few pixels into it
+// A town prop's animated pieces: each overlay is drawn at its offset in the prop's picture; the frame comes from the game clock or the wind clock
+// (tadv::Anim), so hems, hides, flowers, flags and bunting speed up in a gale.
+void Game::drawTownAnims(const std::vector<TownAnimSpr>& v, const Spr& base, float wx, float wy) {
+    for (const TownAnimSpr& an : v) {
+        const int n = (int)an.f.size();
+        if (n == 0) continue;
+        const float clk = an.clock == 1 ? windT : timeAcc;
+        const int fi = (((int)floorf((clk + an.phase) * an.fps) % n) + n) % n;
+        sprW(an.f[fi], wx - (float)base.ax + (float)an.ox, wy - (float)base.ay + (float)an.oy);
+    }
+}
+
 void Game::blendEdges(int tx, int ty, int sx, int sy, int cls, uint32_t h) {
     static const int DX[8] = {0, 1, 0, -1, 1, 1, -1, -1}, DY[8] = {-1, 0, 1, 0, -1, 1, 1, -1};  // N E S W NE SE SW NW
     int nc[8], present = 0;
     for (int d = 0; d < 8; d++) {
         const int nx = tx + DX[d], ny = ty + DY[d];
         nc[d] = (nx >= 0 && ny >= 0 && nx < MW && ny < MH) ? blendClass(world.tile[ny][nx]) : -1;
+        if (s_desertBeds && nc[d] == BL_SAND && world.wadi[ny][nx] >= 128) nc[d] = BL_DSTONE;
         if (nc[d] >= 0 && BLEND_PRIO[nc[d]] > BLEND_PRIO[cls]) present |= 1 << nc[d];
     }
     if (s_snowEdges && (cls == BL_SNOW || cls == BL_SNOWP)) present &= ~((1 << BL_SNOW) | (1 << BL_SNOWP));
+    if (s_swTrail && (cls == BL_MUD || cls == BL_DARK)) present &= ~(1 << BL_DIRT);  // (the swamp's trail edge is baked in world pixels: swampTrailChunk)
+    if (s_swMoss && cls == BL_MUD) present &= ~(1 << BL_DARK);  // (the moss's edge over the mud is baked in world pixels too: swampEdgeChunk)
     if (s_desertEdges && cls == BL_SAND) present &= ~(1 << BL_DSTONE);  // (the sand's edge against stone is drawn by the baked desert detail: a noise-shaped edge in world pixels)
     if (!present) return;
     for (int pass = 0; pass < BL_COUNT; pass++) {  // lowest priority first, so the highest ends up on top
@@ -61,7 +101,13 @@ void Game::blendEdges(int tx, int ty, int sx, int sy, int cls, uint32_t h) {
         int cfg = 0;
         for (int d = 0; d < 8; d++)
             if (nc[d] == c) cfg |= 1 << d;
-        if (const Spr* s = A.blend.get(ren, c, (int)(h % 7), cfg, (int)((h >> 5) & 3))) sprS(*s, sx, sy);
+        if (const Spr* s = A.blend.get(ren, c, (int)(h % 7), cfg, (int)((h >> 5) & 3))) {
+            Uint8 gr, gg, gb;
+            const bool gt = (c == BL_GRASS || c == BL_DARK) && s->t && swGrassMod(world, gr, gg, gb);  // the grass creeping over the mud wears the swamp tint too
+            if (gt) SDL_SetTextureColorMod(s->t, gr, gg, gb);
+            sprS(*s, sx, sy);
+            if (gt) SDL_SetTextureColorMod(s->t, 255, 255, 255);
+        }
     }
 }
 
@@ -462,6 +508,9 @@ SDL_Texture* Game::snowFootChunk(int cx, int cy) {
 // between the tile centres at every world pixel (the lit and the shaded part separately, so a crest stays bright right up to its edge), then cut into flat
 // tones with a dithered band between them, like the snowfield's drifts. The sun is nowhere in particular: the light follows the crests, not the clock.
 void Game::freeDesertDetail() {
+    for (auto& kv : s_dtCache)
+        if (kv.second.spr.t) SDL_DestroyTexture(kv.second.spr.t);
+    s_dtCache.clear();
     for (auto& kv : desDetTex)
         if (kv.second) SDL_DestroyTexture(kv.second);
     desDetTex.clear();
@@ -837,6 +886,1012 @@ SDL_Texture* Game::desertDetailChunk(int cx, int cy) {
     return t;
 }
 
+// ---- swamp shores
+// The swamp's ground is tiles: mud, dark moss and the trails (dry), murk (shallow, walkable water) and bog (deep). Where they meet, the tile border is a straight line (murk
+// and bog had no blending at all). Here the border is a noise-shaped line in world pixels, baked per 8 x 8 tiles:
+//  - dry against wet: the share of dry ground round a pixel (the four nearest tile centres, interpolated) less the share of water, plus warped noise, is cut at zero. The dry
+//    ground's own texture creeps over the water tile where it is above it, and a pocket of murk bites into the dry tile where it is below; a dark wet line runs along the cut,
+//    and the dry ground is damp (a dither) for a few pixels back from it.
+//  - murk against bog: the same with the depth: the dark bog creeps into a murk tile and the murk into a bog tile, with a dithered band along the line.
+// The colours are the tiles' own; the layer is drawn without a colour mod, like the tiles, so the night's grade treats both alike. Murk and bog tiles are animated, the pieces
+// painted here are the flat colours of the tile (a few pixels wide only).
+static int swGround(const World& w, int tx, int ty) {  // 0 mud, 1 dark moss, 2 trail, 3 murk, 4 bog, -1 anything else
+    tx = std::max(0, std::min(MW - 1, tx));
+    ty = std::max(0, std::min(MH - 1, ty));
+    switch (w.tile[ty][tx]) {
+        case T_MUD: return 0;
+        case T_DARK: return 1;
+        case T_DIRT: return 2;
+        case T_MURK: return 3;
+        case T_BOG: return 4;
+        default: return -1;
+    }
+}
+static bool swEdgeTile(const World& w, int tx, int ty) {  // does this tile touch a ground it should be blended with?
+    const int g = swGround(w, tx, ty);
+    if (g < 0) return false;
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const int n = swGround(w, tx + dx, ty + dy);
+            if (n < 0) continue;
+            if (g >= 3 ? n != g : n >= 3) return true;
+            if (g <= 1 && n <= 1 && n != g) return true;  // moss against mud: a noise-shaped line, not a tile's edge
+        }
+    return false;
+}
+// ---- swamp trails
+// A trail used to be dirt tiles in tone patches six tiles wide with a tile-shaped lip against the mud, the one hard-edged thing left in the swamp. Now it is baked in world
+// pixels: the edge is a noise line (the trail wobbles into the mud and the mud into the trail), a sunken rim with a shaded north-west wall and a lit south-east one, a damp
+// halo outside it, soft tones dithered into each other instead of tile patches, now and then a wheel-worn dark rut, and standing water in the low spots.
+// SwTrailInk is the trail's own paint, shared with the shore layer so a trail that runs into the water creeps over it in the same earth.
+struct SwTrailInk {
+    FastNoiseLite nT, nU, nP, nR, nE;
+    u32 lite = 0, mid = 0, dark = 0, deep = 0, liteX = 0, darkX = 0;
+    bool tile = false, dither = true;  // tile-faithful: the noise on 2 x 2 pixel cells; dither off: the soils in flat patches
+    void init(const World& w, const Assets& A) {
+        tile = swTileOn(w);
+        dither = swDitherOn(w);
+        auto setup = [&](FastNoiseLite& n, uint32_t m, uint32_t a) {
+            n.SetSeed((int)(w.seed * m + a));
+            n.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+            n.SetFrequency(1.f);
+        };
+        setup(nT, 2654435761u, 0x4411u);
+        setup(nU, 668265263u, 0x6a03u);
+        setup(nP, 374761393u, 0x1d5fu);
+        setup(nR, 3266489917u, 0x2e71u);
+        setup(nE, 2246822519u, 0x5b19u);
+        (void)A;
+        lite = HEX(0xb5855a);  // the three soils of the old dirt tiles (mkDirtTone)
+        mid = HEX(0x98653f);
+        dark = HEX(0x7a4a2c);
+        deep = HEX(0x5c3820);
+        liteX = HEX(0xcd9e70);
+        darkX = HEX(0x4a2c18);
+    }
+    float edgeNoise(float X, float Y) {
+        if (tile) X = floorf(X * 0.5f) * 2.f + 1.f, Y = floorf(Y * 0.5f) * 2.f + 1.f;
+        return nE.GetNoise(X * 0.5f, Y * 0.5f) * 0.26f + nT.GetNoise(X * 0.17f + 9.f, Y * 0.17f) * 0.20f;
+    }
+    // the trail's earth at a world pixel; inside: how far from the edge (0 at the rim, 1 well inside), for the puddles
+    u32 earth(int wx, int wy, float inside) {
+        static const int bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+        const float X = wx + 0.5f, Y = wy + 0.5f;
+        const float bay = !dither ? 0.f : (bayer[wy & 3][wx & 3] + 0.5f) / 16.f - 0.5f;
+        const float v = nT.GetNoise(X * 0.035f, Y * 0.035f) * 0.65f + nU.GetNoise(X * 0.12f + 50.f, Y * 0.12f) * 0.35f + bay * 0.5f;
+        u32 c = v > 0.02f ? lite : v < -0.42f ? dark : mid;
+        const uint32_t h = hash2(wx, wy, 8801u);
+        if ((h & 63u) == 0u) c = liteX;
+        else if ((h & 127u) == 1u) c = darkX;
+        else if ((h & 255u) == 7u) c = HEX(0x7d786c);  // a pebble
+        const float r = nR.GetNoise(X * 0.04f, Y * 0.04f + 7.f), runs = nU.GetNoise(X * 0.06f + 3.f, Y * 0.06f);
+        if (inside > 0.3f && fabsf(r) < 0.022f && runs > 0.05f) c = deep;  // a wheel-worn rut
+        if (inside > 0.7f) {  // standing water in the low spots
+            auto pf = [&](float py) { return nP.GetNoise(X * 0.045f, py * 0.045f); };  // (broad and rare: a few puddles in the ruts, not specks)
+            const float p = pf(Y);
+            if (p > 0.72f) {
+                c = HEX(0x4d6b5d);
+                if (pf(Y - 1.f) <= 0.72f) c = HEX(0x2d4237);       // the far bank's shadow
+                else if (pf(Y + 1.f) <= 0.72f) c = HEX(0x9ab5a0);  // the near bank, lit
+                else if (((wy + (int)(nU.GetNoise(X * 0.2f, 5.f) * 3.f)) % 6) == 0) c = HEX(0x86a592);  // a streak of sky
+            }
+        }
+        return c;
+    }
+};
+SDL_Texture* Game::swampTrailChunk(int cx, int cy) {
+    if (swEdGen != swKey(world)) {
+        freeSwampEdge();
+        swEdGen = swKey(world);
+    }
+    const int key = cy * 4096 + cx;
+    if (auto it = swTrTex.find(key); it != swTrTex.end()) return it->second;
+    bool any = false;
+    for (int j = 0; j < 8 && !any; j++)
+        for (int i = 0; i < 8 && !any; i++) any = cx * 8 + i < MW && cy * 8 + j < MH && swGround(world, cx * 8 + i, cy * 8 + j) == 2;
+    if (!any) return swTrTex[key] = nullptr;
+    if (swTrBudget <= 0) return nullptr;
+    swTrBudget--;
+    constexpr int P = 8 * TS;
+    SwTrailInk ink;
+    ink.init(world, A);
+    const u32 halo = RGBA(30, 20, 10, 80);
+    auto share = [&](int wx, int wy, float& wD, float& wL, int& domK, float& domW) {  // dirt and the other dry ground (the mud, the moss) round a world pixel; water counts for neither
+        const float gx = (wx + 0.5f) / TS - 0.5f, gy = (wy + 0.5f) / TS - 0.5f;
+        const int ix = (int)floorf(gx), iy = (int)floorf(gy);
+        const float fx = gx - ix, fy = gy - iy;
+        const float Wt[4] = {(1.f - fx) * (1.f - fy), fx * (1.f - fy), (1.f - fx) * fy, fx * fy};
+        wD = wL = domW = 0.f;
+        domK = -1;
+        for (int k = 0; k < 4; k++) {
+            const int g = swGround(world, ix + (k & 1), iy + (k >> 1));
+            if (g == 2) wD += Wt[k];
+            else if (g == 0 || g == 1) {
+                wL += Wt[k];
+                if (Wt[k] > domW) domW = Wt[k], domK = k;
+            }
+        }
+        return ix;
+    };
+    auto sAt = [&](int wx, int wy) -> float {  // > 0: trail
+        float wD, wL, dw;
+        int dk;
+        share(wx, wy, wD, wL, dk, dw);
+        if (wD < 0.02f) return -1.f;
+        const float tr = wD / (wD + wL);
+        return (tr - 0.5f) * 1.4f + ink.edgeNoise(wx + 0.5f, wy + 0.5f);
+    };
+    Img im(P, P);
+    bool painted = false;
+    for (int y = 0; y < P; y++)
+        for (int x = 0; x < P; x++) {
+            const int wx = cx * P + x, wy = cy * P + y;
+            if (wx / TS >= MW || wy / TS >= MH) continue;
+            const int own = swGround(world, wx / TS, wy / TS);
+            if (own < 0 || own > 2) continue;
+            float wD, wL, domW;
+            int domK;
+            const int ix = share(wx, wy, wD, wL, domK, domW);
+            if (wD < 0.02f) continue;
+            const float tr = wD / (wD + wL);
+            const float s = (tr - 0.5f) * 1.4f + ink.edgeNoise(wx + 0.5f, wy + 0.5f);
+            u32 c = 0;
+            if (s > 0.f) {
+                const float inside = clampf(s / 0.35f, 0.f, 1.f);
+                c = ink.earth(wx, wy, inside);
+                if (s < 0.14f) {  // the sunken rim: the wall facing the light is lit, the other in shade
+                    const bool northWall = sAt(wx, wy - 1) <= 0.f || sAt(wx - 1, wy) <= 0.f, southWall = sAt(wx, wy + 1) <= 0.f || sAt(wx + 1, wy) <= 0.f;
+                    if (northWall) c = mixc(c, ink.darkX, 0.55f);
+                    else if (southWall) c = mixc(c, ink.liteX, 0.45f);
+                }
+            } else if (own == 2 && domK >= 0) {  // the mud (or moss) that has crept into the trail tile
+                const int iy = (int)floorf((wy + 0.5f) / TS - 0.5f);
+                const int tkx = std::max(0, std::min(MW - 1, ix + (domK & 1))), tky = std::max(0, std::min(MH - 1, iy + (domK >> 1)));
+                const int g = swGround(world, tkx, tky);
+                const uint32_t h = hash2(tkx - COX, tky - COY, 5);
+                const Img& src = g == 0 ? A.blend.src[BL_MUD][h % 2u] : A.blend.src[BL_DARK][0];
+                c = src.get(wx & 15, wy & 15);
+                if (s > -0.1f) c = mixc(c, HEX(0x1e140a), 0.35f);  // the damp edge
+            } else if (s > -0.09f && ((hash2(wx, wy, 8803u) & 3u) != 0u)) c = halo;  // a damp halo on the mud outside the rim
+            if (c != 0u) {
+                im.set(x, y, c);
+                painted = true;
+            }
+        }
+    SDL_Texture* t = painted ? toTex(ren, im) : nullptr;
+    swTrTex[key] = t;
+    return t;
+}
+
+SDL_Texture* Game::swampEdgeChunk(int cx, int cy) {
+    if (swEdGen != swKey(world)) {  // another generation (a new map, seed or setting): the baked shores are no use
+        freeSwampEdge();
+        swEdGen = swKey(world);
+    }
+    const int key = cy * 4096 + cx;
+    if (auto it = swEdTex.find(key); it != swEdTex.end()) return it->second;
+    bool edge[8][8] = {};
+    bool any = false;
+    for (int j = 0; j < 8; j++)
+        for (int i = 0; i < 8; i++) {
+            const int tx = cx * 8 + i, ty = cy * 8 + j;
+            if (tx >= MW || ty >= MH) continue;
+            edge[j][i] = swEdgeTile(world, tx, ty);
+            any = any || edge[j][i];
+        }
+    if (!any) return swEdTex[key] = nullptr;
+    if (swEdBudget <= 0) return nullptr;  // a frame bakes only so many; this one comes on a later frame, and renderWorld has it in hand a ring ahead of the view
+    swEdBudget--;
+    constexpr int P = 8 * TS;
+    static const int bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+    FastNoiseLite nA, nB, nC;
+    nA.SetSeed((int)(world.seed * 2654435761u + 0x7e31u));
+    nA.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+    nA.SetFrequency(1.f);
+    nB.SetSeed((int)(world.seed * 668265263u + 0x1b59u));
+    nB.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+    nB.SetFrequency(1.f);
+    nC.SetSeed((int)(world.seed * 40503u + 0x3a87u));
+    nC.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+    nC.SetFrequency(1.f);
+    const float sk = clampf(world.tune.swampEdge, 0.f, 1.f);
+    const bool trOn = world.tune.swampTrail > 0.5f;  // a trail that runs into the water creeps over it in the baked trail's earth
+    SwTrailInk ink;
+    if (trOn) ink.init(world, A);
+    const u32 murkC = HEX(0x4d6e47), bogC = HEX(0x2b4237), wetDark = HEX(0x141c17);
+    const bool tm = swTileOn(world), dm = swDitherOn(world);  // tile-faithful: the noise on 2 x 2 pixel cells; dither off: hard bands where the dithering was
+    Uint8 mgr = 255, mgg = 255, mgb = 255;
+    const bool mossTint = swGrassMod(world, mgr, mgg, mgb);  // the moss wears the swamp's olive tint
+    Img im(P, P);
+    for (int y = 0; y < P; y++)
+        for (int x = 0; x < P; x++) {
+            const int wx = cx * P + x, wy = cy * P + y;
+            if (wx / TS >= MW || wy / TS >= MH || !edge[y / TS][x / TS]) continue;
+            const int own = swGround(world, wx / TS, wy / TS);
+            const float X = (float)wx + 0.5f, Y = (float)wy + 0.5f;
+            const float gx = X / TS - 0.5f, gy = Y / TS - 0.5f;  // in tile-centre units
+            const int ix = (int)floorf(gx), iy = (int)floorf(gy);
+            const float fx = gx - ix, fy = gy - iy;
+            const float Wt[4] = {(1.f - fx) * (1.f - fy), fx * (1.f - fy), (1.f - fx) * fy, fx * fy};
+            float wd[3] = {}, wm = 0.f, wb = 0.f, domW = 0.f;
+            int domK = -1;
+            for (int k = 0; k < 4; k++) {
+                const int g = swGround(world, ix + (k & 1), iy + (k >> 1));
+                if (g >= 0 && g <= 2) {
+                    wd[g] += Wt[k];
+                    if (Wt[k] > domW) domW = Wt[k], domK = k;
+                } else if (g == 3) wm += Wt[k];
+                else if (g == 4) wb += Wt[k];
+            }
+            const float dry = wd[0] + wd[1] + wd[2], wet = wm + wb;
+            if (dry + wet < 0.02f) continue;
+            const float b = !dm ? 0.5f : (bayer[y & 3][x & 3] + 0.5f) / 16.f;
+            const float NX = tm ? (float)(wx & ~1) + 1.f : X, NY = tm ? (float)(wy & ~1) + 1.f : Y;
+            // two octaves of noise, the second slow: the line wanders both in small bites and in long swings
+            const float n1 = nA.GetNoise(NX * 0.55f, NY * 0.55f) * 0.34f + nB.GetNoise(NX * 0.19f + 41.f, NY * 0.19f) * 0.22f;
+            if (wet < 0.02f && wd[2] < 0.02f && wd[0] > 0.02f && wd[1] > 0.02f) {  // moss against mud: the line wanders in the world's pixels, with a shaded lip and crumbs across it
+                const float sm = (wd[1] - wd[0]) * 0.9f + n1 * 1.25f;                // above 0: moss
+                const int cls = sm > 0.f ? 1 : 0;
+                const uint32_t th = hash2(wx / TS - COX, wy / TS - COY, 5);
+                u32 mc = 0;
+                if (cls == 1) {
+                    mc = A.blend.src[BL_DARK][0].get(wx & 15, wy & 15);
+                    if (mossTint) mc = RGBA(cR(mc) * mgr / 255, cG(mc) * mgg / 255, cB(mc) * mgb / 255);
+                } else mc = A.blend.src[BL_MUD][th % 2u].get(wx & 15, wy & 15);
+                const uint32_t hx = hash2(wx, wy, 7733u);
+                u32 pc = 0;
+                if (cls != own) pc = mc;                                              // the neighbour's ground creeps over this tile
+                if (cls == 1 && sm < 0.10f) pc = own == 1 ? RGBA(16, 30, 12, 96) : mixc(mc, HEX(0x15240f), 0.42f);  // the moss's shaded lip, a few pixels wide
+                else if (cls == 1 && sm < 0.24f && (dm ? (0.24f - sm) / 0.14f * 0.55f > b : sm < 0.17f)) pc = own == 1 ? RGBA(16, 30, 12, 44) : mixc(mc, HEX(0x15240f), 0.18f);  // dithered shade behind it
+                else if (cls == 0 && sm > -0.14f && sm <= 0.f) {                       // the mud's side: a damp, darker line along the moss and moss flecks creeping out
+                    if (sm > -0.05f) pc = own == 0 ? RGBA(40, 28, 16, 70) : mixc(mc, HEX(0x2a1e12), 0.35f);
+                    else if ((hx & 7u) == 0u) pc = mossTint ? RGBA(70 * mgr / 255, 104 * mgg / 255, 52 * mgb / 255) : HEX(0x466834);
+                } else if (cls == 1 && sm > 0.f && sm < 0.30f && (hx & 15u) == 0u) pc = mixc(A.blend.src[BL_MUD][th % 2u].get(wx & 15, wy & 15), HEX(0x2a1e12), 0.25f);  // a crumb of mud on the moss
+                if (pc != 0u) im.set(x, y, pc);
+                continue;
+            }
+            u32 c = 0;
+            if (dry > 0.02f && wet > 0.02f) {  // dry ground against water
+                const float s = (dry - wet) + n1;
+                u32 tex = 0;
+                if (domK >= 0) {  // the dominant dry neighbour's own texture at this world pixel
+                    const int tkx = std::max(0, std::min(MW - 1, ix + (domK & 1))), tky = std::max(0, std::min(MH - 1, iy + (domK >> 1)));
+                    const int g = swGround(world, tkx, tky);
+                    const uint32_t h = hash2(tkx - COX, tky - COY, 5);
+                    const Img& src = g == 0 ? A.blend.src[BL_MUD][h % 2u] : g == 1 ? A.blend.src[BL_DARK][0] : A.blend.src[BL_DIRT][(h >> 3) & 1u];
+                    tex = (g == 2 && trOn) ? ink.earth(wx, wy, 0.f) : src.get(wx & 15, wy & 15);
+                    if (s > 0.f) {
+                        if (own >= 3) c = tex;  // the dry ground creeps over the water tile
+                        if (s < 0.07f) c = g == 2 ? HEX(0x4a5878) : mixc(tex, wetDark, 0.55f);  // the wet line along the cut
+                        else if (s < 0.30f && (!dm ? (s < 0.17f && sk > 0.5f) : (0.30f - s) / 0.23f * 0.8f * sk > b)) c = own >= 3 ? mixc(tex, wetDark, 0.30f) : RGBA(20, 30, 24, 88);  // damp, a few pixels back
+                    }
+                }
+                if (s <= 0.f && own < 3) c = (wb > wm + n1 * 0.5f) ? bogC : murkC;  // a pocket of water in the dry tile
+            }
+            if (wet > 0.02f && c == 0u && (own >= 3 || (dry > 0.02f && (dry - wet) + n1 <= 0.f))) {  // water: murk against bog
+                if (wm > 0.02f && wb > 0.02f) {
+                    const float t = (wb - wm) + nC.GetNoise(NX * 0.5f + 7.f, NY * 0.5f + 90.f) * 0.42f + nB.GetNoise(NX * 0.15f, NY * 0.15f + 13.f) * 0.24f;
+                    if (own == 3) {
+                        if (!dm ? t > 0.f : (t > 0.14f || (t > -0.14f && (t + 0.14f) / 0.28f > b))) c = bogC;  // the bog creeps into the murk, with a dithered band
+                    } else if (own == 4) {
+                        if (!dm ? t < 0.f : (t < -0.14f || (t < 0.14f && (0.14f - t) / 0.28f > b))) c = murkC;
+                    }
+                }
+            }
+            if (c != 0u) im.set(x, y, c);
+        }
+    SDL_Texture* t = toTex(ren, im);
+    swEdTex[key] = t;
+    return t;
+}
+
+// ---- swamp ground detail
+// Baked per 8 x 8 tiles in world pixels, like the shores, from FastNoiseLite fields (the tiles themselves only carry a speckle):
+//  - mud: standing puddles (a dark green-grey water with a sky streak, a shadowed far bank and a lit near bank, a damp rim round it) and broad wet patches
+//  - murk: duckweed in sheets that thickens against the shore (the lily pads are drawn live, drawSwampLife, so they can bob)
+//  - moss and mud: roots, the ridge lines of a noise field, in runs and clustered, never across a trail
+// It is only painted well inside one kind of ground (the share of that ground round the pixel, from the four nearest tile centres), so nothing is cut off at a tile border.
+// swampDetail is the layer's opacity (alpha-modded when drawn), so it changes at once; the boardwalks are their own layer and stay.
+void Game::freeSwampEdge() {
+    for (auto& kv : swEdTex)
+        if (kv.second) SDL_DestroyTexture(kv.second);
+    swEdTex.clear();
+    for (auto& kv : swDetTex)
+        if (kv.second) SDL_DestroyTexture(kv.second);
+    swDetTex.clear();
+    for (auto& kv : swPlkTex)
+        if (kv.second) SDL_DestroyTexture(kv.second);
+    swPlkTex.clear();
+    for (auto& kv : swWatTex)
+        if (kv.second) SDL_DestroyTexture(kv.second);
+    swWatTex.clear();
+    swDist.clear();
+    for (auto& kv : swTrTex)
+        if (kv.second) SDL_DestroyTexture(kv.second);
+    swTrTex.clear();
+}
+SDL_Texture* Game::swampDetailChunk(int cx, int cy) {
+    if (swEdGen != swKey(world)) {
+        freeSwampEdge();
+        swEdGen = swKey(world);
+    }
+    const int key = cy * 4096 + cx;
+    if (auto it = swDetTex.find(key); it != swDetTex.end()) return it->second;
+    if (swDetBudget <= 0) return nullptr;
+    swDetBudget--;
+    if (swDetTex.size() > 220)  // a long walk: let go of the chunks far behind
+        for (auto it = swDetTex.begin(); it != swDetTex.end();) {
+            const int ox = it->first % 4096, oy = it->first / 4096;
+            if (std::max(std::abs(ox - cx), std::abs(oy - cy)) > 4) {
+                if (it->second) SDL_DestroyTexture(it->second);
+                it = swDetTex.erase(it);
+            } else
+                ++it;
+        }
+    constexpr int P = 8 * TS;
+    FastNoiseLite nA, nB, nC, nD;
+    auto setup = [&](FastNoiseLite& n, uint32_t m, uint32_t a) {
+        n.SetSeed((int)(world.seed * m + a));
+        n.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+        n.SetFrequency(1.f);
+    };
+    setup(nA, 2246822519u, 0x51c3u);
+    setup(nB, 3266489917u, 0x6d11u);
+    setup(nC, 374761393u, 0x2f07u);
+    setup(nD, 2654435761u, 0x7b29u);
+    const u32 mudWater = HEX(0x486a5b), mudWaterLo = HEX(0x3a5a4b), sky = HEX(0x8fb09c), bankLit = HEX(0xa9c2a8), bankDark = HEX(0x26382d);
+    Img im(P, P);
+    bool any = false;
+    const bool tm = swTileOn(world), dm = swDitherOn(world);
+    // how damp the ground is: the water tiles within two tiles of each tile (this chunk and a margin of two), read back smoothly per pixel; the grass wets and darkens toward the water
+    float dampT[12][12];
+    for (int j = 0; j < 12; j++)
+        for (int i = 0; i < 12; i++) {
+            const int tx = cx * 8 - 2 + i, ty = cy * 8 - 2 + j;
+            int n = 0;
+            for (int dy = -2; dy <= 2; dy++)
+                for (int dx = -2; dx <= 2; dx++) {
+                    const int gx2 = tx + dx, gy2 = ty + dy;
+                    if (gx2 < 0 || gy2 < 0 || gx2 >= MW || gy2 >= MH) continue;
+                    const int g = swGround(world, gx2, gy2);
+                    n += (g == 3 || g == 4);
+                }
+            dampT[j][i] = clampf((float)n / 11.f, 0.f, 1.f);
+        }
+    for (int y = 0; y < P; y++)
+        for (int x = 0; x < P; x++) {
+            const int wx = cx * P + x, wy = cy * P + y;
+            if (wx / TS >= MW || wy / TS >= MH) continue;
+            const int own = swGround(world, wx / TS, wy / TS);
+            if (own < 0 || own == 2 || own == 4) continue;
+            const float X = (float)wx + 0.5f, Y = (float)wy + 0.5f;
+            const float gx = X / TS - 0.5f, gy = Y / TS - 0.5f;
+            const int ix = (int)floorf(gx), iy = (int)floorf(gy);
+            const float fx = gx - ix, fy = gy - iy;
+            const float Wt[4] = {(1.f - fx) * (1.f - fy), fx * (1.f - fy), (1.f - fx) * fy, fx * fy};
+            float sh[5] = {};
+            for (int k = 0; k < 4; k++) {
+                const int g = swGround(world, ix + (k & 1), iy + (k >> 1));
+                if (g >= 0) sh[g] += Wt[k];
+            }
+            const uint32_t hh = hash2(wx, wy, 8101u);
+            u32 c = 0;
+            if (own == 0 && sh[0] > 0.86f) {
+                // puddles
+                auto pf = [&](float px, float py) { return nA.GetNoise(px * 0.026f, py * 0.026f) * 0.82f + nB.GetNoise(px * 0.07f + 11.f, py * 0.07f) * 0.18f; };
+                const float wet = nD.GetNoise(X * 0.007f + 77.f, Y * 0.007f + 5.f);  // the puddles gather in wetter stretches of the mud and leave long dry stretches between
+                const float p = pf(X, Y), thr = 0.60f + 0.30f * clampf(0.25f - wet, 0.f, 1.f);
+                if (p > thr) {
+                    const float d = std::min(1.f, (p - thr) / 0.12f);
+                    c = d > 0.5f ? mudWaterLo : mudWater;
+                    if ((int)(wy + nB.GetNoise(X * 0.2f, 5.f) * 3.f) % 9 == 0 && d > 0.3f) c = sky;  // a streak of sky in the water
+                    if (c != sky)  // a rust-orange film of bog iron, in streaks across the standing water
+                        if (nB.GetNoise(X * 0.05f + 400.f, Y * 0.17f) > 0.12f) c = mixc(c, HEX(0xb8683a), d > 0.5f ? 0.42f : 0.55f);
+                    if (pf(X, Y - 1.f) <= thr) c = bankDark;                                           // the far bank's shadow
+                    else if (pf(X, Y + 1.f) <= thr) c = mixc(c, bankLit, 0.55f);                       // the near bank, lit
+                } else if (p > thr - 0.035f && hh % 3u != 0u) c = RGBA(26, 20, 12, 130);               // the damp, dark rim
+                else if (nC.GetNoise(X * 0.05f + 200.f, Y * 0.05f) > 0.3f && ((hh >> 4) & 7u) < 2u) c = RGBA(20, 24, 16, 60);  // a wet patch, speckled
+            }
+            if (own == 1 && sh[1] > 0.86f) {
+                // the grass in the swamp is damp: patches of dark moss (more of them, and darker, the nearer the water), the odd little puddle in the moss, and a dark wet fringe by the water
+                const float NX = tm ? (float)(wx & ~1) + 1.f : X, NY = tm ? (float)(wy & ~1) + 1.f : Y;
+                const float bay = dm ? (BAYER4[(wy & 3) * 4 + (wx & 3)] + 0.5f) / 16.f : 0.5f;
+                const int di = ix - (cx * 8 - 2), dj = iy - (cy * 8 - 2);
+                const float dp = (dampT[dj][di] * (1.f - fx) + dampT[dj][di + 1] * fx) * (1.f - fy) + (dampT[dj + 1][di] * (1.f - fx) + dampT[dj + 1][di + 1] * fx) * fy;
+                const float m = nA.GetNoise(NX * 0.05f + 300.f, NY * 0.05f) * 0.7f + nB.GetNoise(NX * 0.14f, NY * 0.14f + 60.f) * 0.3f;
+                const float md = m + 0.6f * dp - 0.26f;
+                if (md > 0.2f) {
+                    const float q = clampf((md - 0.2f) / 0.16f, 0.f, 1.f);
+                    if (dm ? q > bay : md > 0.28f) c = md > 0.46f ? RGBA(26, 50, 36, 190) : ((hh >> 5) % 7u == 0u ? RGBA(120, 152, 74, 120) : RGBA(36, 66, 42, 150));
+                } else if (dp > 0.45f && (dm ? (dp - 0.45f) / 0.45f > bay : dp > 0.75f)) c = RGBA(16, 34, 24, 96);  // wet, dark ground along the water
+                if (md > 0.34f) {  // a small puddle in the moss
+                    const float pp = nC.GetNoise(NX * 0.06f + 500.f, NY * 0.06f);
+                    if (pp > 0.7f) {
+                        c = pp > 0.78f ? mudWaterLo : mudWater;
+                        const float up = nC.GetNoise(NX * 0.06f + 500.f, (NY - 1.f) * 0.06f);
+                        if (up <= 0.7f) c = bankDark;
+                    }
+                }
+            }
+            if (c == 0u && own == 1 && sh[1] > 0.9f) {
+                // blooms: the only colour in the moss. Four-petal flowers on a stem, in clusters of one kind (marsh marigold, pickerelweed violet, arrowhead white, bog pink),
+                // thickest where the ground is wet; one flower to a 12 px cell, so none is cut at a chunk edge
+                const int di = ix - (cx * 8 - 2), dj = iy - (cy * 8 - 2);
+                const float dp = (dampT[dj][di] * (1.f - fx) + dampT[dj][di + 1] * fx) * (1.f - fy) + (dampT[dj + 1][di] * (1.f - fx) + dampT[dj + 1][di + 1] * fx) * fy;
+                const int gx12 = wx / 12, gy12 = wy / 12;
+                const uint32_t fh = hash2(gx12, gy12, 8911u);
+                const float fcx = (float)(gx12 * 12 + 6), fcy = (float)(gy12 * 12 + 6);
+                const float cl = nD.GetNoise(fcx * 0.017f + 90.f, fcy * 0.017f + 400.f);
+                const float chance = (cl > 0.24f ? 0.72f : 0.f) + (dp > 0.35f ? 0.10f * dp : 0.f) + 0.018f;
+                if ((float)(fh & 1023u) / 1023.f < chance) {
+                    const int ox = 2 + (int)((fh >> 10) % 8u), oy = 2 + (int)((fh >> 14) % 6u);
+                    const int dx = wx - (gx12 * 12 + ox), dy = wy - (gy12 * 12 + oy);
+                    const float sp = nC.GetNoise(fcx * 0.0075f + 700.f, fcy * 0.0075f);
+                    u32 petal, mid, lite;
+                    const bool spike = sp > 0.62f;  // cardinal flower: a red spike instead of a four-petal bloom
+                    if (spike) petal = HEX(0xd2462f), mid = HEX(0x9c2e22), lite = HEX(0xf2725a);
+                    else if (sp < -0.30f) petal = HEX(0xd98aaa), mid = HEX(0xf7d9e3), lite = HEX(0xf0b2c9);  // bog pink
+                    else if (sp < 0.10f) petal = HEX(0xe2b92f), mid = HEX(0xfff0a0), lite = HEX(0xf4d65e);  // marsh marigold
+                    else if (sp < 0.45f) petal = HEX(0xdfe6d0), mid = HEX(0xe9bb3a), lite = HEX(0xffffff);  // arrowhead
+                    else if (!spike) petal = HEX(0x7c5fc4), mid = HEX(0xd9c9ff), lite = HEX(0xa68be0);       // pickerelweed
+                    if (spike) {
+                        if (dx == 0 && dy == -3) c = lite;
+                        else if (dx == 0 && dy >= -2 && dy <= -1) c = petal;
+                        else if ((dx == -1 || dx == 1) && (dy == -1 || dy == -2) && ((fh >> 3) & 1u) == (uint32_t)(dy == -1)) c = petal;
+                        else if (dx == 0 && dy == 0) c = mid;
+                        else if (dx == 0 && (dy == 1 || dy == 2)) c = HEX(0x2f5a30);
+                        else if (dy == 2 && dx == (int)(fh & 1u) * 2 - 1) c = HEX(0x4c8040);
+                        else if (dx == 1 && dy == 3) c = RGBA(10, 20, 12, 90);
+                    } else
+                    if (dx == 0 && dy == 0) c = mid;
+                    else if (dy == -1 && dx == 0) c = lite;
+                    else if ((dx == 0 && dy == 1) || (dy == 0 && (dx == -1 || dx == 1))) c = petal;
+                    else if (dx == 0 && (dy == 2 || dy == 3)) c = HEX(0x2f5a30);       // the stem
+                    else if (dy == 3 && dx == (int)(fh & 1u) * 2 - 1) c = HEX(0x4c8040);  // a leaf
+                    else if (dx == 1 && dy == 4) c = RGBA(10, 20, 12, 90);                // its shadow
+                }
+            }
+            if (c == 0u && (own == 0 || own == 1) && sh[0] + sh[1] > 0.9f) {
+                // roots: the ridge lines of a noise field, broken into runs, in clusters
+                auto rl = [&](float px, float py, float& w) {  // is this pixel on a root? (w: the half width allowed here)
+                    const float r = nD.GetNoise(px * 0.03f, py * 0.03f + 300.f);
+                    const float cl = nC.GetNoise(px * 0.021f + 40.f, py * 0.021f + 9.f);
+                    const float runs = nB.GetNoise(px * 0.07f + 50.f, py * 0.07f);
+                    w = 0.05f + 0.02f * cl;
+                    return cl > (own == 1 ? -0.25f : 0.1f) && runs > -0.45f && fabsf(r) < w;
+                };
+                float w0, w1;
+                if (rl(X, Y, w0)) {
+                    c = own == 1 ? HEX(0x3a2a1b) : HEX(0x2e2217);
+                    if (!rl(X, Y - 1.f, w1)) c = mixc(c, HEX(0x8a6a44), 0.6f);  // the lit upper edge of a root
+                } else if (rl(X, Y - 1.f, w1) && (hh & 3u) != 0u) c = RGBA(14, 10, 6, 110);  // its shade on the ground below
+            }
+            if (c == 0u && own == 3 && sh[3] > 0.78f) {
+                // duckweed: sheets, thicker where the water meets the shore
+                const float dw = nA.GetNoise(X * 0.043f + 90.f, Y * 0.043f) * 0.7f + nC.GetNoise(X * 0.2f, Y * 0.2f + 4.f) * 0.3f;
+                const float dens = (dw - 0.22f) * 1.5f * (sh[3] < 0.93f ? 1.5f : 1.f);
+                if (dens > 0.f && (float)(hh & 255u) / 255.f < dens) c = (hh >> 9) & 1u ? HEX(0x93b85a) : HEX(0x6f9a47);
+            }
+            if (c == 0u && own == 3 && sh[3] > 0.70f && sh[3] < 0.995f) {
+                // pickerelweed standing in the shallows along the shore: a violet spike on a green blade, in stands of three or four
+                const int gx10 = wx / 10, gy10 = wy / 10;
+                const uint32_t fh = hash2(gx10, gy10, 8923u);
+                const float fcx = (float)(gx10 * 10 + 5), fcy = (float)(gy10 * 10 + 5);
+                const float cl = nD.GetNoise(fcx * 0.03f + 20.f, fcy * 0.03f + 800.f);
+                if (cl > 0.05f && (fh & 3u) != 0u) {
+                    const int dx = wx - (gx10 * 10 + 3 + (int)((fh >> 4) % 4u)), dy = wy - (gy10 * 10 + 3 + (int)((fh >> 8) % 3u));
+                    if (dx == 0 && dy == -3) c = HEX(0xc9b6f6);                       // the tip, lit
+                    else if (dx == 0 && dy == -2) c = HEX(0xa68be0);
+                    else if (dx == 0 && (dy == -1 || dy == 0)) c = HEX(0x7c5fc4);     // the spike
+                    else if ((dx == -1 || dx == 1) && dy == -1 && (fh & 16u)) c = HEX(0x9a80d8);  // a floret to one side
+                    else if (dx == 0 && dy == 1) c = HEX(0x5a43a0);                   // its shaded base
+                    else if ((dx == -1 || dx == 1) && dy == 1) c = HEX(0x4c8a3c);     // the blades
+                    else if (dx == 0 && dy == 2) c = HEX(0x2f5a30);
+                    else if ((dx == -1 || dx == 1) && dy == 2) c = HEX(0x356a34);
+                    else if (dy == 3 && dx >= -1 && dx <= 1 && (fh & 8u)) c = RGBA(6, 20, 14, 80);  // a reflection smear
+                }
+            }
+            if (c == 0u && (own == 0 || own == 1) && sh[0] + sh[1] > 0.9f) {
+                // light and shade: the swamp ground was one mid value all over. Broad, slanted patches of sun come through the canopy (warm, dithered at the edge) and between them
+                // lie pools of deep shade, so the ground has a real light and a real dark; the grass takes more of both than the bare mud
+                const float NX = tm ? (float)(wx & ~1) + 1.f : X, NY = tm ? (float)(wy & ~1) + 1.f : Y;
+                const float bay = dm ? (BAYER4[(wy & 3) * 4 + (wx & 3)] + 0.5f) / 16.f : 0.5f;
+                const float u = NX + 0.75f * NY, v = NY - 0.30f * NX;  // the patches are slanted and stretched along the light
+                const float L = nA.GetNoise(u * 0.0105f + 900.f, v * 0.024f) * 0.62f + nC.GetNoise(NX * 0.032f + 30.f, NY * 0.032f + 640.f) * 0.38f;
+                const float amp = own == 1 ? 1.f : 0.65f;
+                if (L > 0.22f) {
+                    const float q = clampf((L - 0.22f) / 0.20f, 0.f, 1.f) * amp;
+                    if (dm ? q > bay : q > 0.5f) c = own == 1 ? RGBA(222, 236, 128, q > 0.8f ? 74 : 54) : RGBA(238, 214, 150, q > 0.8f ? 62 : 44);
+                } else if (L < -0.20f) {
+                    const float q = clampf((-0.20f - L) / 0.22f, 0.f, 1.f) * amp;
+                    if (dm ? q > bay : q > 0.5f) c = RGBA(6, 16, 10, q > 0.8f ? 112 : 78);
+                }
+            }
+            if (c != 0u) {
+                im.set(x, y, c);
+                any = true;
+            }
+        }
+    SDL_Texture* t = any ? toTex(ren, im) : nullptr;
+    swDetTex[key] = t;
+    return t;
+}
+
+// ---- swamp boardwalks
+// A trail tile the generator marked (World::plank) is laid with planks over its own ground. The boards lie across the way (a board every 4 px, a dark gap between, butt
+// joints every so often, four weathered tones, the odd knot, a streak of moss); along each side that borders water there is a beam, a shadow on the water, and a post
+// every fourth board. Where the deck ends on trail ground the boards just stop with a cut edge.
+SDL_Texture* Game::swampPlankChunk(int cx, int cy) {
+    if (swEdGen != swKey(world)) {
+        freeSwampEdge();
+        swEdGen = swKey(world);
+    }
+    const int key = cy * 4096 + cx;
+    if (auto it = swPlkTex.find(key); it != swPlkTex.end()) return it->second;
+    auto pk = [&](int tx, int ty) { return tx >= 0 && ty >= 0 && tx < MW && ty < MH && world.plank[ty][tx] != 0; };
+    bool any = false;
+    for (int j = 0; j < 8 && !any; j++)
+        for (int i = 0; i < 8 && !any; i++) any = pk(cx * 8 + i, cy * 8 + j);
+    if (!any) return swPlkTex[key] = nullptr;
+    constexpr int P = 8 * TS;
+    static const u32 WOOD[4] = {HEX(0x8f6a43), HEX(0x9b7549), HEX(0x805e39), HEX(0xa68156)};
+    const u32 gap = HEX(0x2a1d12), beam = HEX(0x4b3320), postLit = HEX(0x8a6a45), post = HEX(0x5b3d24), postLow = HEX(0x1c120a);
+    Img im(P, P);
+    for (int y = 0; y < P; y++)
+        for (int x = 0; x < P; x++) {
+            const int wx = cx * P + x, wy = cy * P + y, tx = wx / TS, ty = wy / TS;
+            if (tx >= MW || ty >= MH || !pk(tx, ty)) continue;
+            // the way runs along the axis with more deck in a 5-tile reach
+            int h = 0, v = 0;
+            for (int d = -3; d <= 3; d++) h += pk(tx + d, ty), v += pk(tx, ty + d);
+            const bool horiz = h != v ? h > v : (pk(tx - 1, ty) || pk(tx + 1, ty));  // along x: the boards stand upright, side by side along x
+            const int u = horiz ? wx : wy, w = horiz ? wy : wx;   // u along the way, w across it
+            const int lx = wx - tx * TS, ly = wy - ty * TS;
+            const int lw = horiz ? ly : lx;                       // position across the way in this tile, 0..TS-1
+            const int lu = horiz ? lx : ly;
+            // the neighbours across the way (-, +) and along it (-, +)
+            const bool nAcrossLo = horiz ? pk(tx, ty - 1) : pk(tx - 1, ty), nAcrossHi = horiz ? pk(tx, ty + 1) : pk(tx + 1, ty);
+            const bool nAlongLo = horiz ? pk(tx - 1, ty) : pk(tx, ty - 1), nAlongHi = horiz ? pk(tx + 1, ty) : pk(tx, ty + 1);
+            auto wetN = [&](int ox, int oy) {
+                const int g = swGround(world, tx + ox, ty + oy);
+                return g == 3 || g == 4;
+            };
+            const bool wetLo = !nAcrossLo && (horiz ? wetN(0, -1) : wetN(-1, 0)), wetHi = !nAcrossHi && (horiz ? wetN(0, 1) : wetN(1, 0));
+            const int dLo = lw, dHi = TS - 1 - lw;  // distance to each side
+            const int bi = (int)floorf((float)u / 4.f);
+            const uint32_t bh = hash2(bi, 3, 8301u);
+            u32 c;
+            if (u % 4 == 3) c = gap;
+            else {
+                const int seg = (w + (int)(bh % 24u) + 40) / 24;
+                c = WOOD[(hash2(bi, seg, 8303u) >> 2) & 3u];
+                if (((w + (int)(bh % 24u) + 40) % 24) == 0) c = gap;                    // a butt joint
+                else if ((hash2(wx, wy, 8305u) & 63u) == 0) c = mixc(c, HEX(0x4a3420), 0.6f);  // a knot
+                else if ((hash2(wx >> 1, wy >> 1, 8307u) & 31u) == 0) c = HEX(0x5d7a3d);       // moss in a crack
+                else if (u % 4 == 0) c = mixc(c, HEX(0xc9a674), 0.18f);                         // the lit edge of a board
+            }
+            // sides: a beam along the edge, a shadow outside it; a post every fourth board
+            auto side = [&](int d, bool wetSide, bool noNb) {
+                if (!noNb) return;
+                if (wetSide) {
+                    if (d == 0) c = RGBA(8, 14, 10, 150);
+                    else if (d == 1) c = beam;
+                    else if (d == 2) c = mixc(c, beam, 0.5f);
+                    if (bi % 4 == 0 && (u % 4) < 2) {
+                        if (d == 0) c = postLow;
+                        else if (d == 1) c = postLit;
+                        else if (d == 2) c = post;
+                    }
+                } else if (d == 0) c = beam;
+            };
+            side(dLo, wetLo, !nAcrossLo);
+            side(dHi, wetHi, !nAcrossHi);
+            // the ends of a deck on trail ground: a cut board edge
+            if (!nAlongLo && lu == 0) c = beam;
+            if (!nAlongHi && lu == TS - 1) c = beam;
+            im.set(x, y, c);
+            (void)w;
+        }
+    SDL_Texture* t = toTex(ren, im);
+    swPlkTex[key] = t;
+    return t;
+}
+
+// ---- swamp water
+// The murk and the bog used to be one flat colour per tile with a few dashes that jumped between four frames, the same on every tile, so a lagoon read as a grid.
+// Now the water is painted in world pixels (swampWaterChunk, baked): a smooth gradient from the pale, silty shallows at the shore to the black deep, patched with
+// slow algae / silt / tannin blotches, with Bayer dithering between the tones. On top of it two tileable, seamless patterns scroll at different speeds and in different
+// directions (light ripple lines with a few glints; dark streaks), so the surface flows without any tile seam or repeat. swampWater is the opacity of it all
+// (0 = the old tiles); the pads, bubbles and rings of drawSwampLife sit on top.
+SDL_Texture* Game::swampWaterChunk(int cx, int cy) {
+    if (swEdGen != swKey(world)) {
+        freeSwampEdge();
+        swEdGen = swKey(world);
+    }
+    if (swDistGen != world.genCount || swDist.empty()) {  // how far each water tile is from dry ground (3-4 chamfer distance, in thirds of a tile)
+        swDistGen = world.genCount;
+        swDist.assign((size_t)MW * MH, 0);
+        const int INF = 250;
+        auto isW = [&](int x, int y) { const int g = swGround(world, x, y); return g == 3 || g == 4; };
+        for (int y = 0; y < MH; y++)
+            for (int x = 0; x < MW; x++) swDist[(size_t)y * MW + x] = isW(x, y) ? INF : 0;
+        auto at = [&](int x, int y) -> int { return x < 0 || y < 0 || x >= MW || y >= MH ? INF : swDist[(size_t)y * MW + x]; };
+        for (int y = 0; y < MH; y++)
+            for (int x = 0; x < MW; x++) {
+                int d = at(x, y);
+                if (d == 0) continue;
+                d = std::min({d, at(x - 1, y) + 3, at(x, y - 1) + 3, at(x - 1, y - 1) + 4, at(x + 1, y - 1) + 4});
+                swDist[(size_t)y * MW + x] = (uint8_t)std::min(d, INF);
+            }
+        for (int y = MH - 1; y >= 0; y--)
+            for (int x = MW - 1; x >= 0; x--) {
+                int d = at(x, y);
+                if (d == 0) continue;
+                d = std::min({d, at(x + 1, y) + 3, at(x, y + 1) + 3, at(x + 1, y + 1) + 4, at(x - 1, y + 1) + 4});
+                swDist[(size_t)y * MW + x] = (uint8_t)std::min(d, INF);
+            }
+    }
+    const int key = cy * 4096 + cx;
+    if (auto it = swWatTex.find(key); it != swWatTex.end()) return it->second;
+    if (swWatBudget <= 0) return nullptr;
+    swWatBudget--;
+    if (swWatTex.size() > 220)
+        for (auto it = swWatTex.begin(); it != swWatTex.end();) {
+            const int ox = it->first % 4096, oy = it->first / 4096;
+            if (std::max(std::abs(ox - cx), std::abs(oy - cy)) > 4) {
+                if (it->second) SDL_DestroyTexture(it->second);
+                it = swWatTex.erase(it);
+            } else
+                ++it;
+        }
+    constexpr int P = 8 * TS;
+    FastNoiseLite nA, nB, nC;
+    auto setup = [&](FastNoiseLite& n, uint32_t m, uint32_t a) {
+        n.SetSeed((int)(world.seed * m + a));
+        n.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+        n.SetFrequency(1.f);
+    };
+    setup(nA, 668265263u, 0x3d1fu);
+    setup(nB, 2246822519u, 0x1a77u);
+    setup(nC, 374761393u, 0x5c93u);
+    static const u32 MURK[5] = {HEX(0x5f8452), HEX(0x4d6e47), HEX(0x5b6c45), HEX(0x3f6139), HEX(0x3a5a38)};  // pale shallows, water, silt, algae, dark algae
+    static const u32 BOG[4] = {HEX(0x37543f), HEX(0x2b4237), HEX(0x213529), HEX(0x1a2a23)};                    // shore, water, deep, abyss
+    auto dist = [&](int tx, int ty) -> float {  // in tiles; off the map: deep
+        if (tx < 0 || ty < 0 || tx >= MW || ty >= MH) return 9.f;
+        return swDist[(size_t)ty * MW + tx] / 3.f;
+    };
+    Img im(P, P);
+    bool any = false;
+    const bool tm = swTileOn(world), dm = swDitherOn(world);
+    const bool dm0 = dm;  // (the depth cues are dithered tone steps: with "swamp dithering" off the water keeps its flat bands)  // tile-faithful: the blotches on 2 x 2 pixel cells; dither off: flat bands
+    for (int y = 0; y < P; y++)
+        for (int x = 0; x < P; x++) {
+            const int wx = cx * P + x, wy = cy * P + y;
+            if (wx / TS >= MW || wy / TS >= MH) continue;
+            const int own = swGround(world, wx / TS, wy / TS);
+            if (own != 3 && own != 4) continue;
+            const float X = (float)wx + 0.5f, Y = (float)wy + 0.5f;
+            const float NX = tm ? (float)(wx & ~1) + 1.f : X, NY = tm ? (float)(wy & ~1) + 1.f : Y;  // where the blotch noise is read
+            const float gx = X / TS - 0.5f, gy = Y / TS - 0.5f;
+            const int ix = (int)floorf(gx), iy = (int)floorf(gy);
+            const float fx = gx - ix, fy = gy - iy;
+            const float dd = dist(ix, iy) * (1.f - fx) * (1.f - fy) + dist(ix + 1, iy) * fx * (1.f - fy) + dist(ix, iy + 1) * (1.f - fx) * fy + dist(ix + 1, iy + 1) * fx * fy;
+            const float v = nA.GetNoise(NX * 0.021f, NY * 0.021f) * 0.6f + nB.GetNoise(NX * 0.07f + 30.f, NY * 0.07f) * 0.4f;
+            const float bay = !dm ? 0.f : (BAYER4[(wy & 3) * 4 + (wx & 3)] + 0.5f) / 16.f - 0.5f;
+            u32 c;
+            if (own == 3) {
+                int idx = 1;
+                const float shore = 1.35f - dd;                // pale and silty where the water is thin
+                if (shore + bay * 0.8f > 0.45f) idx = 0;
+                else if (v + bay * 0.5f > 0.34f) idx = 2;      // silt drifting in
+                else if (v + bay * 0.5f < -0.36f) idx = v < -0.62f ? 4 : 3;  // algae
+                c = MURK[idx];
+                if (idx <= 1 && dm0) {                          // the bed shows through the shallows: sand ripples (long contour lines of a stretched noise) and a few pebbles
+                    const float rp = nB.GetNoise(NX * 0.035f + 60.f, NY * 0.19f);
+                    if (fabsf(rp) < (idx == 0 ? 0.030f : 0.018f)) c = mixc(c, rp > 0.f ? HEX(0x8fae74) : HEX(0x2f4a31), idx == 0 ? 0.42f : 0.30f);
+                    else if ((hash2(wx, wy, 9201u) & 127u) == 0u) c = mixc(c, HEX(0xa9bf86), 0.55f);
+                    else if ((hash2(wx, wy, 9202u) & 191u) == 0u) c = mixc(c, HEX(0x24382a), 0.45f);
+                }
+            } else {
+                const float lvl = (dd - 1.f) * 0.55f + v * 0.6f + 0.5f + bay * 0.9f;
+                int bi = std::max(0, std::min(3, (int)floorf(lvl)));
+                if (dm0 && dd > 1.6f) {                         // open water has depth cues: broad slow light and dark swells, sink pools, and the sky's glare
+                    const float sw = nC.GetNoise(NX * 0.012f + 11.f, NY * 0.016f) + 0.5f * nB.GetNoise(NX * 0.03f, NY * 0.04f + 70.f);
+                    if (bi >= 2 && sw > 0.42f + bay * 0.25f) bi--;        // a pale swell where the sky lies on the water
+                    else if (bi <= 2 && sw < -0.46f + bay * 0.25f && dd > 2.4f) bi++;  // a dark one where the canopy does
+                }
+                c = BOG[bi];
+                if (dm0 && dd > 1.9f) {
+                    // a sink pool: a round of deeper water in rings (every fourth 88 px cell has one), darker towards the middle, a pale arc on the lit upper left of its lip
+                    const int gx2 = (int)floorf(wx / 88.f), gy2 = (int)floorf(wy / 88.f);
+                    for (int oy2 = -1; oy2 <= 0; oy2++)
+                        for (int ox2 = -1; ox2 <= 0; ox2++) {
+                            const int cgx = gx2 + ox2, cgy = gy2 + oy2;
+                            const uint32_t hh = hash2(cgx, cgy, 9101u);
+                            if ((hh & 3u) != 0u) continue;
+                            const float pcx = cgx * 88.f + 20.f + (float)((hh >> 4) % 48u), pcy = cgy * 88.f + 20.f + (float)((hh >> 10) % 48u);
+                            if (dist((int)(pcx / TS), (int)(pcy / TS)) < 2.6f) continue;
+                            const float rx = 11.f + (float)((hh >> 16) % 11u), ry = rx * 0.55f;
+                            const float ex = (X - pcx) / rx, ey = (Y - pcy) / ry;
+                            const float e = ex * ex + ey * ey + 0.10f * nA.GetNoise(NX * 0.2f, NY * 0.2f);
+                            if (e >= 1.f) continue;
+                            if (e < 0.22f) c = HEX(0x101a15);
+                            else if (e < 0.5f) c = BOG[3];
+                            else if (e < 0.78f) c = BOG[2];
+                            else c = (bay + 0.5f) > (e - 0.78f) / 0.22f * 0.9f ? BOG[2] : BOG[1];
+                            if (e > 0.82f && ey < -0.1f && ex < 0.2f) c = BOG[0];     // the lit lip
+                        }
+                    // a streak of sky glare: a thin, long ellipse, half dithered away at its ends
+                    const int hx2 = (int)floorf(wx / 120.f), hy2 = (int)floorf(wy / 72.f);
+                    const uint32_t gh = hash2(hx2, hy2, 9102u);
+                    if ((gh & 7u) == 0u && v > -0.1f) {
+                        const float gcx = hx2 * 120.f + 25.f + (float)((gh >> 4) % 70u), gcy = hy2 * 72.f + 14.f + (float)((gh >> 11) % 44u);
+                        const float len = 14.f + (float)((gh >> 18) % 18u);
+                        const float ge = ((X - gcx) / len) * ((X - gcx) / len) + ((Y - gcy) / 1.4f) * ((Y - gcy) / 1.4f);
+                        if (ge < 1.f && dist((int)(gcx / TS), (int)(gcy / TS)) > 2.f && ((ge < 0.55f) || ((wx + wy) & 1) == 0)) c = mixc(c, HEX(0x9cc2ae), ge < 0.3f ? 0.34f : 0.2f);
+                    }
+                }
+            }
+            im.set(x, y, c);
+            any = true;
+        }
+    SDL_Texture* t = any ? toTex(ren, im) : nullptr;
+    swWatTex[key] = t;
+    return t;
+}
+float Game::swampWetness(float wx, float wy) const {
+    if (world.mapId != B_SWAMP) return 0.f;
+    static const int off[9][2] = {{0, 0}, {-24, 0}, {24, 0}, {0, -16}, {0, 16}, {-40, 0}, {40, 0}, {-20, 12}, {20, -12}};
+    float w = 0.f;
+    for (const auto& o : off) {
+        const int tx = (int)floorf((wx + o[0]) / TS), ty = (int)floorf((wy + o[1]) / TS);
+        const int g = tx < 0 || ty < 0 || tx >= MW || ty >= MH ? -1 : swGround(world, tx, ty);
+        w += g == 4 ? 1.f : g == 3 ? 0.85f : 0.f;
+    }
+    return w / 9.f;
+}
+// two seamless 64 px patterns, kept in 128 x 128 textures (the pattern twice over, so a 16 px tile at any offset is one rectangle)
+void Game::swampFlowInit() {
+    const int fm = swDitherOn(world) ? 0 : 1;  // 1: the swells as flat patches
+    if (swFlow[0] && swFlowMode == fm) return;
+    for (SDL_Texture*& ft : swFlow)
+        if (ft) SDL_DestroyTexture(ft), ft = nullptr;
+    swFlowMode = fm;
+    const bool newPads = !swPad[0];
+    auto wave = [](float x, float y, int kx, int ky, float ph) { return sinf(6.2831853f * (kx * x + ky * y) / 64.f + ph); };
+    Img a(128, 128), b(128, 128);
+    // crests: the tops of the peaks of an interference pattern stretched across the way (short, wavy, mostly horizontal dashes: a light top edge, a dark lower edge)
+    auto crest = [&](float px, float py) {
+        const float u = px + 4.f * wave(px, py, 0, 2, 0.7f), v = py + 2.f * wave(px, py, 1, 1, 1.9f);
+        return wave(u, v, 0, 3, 0.f) + 0.85f * wave(u, v, 1, 5, 1.3f) + 0.7f * wave(u, v, 2, 2, 2.1f) + 0.55f * wave(u, v, -1, 7, 0.4f);
+    };
+    // slow dark swells: broad soft patches, dithered
+    auto swell = [&](float px, float py) {
+        const float u = px + 5.f * wave(px, py, 1, 0, 0.3f), v = py + 5.f * wave(px, py, 0, 1, 2.2f);
+        return wave(u, v, 1, 1, 0.f) + 0.9f * wave(u, v, 1, -2, 1.1f) + 0.7f * wave(u, v, 2, 1, 2.4f);
+    };
+    for (int y = 0; y < 128; y++)
+        for (int x = 0; x < 128; x++) {
+            const float px = (float)(x & 63), py = (float)(y & 63);
+            const float thr = 1.75f;
+            const bool in = crest(px, py) > thr;
+            if (in && crest(px, py - 1.f) <= thr) a.set(x, y, RGBA(190, 224, 192, 105));          // the lit top edge of a crest
+            else if (in && crest(px, py + 1.f) <= thr) a.set(x, y, RGBA(10, 24, 18, 70));        // its shaded lower edge
+            else if ((hash2(x & 63, y & 63, 8401u) & 255u) == 0u) a.set(x, y, RGBA(235, 250, 235, 190));  // a glint
+            if (swell(px, py) > 1.5f && (fm ? true : ((x + y) & 1) == 0)) b.set(x, y, fm ? RGBA(8, 20, 14, 26) : RGBA(8, 20, 14, 46));  // (dither off: a flat patch)
+        }
+    // drifting duckweed: small clusters of fleck-sized leaves, wrapped so the 64 px pattern is seamless
+    Img dw(128, 128);
+    for (int cl = 0; cl < 14; cl++) {
+        const uint32_t h = hash2(cl, 3, 8901u);
+        int px = (int)(h & 63u), py = (int)((h >> 6) & 63u);
+        const int len = 3 + (int)((h >> 12) % 6u);
+        for (int k = 0; k < len; k++) {
+            const uint32_t hk = hash2(cl, k, 8902u);
+            const u32 col = (hk & 3u) == 0u ? RGBA(150, 196, 104, 235) : (hk & 3u) == 1u ? RGBA(112, 164, 80, 235) : RGBA(78, 130, 60, 230);
+            for (int oy = 0; oy < 2; oy++)
+                for (int ox = 0; ox < 2; ox++)
+                    if (ox == 0 || oy == 0 || (hk & 4u)) {
+                        const int X = (px + ox) & 63, Y = (py + oy) & 63;
+                        for (int rx = 0; rx < 2; rx++)
+                            for (int ry = 0; ry < 2; ry++) dw.set(X + 64 * rx, Y + 64 * ry, col);
+                    }
+            px += (int)((hk >> 3) % 3u) - 1 + ((hk & 8u) ? 1 : 0);
+            py += (int)((hk >> 6) % 3u) - 1;
+        }
+    }
+    swFlow[0] = toTex(ren, a);
+    swFlow[1] = toTex(ren, b);
+    swFlow[2] = toTex(ren, dw);
+    // lily pads: 9 x 7, centre (4,3); notch on the left or the right; plain or in flower
+    for (int vv = 0; vv < 8 && newPads; vv++) {
+        Img p(9, 8);
+        const bool left = vv & 1;
+        const int flower = vv >> 1;  // 0 plain, 1 pink, 2 white with a gold heart, 3 lilac
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 9; x++) {
+                const float ex = (x - 4) / 4.4f, ey = (y - 3) / 3.3f;
+                if (ex * ex + ey * ey <= 1.f) {
+                    const bool notch = (y == 3 || (y == 2 && x != 4 && (left ? x < 4 : x > 4) && x > 1 && x < 7 && false)) && (left ? x <= 4 : x >= 4);
+                    if (notch) continue;
+                    const float e = ex * ex + ey * ey;
+                    u32 c = e > 0.6f ? HEX(0x2f5f35) : y < 3 ? HEX(0x6aa852) : HEX(0x4a8a44);
+                    if (y == 1 && x >= 3 && x <= 5 && e <= 0.6f) c = HEX(0x86c066);  // the sheen
+                    p.set(x, y, c);
+                } else if (y >= 4 && ex * ex + (ey - 0.7f) * (ey - 0.7f) <= 1.05f) p.set(x, y, RGBA(14, 28, 20, 110));
+            }
+        if (flower == 1) p.set(4, 4, HEX(0xe9a9c4)), p.set(5, 4, HEX(0xf4cfdd)), p.set(4, 5, HEX(0xd98aaa));
+        else if (flower == 2) p.set(3, 4, HEX(0xf2f4e6)), p.set(5, 4, HEX(0xf2f4e6)), p.set(4, 5, HEX(0xdfe6d0)), p.set(4, 4, HEX(0xe9b83a));
+        else if (flower == 3) p.set(4, 4, HEX(0xcbb6f2)), p.set(5, 4, HEX(0xe3d6fa)), p.set(4, 5, HEX(0x9a80d8)), p.set(3, 4, HEX(0xb59be8));
+        swPad[vv] = toTex(ren, p);
+    }
+}
+// the life on the water: lily pads that bob and drift and, now and then, send out a ring; bubbles rising in the deep bog; a fish rising on open murk
+void Game::drawSwampLife(int tx0, int ty0, int tx1, int ty1) {
+    swampFlowInit();
+    const float t = timeAcc;
+    const int x0 = tx0 * TS, y0 = ty0 * TS, x1 = (tx1 + 1) * TS, y1 = (ty1 + 1) * TS;
+    auto ring = [&](float wx, float wy, float r, int a) {
+        const int n = std::max(10, (int)(r * 4.f));
+        for (int k = 0; k < n; k++) {
+            const float an = 6.2831853f * k / n;
+            fillRect((int)lroundf(wx + r * cosf(an)) - camX, (int)lroundf(wy + r * 0.55f * sinf(an)) - camY, 1, 1, RGBA(176, 214, 184, a));
+        }
+    };
+    auto all4 = [&](int px, int py, int rx, int ry, int g) {
+        for (int k = 0; k < 4; k++)
+            if (swGround(world, (px + (k & 1 ? rx : -rx)) / TS, (py + (k & 2 ? ry : -ry)) / TS) != g) return false;
+        return true;
+    };
+    const float lvl = clampf(world.tune.swampWater, 0.f, 1.f);
+    const int a8 = (int)(255 * lvl);
+    // reflections: the foot of every tree, the witch tree and the stilt hut mirrored in the water beside it. The lower part of the picture is flipped under its foot, in strips that
+    // sway a pixel to either side, fading with depth, and drawn only over the water tiles (a clip rectangle per run of water in a row); the objects themselves are drawn later, over it.
+    if (const float rk = lvl * clampf(world.tune.swampReflect, 0.f, 1.f); rk > 0.02f && interior < 0 && delve < 0) {
+        auto isWater = [&](int tx, int ty) { const int g = swGround(world, tx, ty); return g == 3 || g == 4; };
+        auto reflect = [&](const Spr& s, float wx, float wy, float ph, bool flip, int maxH) {
+            if (!s.t) return;
+            int tw = 0, th = 0;
+            SDL_QueryTexture(s.t, nullptr, nullptr, &tw, &th);
+            const float k = (float)tw / (float)s.w;  // texture pixels to a picture pixel
+            const int N = std::min(maxH, s.ay + 1);
+            const int ax = flip ? s.w - 1 - s.ax : s.ax;
+            const int bx = (int)floorf(wx) - (int)lroundf(ax * s.sc), by = (int)floorf(wy) + 1, dw = std::max(1, (int)lroundf(s.w * s.sc));
+            bool reach = false;  // any water under the picture's mirror image?
+            for (int ty = by / TS; ty <= (by + (int)lroundf(N * s.sc)) / TS && !reach; ty++)
+                for (int tx = bx / TS; tx <= (bx + dw) / TS && !reach; tx++) reach = isWater(tx, ty);
+            if (!reach) return;
+            SDL_SetTextureColorMod(s.t, 58, 86, 72);
+            constexpr int STRIP = 3;
+            for (int r = 0; r < N; r += STRIP) {
+                const int hh = std::min(STRIP, N - r);
+                const float fade = 1.f - 0.85f * (float)r / (float)N;
+                SDL_SetTextureAlphaMod(s.t, (Uint8)clampf(rk * 200.f * fade, 0.f, 255.f));
+                const SDL_Rect src{0, (int)lroundf((s.ay - r - hh + 1) * k), tw, std::max(1, (int)lroundf(hh * k))};
+                const int dy = by + (int)lroundf(r * s.sc), dh = std::max(1, (int)lroundf(hh * s.sc));
+                const int dx = bx + (int)lroundf(sinf(timeAcc * 1.6f + r * 0.9f + ph) * 1.2f);
+                const SDL_Rect dst{dx - camX, dy - camY, dw, dh};
+                for (int ty = dy / TS; ty <= (dy + dh - 1) / TS; ty++)
+                    for (int tx = bx / TS - 1; tx <= (bx + dw) / TS + 1;) {
+                        if (!isWater(tx, ty)) { tx++; continue; }
+                        int te = tx;
+                        while (isWater(te + 1, ty) && te + 1 <= (bx + dw) / TS + 1) te++;
+                        const SDL_Rect clip{tx * TS - camX, ty * TS - camY, (te - tx + 1) * TS, TS};
+                        SDL_RenderSetClipRect(ren, &clip);
+                        SDL_RenderCopyEx(ren, s.t, &src, &dst, 0, nullptr, flip ? (SDL_RendererFlip)(SDL_FLIP_VERTICAL | SDL_FLIP_HORIZONTAL) : SDL_FLIP_VERTICAL);
+                        tx = te + 1;
+                    }
+            }
+            SDL_RenderSetClipRect(ren, nullptr);
+            SDL_SetTextureAlphaMod(s.t, 255);
+            SDL_SetTextureColorMod(s.t, 255, 255, 255);
+        };
+        for (auto it = std::lower_bound(world.props.begin(), world.props.end(), (float)(y0 - 40), [](const Prop& a, float y) { return a.y < y; }); it != world.props.end() && it->y <= (float)(y1 + 4); ++it) {
+            const Prop& pr = *it;
+            if (pr.x < x0 - 40 || pr.x > x1 + 40) continue;
+            switch (pr.kind) {
+                case P_DEADTREE0: case P_DEADTREE1: {
+                    if (SWAMP_NEW_TREES && world.mapId == B_SWAMP) { reflect(A.snag[pr.kind - P_DEADTREE0][0], pr.x, pr.y + 1, pr.ph, false, 44); break; }  // (the swamp's snag: the first frame)
+                    const int fr = ((int)(windT * DEAD_SPRUCE_FPS + pr.ph * DEAD_SPRUCE_FRAMES / 6.2832f) % DEAD_SPRUCE_FRAMES + DEAD_SPRUCE_FRAMES) % DEAD_SPRUCE_FRAMES;
+                    reflect(A.deadSpruce[fr], pr.x, pr.y + 1, pr.ph, pr.kind == P_DEADTREE1, 44);
+                } break;
+                case P_CYPRESS0: case P_CYPRESS1: {
+                    const int sz = pr.kind - P_CYPRESS0, lk = cypressLook(pr.x, pr.y);
+                    reflect(A.cypress[sz][lk][0], pr.x, pr.y + 1, pr.ph, false, sz ? 30 : 40);  // (the first frame: the trunk is still, and the moss is too thin to mirror)
+                } break;
+                case P_WITCHTREE: reflect(A.witchA[0], pr.x, pr.y, pr.ph, false, 40); break;
+                case P_ELDERCYPRESS: reflect(A.elder[0], pr.x, pr.y + 1, pr.ph, false, (int)lroundf(60 * SW_ELDER_K)); break;
+                case P_DROWNEDCHAPEL: reflect(A.chapel[0], pr.x, pr.y + 1, pr.ph, false, (int)lroundf(50 * SW_CHAPEL_K)); break;
+                case P_STILTHUT: reflect(A.stiltA[0], pr.x, pr.y, pr.ph, false, 26); break;
+                default: break;
+            }
+        }
+    }
+    // pads (the same cells and spots the ground detail used to bake them at)
+    const int CELL = 18;
+    for (int ccy = std::max(0, y0 / CELL - 1); ccy <= y1 / CELL; ccy++)
+        for (int ccx = std::max(0, x0 / CELL - 1); ccx <= x1 / CELL; ccx++) {
+            const uint32_t ch = hash2(ccx, ccy, 8203u);
+            if ((ch & 7u) >= 2u) continue;
+            const int px = ccx * CELL + 5 + (int)((ch >> 4) % 8u), py = ccy * CELL + 4 + (int)((ch >> 9) % 9u);
+            if (px < x0 - 12 || px > x1 + 12 || py < y0 - 12 || py > y1 + 12 || !all4(px, py, 6, 5, 3)) continue;
+            const float ph = ((ch >> 16) & 255u) / 40.f;
+            const int ox = (int)lroundf(1.2f * sinf(t * 0.23f + ph * 1.7f)), oy = (int)lroundf(0.6f * sinf(t * 0.8f + ph));
+            const uint32_t fl = (ch & 0x3Fu) < 10u ? 1u + (ch >> 22) % 3u : 0u;  // about one pad in six is in flower: pink, white or lilac
+            SDL_Texture* pt = swPad[((ch & 0x100u) ? 1 : 0) | (int)(fl << 1)];
+            SDL_SetTextureAlphaMod(pt, (Uint8)a8);
+            SDL_Rect dst{px + ox - 4 - camX, py + oy - 3 - camY, 9, 8};
+            SDL_RenderCopy(ren, pt, nullptr, &dst);
+            const float q = fmodf(t / 9.f + ((ch >> 8) & 255u) / 255.f, 1.f);  // now and then a ring spreads from it
+            if (q < 0.3f && ((ch >> 20) & 3u) != 0u && all4(px, py, 10, 7, 3)) ring((float)px + ox, (float)py + oy + 1.f, 3.f + q / 0.3f * 5.f, (int)((1.f - q / 0.3f) * 110 * lvl));
+        }
+    // bubbles in the bog and fish rises on open murk
+    const int BC = 20;
+    for (int ccy = std::max(0, y0 / BC - 1); ccy <= y1 / BC; ccy++)
+        for (int ccx = std::max(0, x0 / BC - 1); ccx <= x1 / BC; ccx++) {
+            const uint32_t h = hash2(ccx, ccy, 8501u);
+            const int px = ccx * BC + 4 + (int)((h >> 3) % 12u), py = ccy * BC + 4 + (int)((h >> 8) % 12u);
+            if (px < x0 - 8 || px > x1 + 8 || py < y0 - 8 || py > y1 + 8) continue;
+            if ((h & 7u) < 3u && swGround(world, px / TS, py / TS) == 4 && all4(px, py, 5, 5, 4)) {
+                const float q = fmodf(t / (5.f + (float)((h >> 16) % 5u)) + ((h >> 20) & 255u) / 255.f, 1.f);
+                const int sx = px - camX, sy = py - camY;
+                if (q < 0.25f) fillRect(sx, sy, 1, 1, RGBA(127, 168, 142, (int)(150 * lvl)));
+                else if (q < 0.45f) {
+                    fillRect(sx, sy, 2, 2, RGBA(127, 168, 142, (int)(170 * lvl)));
+                    fillRect(sx, sy, 1, 1, RGBA(200, 230, 210, (int)(200 * lvl)));
+                } else if (q < 0.56f) {  // it pops
+                    const int a = (int)(130 * lvl);
+                    fillRect(sx - 1, sy - 1, 4, 1, RGBA(176, 214, 184, a));
+                    fillRect(sx - 1, sy + 2, 4, 1, RGBA(176, 214, 184, a));
+                    fillRect(sx - 1, sy, 1, 2, RGBA(176, 214, 184, a));
+                    fillRect(sx + 2, sy, 1, 2, RGBA(176, 214, 184, a));
+                }
+            }
+        }
+    // dragonflies by day: each wanders on its own loop over a patch of water, darting now and then, wings flickering, with a small shadow on the surface
+    if (const float dk = clampf((daylight() - 0.35f) / 0.35f, 0.f, 1.f) * clampf(world.tune.swampDragonflies, 0.f, 1.f) * lvl; dk > 0.02f) {
+        const int DC = 72;
+        for (int ccy = std::max(0, y0 / DC - 1); ccy <= y1 / DC; ccy++)
+            for (int ccx = std::max(0, x0 / DC - 1); ccx <= x1 / DC; ccx++) {
+                const uint32_t h = hash2(ccx, ccy, 8701u);
+                if ((h & 7u) >= 4u) continue;
+                const int bx = ccx * DC + 16 + (int)((h >> 4) % 40u), by = ccy * DC + 14 + (int)((h >> 9) % 40u);
+                if (bx < x0 - 40 || bx > x1 + 40 || by < y0 - 30 || by > y1 + 30 || !(all4(bx, by, 6, 5, 3) || all4(bx, by, 6, 5, 4))) continue;
+                const float ph = ((h >> 14) & 255u) / 40.f, sp = 0.28f + ((h >> 22) & 7u) * 0.03f;
+                const float u = t * sp + ph;
+                const float dart = sinf(u * 0.7f) > 0.8f ? 3.2f : 1.f;  // now and then it shoots off
+                const float fx = bx + 16.f * sinf(u * 1.3f * dart) + 5.f * sinf(u * 3.1f), fy = by + 8.f * sinf(u * 0.9f + 1.f) + 2.f * sinf(u * 2.3f);
+                const float vx = 16.f * 1.3f * dart * cosf(u * 1.3f * dart) + 15.f * cosf(u * 3.1f);
+                const int dir = vx >= 0.f ? 1 : -1, x = (int)lroundf(fx) - camX, y = (int)lroundf(fy) - camY;
+                const int pal = (int)((h >> 26) & 3u) == 0 ? 0 : (int)((h >> 26) & 3u) == 1 ? 1 : 2;
+                static const int BODY[3][3] = {{214, 84, 72}, {86, 196, 156}, {92, 170, 226}};  // crimson, emerald, azure
+                const int al = (int)(255 * dk);
+                fillRect(x - 2, y + 8, 5, 1, RGBA(10, 22, 16, (int)(50 * dk)));  // its shadow on the water
+                const int tail = dir > 0 ? x - 3 : x + 1;  // the body: four pixels long, the tail to the back, a pale head at the front
+                fillRect(tail, y, 4, 1, RGBA(BODY[pal][0], BODY[pal][1], BODY[pal][2], al));
+                fillRect(dir > 0 ? x + 1 : x - 1, y, 1, 1, RGBA(246, 250, 240, al));
+                const bool up = ((int)(t * 24.f + ph * 9.f) & 1) != 0;  // the wings flicker between two positions, two pairs
+                const int wy1 = up ? 3 : 2, wy2 = up ? 2 : 3;
+                fillRect(x - dir, y - wy1, 1, 2, RGBA(214, 244, 255, (int)(170 * dk)));
+                fillRect(x - dir, y + 1 + (wy1 - 2), 1, 2, RGBA(214, 244, 255, (int)(170 * dk)));
+                fillRect(x - dir * 2, y - wy2, 1, 2, RGBA(214, 244, 255, (int)(120 * dk)));
+                fillRect(x - dir * 2, y + 1 + (wy2 - 2), 1, 2, RGBA(214, 244, 255, (int)(120 * dk)));
+            }
+    }
+    drawSwampWildlife(tx0, ty0, tx1, ty1);  // fish shadows and leaps, the heron, turtles on logs, the frog chorus (the ones that sort with props wait in swWild)
+    const int FC = 44;
+    for (int ccy = std::max(0, y0 / FC - 1); ccy <= y1 / FC; ccy++)
+        for (int ccx = std::max(0, x0 / FC - 1); ccx <= x1 / FC; ccx++) {
+            const uint32_t h = hash2(ccx, ccy, 8601u);
+            if ((h & 15u) >= 3u) continue;
+            const int px = ccx * FC + 10 + (int)((h >> 4) % 24u), py = ccy * FC + 10 + (int)((h >> 9) % 24u);
+            if (px < x0 - 12 || px > x1 + 12 || py < y0 - 12 || py > y1 + 12 || !all4(px, py, 10, 7, 3)) continue;
+            const float q = fmodf(t / 11.f + ((h >> 14) & 255u) / 255.f, 1.f);
+            if (q < 0.28f) ring((float)px, (float)py, 2.f + q / 0.28f * 7.f, (int)((1.f - q / 0.28f) * 120 * lvl));
+        }
+}
+
 // ---- sandstone mesas
 // The face of a mesa: strata of warm rock (tan, ochre, rust, now and then a pale band) that run level across the tiles, wobbling a little with the x position, with
 // vertical weathering streaks that fade down the face and a darker foot. With `cap` the top tile carries a rim of pale sand, its lower edge scalloped.
@@ -1062,12 +2117,219 @@ const Spr* Game::mesaFaceSpr(int tx, int ty, bool cap, int cfg) {
     return &mesaFaceCache.emplace(key, makeSpr(ren, bakeCliff(base, cfg, prof, CLIFF_SAND, 6), 0, 0)).first->second;
 }
 
+// ---------------------------------------------------------------- the desert from tile pieces
+// (art/desert_tiles.hpp): every piece is made once for a layout and kept; the textures go with the baked detail (freeDesertDetail)
+// a piece from the cache (made on first use); every use stamps it, and renderWorld throws away the ones not used for a while
+template <class F> static const Spr* dtGet(Game& g, uint64_t key, F make) {
+    auto it = s_dtCache.find(key);
+    if (it == s_dtCache.end()) {
+        DtPiece p;
+        p.spr = makeSpr(g.ren, make(), 0, 0);
+        it = s_dtCache.emplace(key, p).first;
+    }
+    it->second.used = s_dtFrame;
+    return &it->second.spr;
+}
+
+// the top of a mesa, from tile pieces: patches of rust varnish and pale bleached stone (the noise read at the tile corners, interpolated, dithered), the contour lines of the bedding,
+// a few joints, and sand blown into the hollows
+static void drawMesaTop(Game& g, int tx, int ty, int sx, int sy) {
+    using namespace deserttile;
+    const World& w = g.world;
+    auto nz = [&](int cx, int cy, uint32_t salt, float f) { return (dnoise((float)cx * f, (float)cy * f, (uint32_t)w.seed ^ salt) * 2.f - 1.f) * 1.25f; };  // (value noise is flatter than the old simplex: stretched)
+    int rust[4], pale[4], sand[4];
+    bool aR = false, aP = false, aS = false;
+    for (int c = 0; c < 4; c++) {
+        const int cx = tx + (c & 1), cy = ty + (c >> 1);
+        const float m = nz(cx, cy, 0x6a11u, 0.55f), sd = nz(cx + 7, cy + 3, 0x6a6bu, 0.5f);
+        rust[c] = m > 0.22f ? (int)(clampf((m - 0.22f) / 0.3f, 0.f, 1.f) * 16.f + 0.5f) : 0;
+        pale[c] = m < -0.28f ? (int)(clampf((-m - 0.28f) / 0.3f, 0.f, 1.f) * 16.f + 0.5f) : 0;
+        sand[c] = sd > 0.40f ? (int)(clampf((sd - 0.40f) * 4.f, 0.f, 0.8f) * 16.f + 0.5f) : 0;
+        aR = aR || rust[c] > 0, aP = aP || pale[c] > 0, aS = aS || sand[c] > 0;
+    }
+    auto patch = [&](uint64_t tag, const int (&lv)[4], u32 col) {
+        uint64_t key = 1469598103934665603ull;
+        for (int c = 0; c < 4; c++) key = (key ^ (uint64_t)lv[c]) * 1099511628211ull;
+        g.sprS(*dtGet(g, 8ull << 60 | tag << 56 | (key & 0x00FFFFFFFFFFFFFFull), [&] { return patchPiece(lv, col); }), sx, sy);
+    };
+    if (aR) patch(1, rust, RGBA(188, 104, 58, 58));
+    if (aP) patch(2, pale, RGBA(244, 218, 168, 56));
+    if ((int)(hash2(tx >> 1, ty >> 1, 0x6b7u) % 100u) < 62) {  // the bedding lies in broad stretches, not in every tile
+        const int ox = tx % 7, oy = ty % 3;
+        g.sprS(*dtGet(g, 6ull << 60 | (uint64_t)ox << 8 | (uint64_t)oy, [&] { return beddingPiece(ox, oy); }), sx, sy);
+    }
+    if ((int)(hash2(tx, ty, 0x4a9u) % 100u) < 9) {
+        const int v = (int)((hash2(tx, ty, 0x4aau)) & 7u);
+        g.sprS(*dtGet(g, 7ull << 60 | (uint64_t)v, [&] { return jointPiece(v); }), sx, sy);
+    }
+    if (aS) patch(3, sand, RGBA(238, 208, 152, 150));
+}
+
+// a mesa's ramp, the fan of talus at its foot, and the floor of a slot canyon, from tile pieces (the caller has checked that the tile is near one)
+static void drawMesaSurface(Game& g, int tx, int ty, int sx, int sy) {
+    using namespace deserttile;
+    const World& w = g.world;
+    const int v = (int)(hash2(tx, ty, 6411u) & 3u);
+    if (g.mesaRamp(tx, ty)) {
+        const int half = w.tile[ty][tx - 1] == T_CLIFF ? 0 : 1, row = w.plat[ty - 1][tx] == 1 ? 0 : 1;
+        g.sprS(*dtGet(g, 9ull << 60 | (uint64_t)half << 8 | (uint64_t)row << 4 | (uint64_t)v, [&] { return rampPiece(half, row, v); }), sx, sy);
+        return;
+    }
+    if (w.plat[ty][tx] != 0 || w.tile[ty][tx] == T_CLIFF) return;
+    int sdl = 0, sdr = 0;
+    if (w.slotFloor(tx, ty, &sdl, &sdr)) {
+        {   // the floor is dried mud: the cracked plates show through the shade of the walls
+            static const int FULL[4] = {8, 8, 8, 8};
+            const int ox = tx % 7, oy = ty % 7;
+            g.sprS(*dtGet(g, 3ull << 60 | (uint64_t)ox << 24 | (uint64_t)oy << 20 | 0x8888u, [&] { return deserttile::crackPiece(ox, oy, FULL); }), sx, sy);
+        }
+        g.sprS(*dtGet(g, 11ull << 60 | (uint64_t)std::min(sdl, 15) << 12 | (uint64_t)std::min(sdr, 15) << 8 | (uint64_t)v, [&] { return canyonPiece(sdl, sdr, v); }), sx, sy);
+        return;
+    }
+    int mask = 0;
+    for (int k = 1; k <= 2; k++)
+        for (int dx = -1; dx <= 1; dx++) {
+            const int rx = tx + dx, ry = ty - k;
+            if (rx < 0 || ry < 0 || rx >= MW || !g.mesaRamp(rx, ry) || g.mesaRamp(rx, ry + 1)) continue;
+            mask |= 1 << ((k - 1) * 3 + (dx + 1));
+        }
+    if (mask) g.sprS(*dtGet(g, 10ull << 60 | (uint64_t)mask << 8 | (uint64_t)v, [&] { return fanPiece(mask, v); }), sx, sy);
+}
+
+static void drawDesertTile(Game& g, int tx, int ty, int sx, int sy) {
+    using namespace deserttile;
+    const World& w = g.world;
+    if (w.wadi[ty][tx] >= 128) return;  // a riverbed is a clay tile of its own
+    auto piece = [&](uint64_t key, auto make) -> const Spr* { return dtGet(g, key, make); };
+    const int tone = w.duneTone[ty][tx];
+    {   // ground colour: bleached on the hardpan pans, rust in the badlands, gold on the dune seas, ochre between (the old drift, from the zone weights and two slow noise fields).
+        // The field is read at the tile CORNERS (the four tiles that meet there share the value), and the piece interpolates the corners, so the patches fade across tile borders
+        const float tk = clampf(w.tune.desertTint, 0.f, 1.f);
+        auto zoneAt = [&](int cx, int cy, float& wf, float& wr) {  // the zone weights at a corner: the mean of the four tiles that meet there
+            wf = wr = 0.f;
+            int cnt = 0;
+            for (int dy = -1; dy <= 0; dy++)
+                for (int dx = -1; dx <= 0; dx++) {
+                    const int X = cx + dx, Y = cy + dy;
+                    if (X < 0 || Y < 0 || X >= MW || Y >= MH) continue;
+                    wf += w.desFlat[Y][X], wr += w.desRock[Y][X], cnt++;
+                }
+            if (cnt) wf /= cnt * 255.f, wr /= cnt * 255.f;
+        };
+        int lv[4][4];
+        int st[4];
+        bool anyTint = false, anyCrack = false;
+        for (int c = 0; c < 4; c++) {
+            const int cx = tx + (c & 1), cy = ty + (c >> 1);
+            float wf, wr;
+            zoneAt(cx, cy, wf, wr);
+            const float wd = std::max(0.f, 1.f - wf - wr);
+            const float n = (dnoise((float)cx / 11.f, (float)cy / 11.f, (uint32_t)w.seed ^ 0x51u) * 2.f - 1.f) * 1.3f, m = dnoise((float)cx / 6.5f + 17.f, (float)cy / 6.5f + 9.f, (uint32_t)w.seed ^ 0xa7u) * 2.f - 1.f;
+            const float amt[4] = {
+                clampf(wr * (0.50f + 0.80f * (-n)) + 0.18f * std::max(0.f, -n) + 0.10f * std::max(0.f, m) * wr, 0.f, 1.f),            // rust
+                clampf(wf * (0.15f + 1.10f * std::max(0.f, n)) + 0.10f * std::max(0.f, m) * wf, 0.f, 1.f),                               // bleached
+                clampf(wd * (0.10f + 1.00f * std::max(0.f, n)) + 0.06f * std::max(0.f, -m) * wd, 0.f, 1.f),                              // gold
+                clampf((1.f - wr) * 0.9f * std::max(0.f, -n - 0.12f) + 0.20f * std::max(0.f, m - 0.2f), 0.f, 1.f)};                      // ochre
+            for (int k = 0; k < 4; k++) {
+                lv[k][c] = std::min(8, (int)(amt[k] * tk * 8.f + 0.5f));
+                anyTint = anyTint || lv[k][c] > 0;
+            }
+            st[c] = (int)(clampf((wf * 255.f - 110.f) / 145.f, 0.f, 1.f) * 8.f + 0.5f);  // how much of a hardpan flat the corner is: the cracks thin out towards its edge
+            anyCrack = anyCrack || st[c] > 0;
+        }
+        if (anyTint) {
+            uint64_t key = 1469598103934665603ull;
+            for (int k = 0; k < 4; k++) for (int c = 0; c < 4; c++) key = (key ^ (uint64_t)lv[k][c]) * 1099511628211ull;
+            g.sprS(*piece(2ull << 60 | (key & 0x0FFFFFFFFFFFFFFFull), [&] { return tintPiece(lv); }), sx, sy);
+        }
+        if (anyCrack) {  // the cracks of a hardpan flat, and the rare pebble that goes with them
+            const int ox = tx % 7, oy = ty % 7;
+            g.sprS(*piece(3ull << 60 | (uint64_t)ox << 24 | (uint64_t)oy << 20 | (uint64_t)st[0] << 12 | (uint64_t)st[1] << 8 | (uint64_t)st[2] << 4 | (uint64_t)st[3], [&] { return crackPiece(ox, oy, st); }), sx, sy);
+        }
+    }
+    int8_t smp[6][6];  // the tile's dune samples and a ring of one round them (4 x 4 to a tile, World::duneHi)
+    bool any = false;
+    for (int j = 0; j < 6; j++)
+        for (int i = 0; i < 6; i++) {
+            const int X = tx * World::DUNE_SUB + i - 1, Y = ty * World::DUNE_SUB + j - 1;
+            int8_t v = 0;
+            if (!w.duneHi.empty() && X >= 0 && Y >= 0 && X < MW * World::DUNE_SUB && Y < MH * World::DUNE_SUB) v = w.duneHi[(size_t)Y * MW * World::DUNE_SUB + X];
+            else if (w.duneHi.empty()) v = (int8_t)tone;
+            smp[j][i] = v;
+            any = any || v != 0;
+        }
+    if (any) {  // lee shade, lit slope and crest, kept by what is in them
+        uint32_t key = 2166136261u;
+        for (int j = 0; j < 6; j++)
+            for (int i = 0; i < 6; i++) key = (key ^ (uint32_t)(int)(smp[j][i] / 5 + 64)) * 16777619u;
+        g.sprS(*piece(1ull << 60 | key, [&] { return dunePiece(smp); }), sx, sy);
+    }
+    {   // a sand drift trails west of anything that stands in the wind (a rock, a cactus, a ruin): the tile beside it takes the thick end, the next one the tail
+        auto stands = [&](int x, int y) { return x >= 0 && x < MW && w.solid[y][x] && w.plat[y][x] != 1 && w.tile[y][x] != T_CLIFF; };
+        if (!stands(tx, ty)) {
+            if (stands(tx + 1, ty) && (int)(hash2(tx + 1, ty, 0xd71fu) % 100u) < 60) {
+                const int v = (int)(hash2(tx + 1, ty, 0xd720u) & 1u);
+                g.sprS(*piece(5ull << 60 | (uint64_t)v, [&] { return driftPiece(0, v); }), sx, sy);
+            } else if (!stands(tx + 1, ty) && stands(tx + 2, ty) && (int)(hash2(tx + 2, ty, 0xd71fu) % 100u) < 60) {
+                const int v = (int)(hash2(tx + 2, ty, 0xd720u) & 1u);
+                g.sprS(*piece(5ull << 60 | 1ull << 8 | (uint64_t)v, [&] { return driftPiece(1, v); }), sx, sy);
+            }
+        }
+    }
+    if (tone > -40 && tone < 80) {  // wind ripples: most on the slopes of a dune sea, fewest on the hardpan flats
+        const int flat = w.desFlat[ty][tx];
+        const int chance = (int)((tone > 0 ? 34 : 22) * (1.f - 0.8f * flat / 255.f));
+        const uint32_t h = hash2(tx, ty, 9137u);
+        if ((int)(h % 100u) < chance) {
+            const int v = (int)((h >> 8) % 6u), aq = (int)(w.duneAng * 100.f);
+            g.sprS(*piece(4ull << 60 | (uint64_t)v | (uint64_t)(aq & 0xFFFF) << 8, [&] { return ripples(v, w.duneAng); }), sx, sy);
+        }
+    }
+}
+
+const Spr* Game::mountainFaceSpr(int tx, int ty, bool cap, int cfg) {
+    if (mtnFaceGen != world.genCount) {
+        for (auto& kv : mtnFaceCache)
+            if (kv.second.t) SDL_DestroyTexture(kv.second.t);
+        mtnFaceCache.clear();
+        mtnFaceGen = world.genCount;
+    }
+    const uint64_t key = (uint64_t)(ty * MW + tx) | (uint64_t)(cfg & 255) << 24 | (uint64_t)(cap ? 1 : 0) << 32;
+    if (auto it = mtnFaceCache.find(key); it != mtnFaceCache.end()) return &it->second;
+    bool snowy = false;  // snow lies within three tiles: the wall carries snow (decided here, once per tile and generation)
+    for (int dy = -3; dy <= 3 && !snowy; dy++)
+        for (int dx = -3; dx <= 3 && !snowy; dx++) snowy = world.tileIs(tx + dx, ty + dy, T_SNOW) || world.tileIs(tx + dx, ty + dy, T_SNOWP);
+    int depth = 0;  // tiles of rock between this one and open ground, up to 3 (a look at the 7x7 around it)
+    for (int rad = 1; rad <= 3 && depth == rad - 1; rad++) {
+        bool open = false;
+        for (int dy = -rad; dy <= rad && !open; dy++)
+            for (int dx = -rad; dx <= rad && !open; dx++)
+                if (std::max(abs(dx), abs(dy)) == rad && tx + dx >= 0 && ty + dy >= 0 && tx + dx < MW && ty + dy < MH && !world.tileIs(tx + dx, ty + dy, T_CLIFF)) open = true;  // (the map's edge counts as rock)
+        if (!open) depth = rad;
+    }
+    const Img base = mountainFaceBase(tx, ty, world.seed, cap, snowy, depth);
+    const int prof = (int)(hash2(tx, ty, 6203u) & 3u);
+    return &mtnFaceCache.emplace(key, makeSpr(ren, bakeCliff(base, cfg, prof, snowy ? CLIFF_ROCK_SNOW : CLIFF_ROCK, 6), 0, 0)).first->second;
+}
+
 void Game::renderWorld(bool) {
     if (world.mapId == B_SNOW && snowDetSeed != world.seed) { freeSnowDetail(); snowDetSeed = world.seed; }  // another world: the baked drifts and faces are no use
     const float snowDl = daylight();
     s_dunesAreSand = world.mapId == B_DESERT && (world.genOff & GEN_V2_DESERT) != 0;
     s_desertStone = world.mapId == B_DESERT;
-    const bool desDet = world.mapId == B_DESERT && interior < 0 && delve < 0 && (world.genOff & GEN_V2_DESERT) && world.tune.desertDetail > 0.01f;
+    const bool desTiles = world.mapId == B_DESERT && interior < 0 && delve < 0 && (world.genOff & GEN_V2_DESERT) && world.tune.desertTiles > 0.5f;  // the dunes from tile pieces
+    s_desertBeds = desTiles;
+    if (desTiles) {  // the pieces of the desert's tiles: the ones unused for 180 frames go, once there are many (every 120 frames)
+        ++s_dtFrame;
+        if (s_dtFrame % 120 == 0 && s_dtCache.size() > 3000)
+            for (auto it = s_dtCache.begin(); it != s_dtCache.end();) {
+                if (it->second.used + 180 < s_dtFrame) {
+                    if (it->second.spr.t) SDL_DestroyTexture(it->second.spr.t);
+                    it = s_dtCache.erase(it);
+                } else ++it;
+            }
+    }
+    const bool desDet = world.mapId == B_DESERT && interior < 0 && delve < 0 && (world.genOff & GEN_V2_DESERT) && world.tune.desertDetail > 0.01f && !desTiles;
     const float desDl = snowDl;
     s_desertEdges = desDet && world.tune.desertDetail > 0.9f;
     const bool snowDet = world.mapId == B_SNOW && interior < 0 && delve < 0 && (world.genOff & GEN_V2_SNOW) && world.tune.snowDetail > 0.01f;
@@ -1077,12 +2339,69 @@ void Game::renderWorld(bool) {
     int tx1 = std::min(MW - 1, (camX + LW) / TS), ty1 = std::min(MH - 1, (camY + LH) / TS);
     if (desDet) {  // the desert's baked ground detail: a cold cache (a new map, seed or setting) is baked at once, as the map opens; after that, two chunks a frame, the ones in
                    // view first and then a ring round the view, so a walk finds the next chunks already done and no frame stalls on a bake
-        desBudget = (desDetTex.empty() || desDetGen != world.genCount) ? 1000 : 2;
         const int cx0 = tx0 >> 3, cx1 = tx1 >> 3, cy0 = ty0 >> 3, cy1 = ty1 >> 3;
+        desBudget = (desDetTex.empty() || desDetGen != world.genCount) ? 1000 : 2;
+        if (desBudget < 1000) {  // a jump (fast travel, a respawn, a teleport) leaves a whole view of chunks undone, which a walk never does: bake those at once, as when a map opens,
+                                 // or the new ground shows for a few frames as plain tiles with no ripples or edges before the detail arrives (a walk is two chunks a frame ahead of itself)
+            int missing = 0;
+            for (int cy = cy0; cy <= std::min((MH - 1) >> 3, cy1); cy++)
+                for (int cx = cx0; cx <= std::min((MW - 1) >> 3, cx1); cx++)
+                    if (desDetTex.find(cy * 4096 + cx) == desDetTex.end()) missing++;
+            if (missing > 2) desBudget = missing + 2;
+        }
         for (int ring = 0; ring <= 1 && desBudget > 0; ring++)
             for (int cy = std::max(0, cy0 - ring); cy <= std::min((MH - 1) >> 3, cy1 + ring) && desBudget > 0; cy++)
                 for (int cx = std::max(0, cx0 - ring); cx <= std::min((MW - 1) >> 3, cx1 + ring) && desBudget > 0; cx++)
                     if (ring == 0 || cx < cx0 || cx > cx1 || cy < cy0 || cy > cy1) desertDetailChunk(cx, cy);
+    }
+    // how many baked chunks a layer may bake this frame: all of a cold cache at once; otherwise two, but never fewer than the view still lacks (up to 12), so a teleport, a
+    // map-click in the dev panel or a respawn shows baked ground at once instead of a few frames of plain square tiles while two chunks a frame catch up
+    auto swBudget = [&](const std::unordered_map<int, SDL_Texture*>& m) {
+        if (m.empty() || swEdGen != swKey(world)) return 1000;
+        int missing = 0;
+        for (int cy = tx0 >= 0 ? ty0 >> 3 : 0; cy <= std::min((MH - 1) >> 3, ty1 >> 3); cy++)
+            for (int cx = tx0 >> 3; cx <= std::min((MW - 1) >> 3, tx1 >> 3); cx++) missing += m.find(cy * 4096 + cx) == m.end();
+        return std::max(2, std::min(12, missing));
+    };
+    const bool swEdge = world.mapId == B_SWAMP && interior < 0 && delve < 0 && world.tune.swampEdge > 0.01f;
+    const bool swTrailOn = world.mapId == B_SWAMP && interior < 0 && delve < 0 && world.tune.swampTrail > 0.5f;
+    s_swTrail = swTrailOn;
+    s_swMoss = swEdge;
+    if (swTrailOn) {
+        swTrBudget = swBudget(swTrTex);
+        const int cx0 = tx0 >> 3, cx1 = tx1 >> 3, cy0 = ty0 >> 3, cy1 = ty1 >> 3;
+        for (int ring = 0; ring <= 1 && swTrBudget > 0; ring++)
+            for (int cy = std::max(0, cy0 - ring); cy <= std::min((MH - 1) >> 3, cy1 + ring) && swTrBudget > 0; cy++)
+                for (int cx = std::max(0, cx0 - ring); cx <= std::min((MW - 1) >> 3, cx1 + ring) && swTrBudget > 0; cx++)
+                    if (ring == 0 || cx < cx0 || cx > cx1 || cy < cy0 || cy > cy1) swampTrailChunk(cx, cy);
+    }
+    if (swEdge) {  // the swamp's baked shores: a cold cache is baked at once, after that two chunks a frame (the view first, then a ring round it)
+        swEdBudget = swBudget(swEdTex);
+        const int cx0 = tx0 >> 3, cx1 = tx1 >> 3, cy0 = ty0 >> 3, cy1 = ty1 >> 3;
+        for (int ring = 0; ring <= 1 && swEdBudget > 0; ring++)
+            for (int cy = std::max(0, cy0 - ring); cy <= std::min((MH - 1) >> 3, cy1 + ring) && swEdBudget > 0; cy++)
+                for (int cx = std::max(0, cx0 - ring); cx <= std::min((MW - 1) >> 3, cx1 + ring) && swEdBudget > 0; cx++)
+                    if (ring == 0 || cx < cx0 || cx > cx1 || cy < cy0 || cy > cy1) swampEdgeChunk(cx, cy);
+    }
+    const bool swDet = world.mapId == B_SWAMP && interior < 0 && delve < 0;
+    const bool swDetOn = swDet && world.tune.swampDetail > 0.01f;
+    if (swDetOn) {
+        swDetBudget = swBudget(swDetTex);
+        const int cx0 = tx0 >> 3, cx1 = tx1 >> 3, cy0 = ty0 >> 3, cy1 = ty1 >> 3;
+        for (int ring = 0; ring <= 1 && swDetBudget > 0; ring++)
+            for (int cy = std::max(0, cy0 - ring); cy <= std::min((MH - 1) >> 3, cy1 + ring) && swDetBudget > 0; cy++)
+                for (int cx = std::max(0, cx0 - ring); cx <= std::min((MW - 1) >> 3, cx1 + ring) && swDetBudget > 0; cx++)
+                    if (ring == 0 || cx < cx0 || cx > cx1 || cy < cy0 || cy > cy1) swampDetailChunk(cx, cy);
+    }
+    const bool swWaterOn = swDet && world.tune.swampWater > 0.01f;
+    if (swWaterOn) {
+        swWatBudget = swBudget(swWatTex);
+        const int cx0 = tx0 >> 3, cx1 = tx1 >> 3, cy0 = ty0 >> 3, cy1 = ty1 >> 3;
+        for (int ring = 0; ring <= 1 && swWatBudget > 0; ring++)
+            for (int cy = std::max(0, cy0 - ring); cy <= std::min((MH - 1) >> 3, cy1 + ring) && swWatBudget > 0; cy++)
+                for (int cx = std::max(0, cx0 - ring); cx <= std::min((MW - 1) >> 3, cx1 + ring) && swWatBudget > 0; cx++)
+                    if (ring == 0 || cx < cx0 || cx > cx1 || cy < cy0 || cy > cy1) swampWaterChunk(cx, cy);
+        swampFlowInit();
     }
     int wf = (int)(timeAcc * 2.4f);
     // wet = water of any depth (a lake of any depth or a brook); off the map counts as water
@@ -1130,7 +2449,14 @@ void Game::renderWorld(bool) {
             switch (world.tile[ty][tx]) {
                 case T_GRASS: case T_DARK: {  // flat pack-style grass: light and medium meadows, dark grass; soil patches show through in some areas
                     const int shade = world.tile[ty][tx] == T_DARK ? 2 : (hash2(tx / 7, ty / 7, 31) & 1);
-                    sprS(A.grassT[shade][(h >> 3) % GRASS_VARIANTS], sx, sy);
+                    {
+                        const Spr& gs = A.grassT[shade][(h >> 3) % GRASS_VARIANTS];
+                        Uint8 gr, gg, gb;
+                        const bool gt = gs.t && swGrassMod(world, gr, gg, gb);
+                        if (gt) SDL_SetTextureColorMod(gs.t, gr, gg, gb);
+                        sprS(gs, sx, sy);
+                        if (gt) SDL_SetTextureColorMod(gs.t, 255, 255, 255);
+                    }
                     if (soilPatchAt(world, tx, ty)) sprS(A.soilPatch[(h >> 7) % SOIL_PATCHES], sx + (int)((h >> 11) % 3) - 1, sy + (int)((h >> 13) % 3) - 1);
                     break;
                 }
@@ -1149,7 +2475,8 @@ void Game::renderWorld(bool) {
                     break;
                 }
                 case T_SAND: case T_DUNE: {
-                    if (world.tile[ty][tx] == T_SAND) sprS(A.B.sand[h % 4], sx, sy);
+                    if (desTiles && world.wadi[ty][tx] >= 128) sprS(A.B.dstone[h % 3], sx, sy);  // a dry riverbed: cracked clay (and its edges blend like the hardpan's)
+                    else if (world.tile[ty][tx] == T_SAND) sprS(A.B.sand[h % 4], sx, sy);
                     else sprS(s_dunesAreSand ? A.B.sand[h % 4] : A.B.dune[h % 2], sx, sy);
                     if (world.plat[ty][tx] == 1 && world.mapId == B_DESERT) {  // the top of a mesa: bare sandstone, warmer than the sand round it, with a rim of sand clumps along every open side
                         fillRect(sx, sy, TS, TS, RGBA(214, 142, 82, 92));
@@ -1163,7 +2490,8 @@ void Game::renderWorld(bool) {
                         if (lc & (1 | 2)) lc &= ~16;
                         if (lc & (2 | 4)) lc &= ~32;
                         if (lc & (4 | 8)) lc &= ~64;
-                        if (SDL_Texture* mt = mesaSurfaceChunk(tx >> 3, ty >> 3)) {
+                        if (desTiles) drawMesaTop(*this, tx, ty, sx, sy);
+                        else if (SDL_Texture* mt = mesaSurfaceChunk(tx >> 3, ty >> 3)) {
                             const SDL_Rect src = chunkSrc(mt, tx, ty), dst{sx, sy, TS, TS};
                             SDL_SetTextureColorMod(mt, (Uint8)(110 + 145 * desDl), (Uint8)(115 + 140 * desDl), (Uint8)(150 + 105 * desDl));
                             SDL_RenderCopy(ren, mt, &src, &dst);
@@ -1178,12 +2506,14 @@ void Game::renderWorld(bool) {
                             SDL_RenderCopy(ren, dt, &src, &dst);
                         }
                     }
+                    if (desTiles && world.plat[ty][tx] != 1) drawDesertTile(*this, tx, ty, sx, sy);
                     if (world.mapId == B_DESERT && world.plat[ty][tx] != 1) {  // a mesa's ramp, the fan of talus at its foot, and the floor of a canyon between mesa walls
                         bool near = mesaRamp(tx, ty) || world.slotFloor(tx, ty);
                         for (int k = 1; k <= 2 && !near; k++)
                             for (int dx = -1; dx <= 1 && !near; dx++)
                                 near = ty >= k && tx + dx >= 0 && tx + dx < MW && mesaRamp(tx + dx, ty - k);
-                        if (near)
+                        if (near && desTiles) drawMesaSurface(*this, tx, ty, sx, sy);
+                        else if (near)
                             if (SDL_Texture* mt = mesaSurfaceChunk(tx >> 3, ty >> 3)) {
                                 const SDL_Rect src = chunkSrc(mt, tx, ty), dst{sx, sy, TS, TS};
                                 SDL_SetTextureColorMod(mt, (Uint8)(110 + 145 * desDl), (Uint8)(115 + 140 * desDl), (Uint8)(150 + 105 * desDl));
@@ -1263,13 +2593,13 @@ void Game::renderWorld(bool) {
                     break;
                 }
                 case T_STONE: sprS(world.mapId == B_DESERT ? A.B.dstone[h % 3] : A.B.stone[h % 3], sx, sy); break;
-                case T_COBBLE: sprS(A.T.cobble[h % 3], sx, sy); break;
+                case T_COBBLE: sprS(A.T.cobble[h % COBBLE_VARIANTS], sx, sy); break;
                 case T_VOID: break;  // outside the room: the canvas is cleared to black first
                 // ---- the delves (sprites_delve.hpp)
                 case T_CFLOOR: sprS(A.D.cfloor[h % 4], sx, sy); break;
-                case T_IFLOOR: sprS(A.D.ifloor[h % 4], sx, sy); break;
-                case T_BRICK: sprS(A.D.brick[h % 3], sx, sy); break;
-                case T_CARPET: sprS(A.D.carpet[(tx + ty) & 1], sx, sy); break;
+                case T_IFLOOR: { const RuinSet* u = ruinSet(); sprS(u ? u->floor[h % 4] : A.D.ifloor[h % 4], sx, sy); break; }
+                case T_BRICK: { const RuinSet* u = ruinSet(); sprS(u ? u->brick[h % 3] : A.D.brick[h % 3], sx, sy); break; }
+                case T_CARPET: { const RuinSet* u = ruinSet(); sprS(u ? u->carpet[(tx + ty) & 1] : A.D.carpet[(tx + ty) & 1], sx, sy); break; }
                 case T_RAIL:
                     sprS(A.D.cfloor[h % 4], sx, sy);
                     sprS(A.D.rail[(world.tileIs(tx, ty - 1, T_RAIL) || world.tileIs(tx, ty + 1, T_RAIL)) ? 1 : 0], sx, sy);
@@ -1278,6 +2608,7 @@ void Game::renderWorld(bool) {
                     const uint8_t below = ty + 1 < MH ? world.tile[ty + 1][tx] : (uint8_t)T_VOID;
                     const bool face = below != T_CWALL && below != T_IWALL && below != T_VOID;  // the wall seen from the front where floor lies below it
                     if (world.tile[ty][tx] == T_CWALL) sprS(face ? A.D.cwallFace[h % 3] : A.D.cwallTop[h % 3], sx, sy);
+                    else if (const RuinSet* u = ruinSet()) sprS(face ? u->wallFace[h % 3] : u->wallTop[h % 3], sx, sy);
                     else sprS(face ? A.D.iwallFace[h % 3] : A.D.iwallTop[h % 3], sx, sy);
                     break;
                 }
@@ -1329,6 +2660,33 @@ void Game::renderWorld(bool) {
                         sprS(*mesaFaceSpr(tx, ty, (cfg & 1) != 0, cfg), sx, sy);
                         break;
                     }
+                    if (world.mapId == B_MOUNTAIN && world.tune.mFaces > 0.5f) {  // the mountains' rock face: strata and slabs laid out in world pixels, a lit top where the wall meets open ground north of it, and the sides finished off by the 8-neighbour mask as the snow plateaus' and mesas' are
+                        static const int CX[8] = {0, 1, 0, -1, 1, 1, -1, -1}, CY[8] = {-1, 0, 1, 0, -1, 1, 1, -1};  // N E S W NE SE SW NW
+                        int cfg = 0;
+                        for (int d = 0; d < 8; d++) {
+                            const int nx = tx + CX[d], ny = ty + CY[d];
+                            if (nx >= 0 && ny >= 0 && nx < MW && ny < MH && world.tile[ny][nx] != T_CLIFF) cfg |= 1 << d;  // the map's edge counts as rock
+                        }
+                        if (cfg & (1 | 8)) cfg &= ~128;
+                        if (cfg & (1 | 2)) cfg &= ~16;
+                        if (cfg & (2 | 4)) cfg &= ~32;
+                        if (cfg & (4 | 8)) cfg &= ~64;
+                        if (tx > 0 && world.plat[ty][tx - 1] == 1) cfg &= ~(8 | 64 | 128);  // (a ledge's face meets the side of its top: that rim is the lip's)
+                        if (tx + 1 < MW && world.plat[ty][tx + 1] == 1) cfg &= ~(2 | 16 | 32);
+                        if (cfg) {  // the ground under what bakeCliff cuts away: that of the first open side (south first), so the foot melts into the meadow or the scree it stands on
+                            static const int ORDER[8] = {2, 3, 1, 0, 6, 5, 4, 7};
+                            int gt = T_STONE;
+                            for (int k = 0; k < 8; k++)
+                                if (cfg & (1 << ORDER[k])) { gt = world.tile[ty + CY[ORDER[k]]][tx + CX[ORDER[k]]]; break; }
+                            if (gt == T_GRASS || gt == T_DARK) sprS(A.grassT[gt == T_DARK ? 2 : (int)(hash2(tx / 7, ty / 7, 31) & 1)][(h >> 3) % GRASS_VARIANTS], sx, sy);
+                            else if (gt == T_SNOW) sprS(A.B.snow[h % 3], sx, sy);
+                            else if (gt == T_SNOWP) sprS(A.B.snowp[h % 2], sx, sy);
+                            else if (gt == T_DIRT) sprS(A.dirtTone[(hash2(tx / 6, ty / 6, 11) + (h % 7 == 0 ? 1u : 0u)) % 3][(h >> 3) & 3], sx, sy);
+                            else sprS(A.B.stone[h % 3], sx, sy);
+                        }
+                        sprS(*mountainFaceSpr(tx, ty, (cfg & 1) != 0, cfg), sx, sy);
+                        break;
+                    }
                     sprS(A.B.cliff[h % 3], sx, sy);
                     if (!world.tileIs(tx, ty - 1, T_CLIFF)) fillRect(sx, sy, TS, 2, HEX(0x9b9eb2));
                     if (!world.tileIs(tx, ty + 1, T_CLIFF)) fillRect(sx, sy + TS - 3, TS, 3, HEX(0x2c2d3a));
@@ -1336,15 +2694,90 @@ void Game::renderWorld(bool) {
                 }
                 case T_WATER: case T_LAKE_MID: case T_LAKE_SHALLOW: waterTile(tx, ty, sx, sy); break;
             }
-            if (const int bc = blendClass(world.tile[ty][tx]); bc >= 0) blendEdges(tx, ty, sx, sy, bc, h);  // soft borders (tile_edges.hpp)
+            if (swWaterOn && (world.tile[ty][tx] == T_MURK || world.tile[ty][tx] == T_BOG)) {  // the swamp's water: painted in world pixels, with the surface flowing over it
+                const uint8_t wlv = (uint8_t)(clampf(world.tune.swampWater, 0.f, 1.f) * 255);
+                if (SDL_Texture* wt = swampWaterChunk(tx >> 3, ty >> 3)) {
+                    const SDL_Rect src = chunkSrc(wt, tx, ty), dst{sx, sy, TS, TS};
+                    SDL_SetTextureAlphaMod(wt, wlv);
+                    SDL_RenderCopy(ren, wt, &src, &dst);
+                    int tw = 128;
+                    SDL_QueryTexture(swFlow[0], nullptr, nullptr, &tw, nullptr);
+                    const int k = std::max(1, tw / 128);
+                    const bool bog = world.tile[ty][tx] == T_BOG;
+                    const int fx = (int)(timeAcc * 3.5f), fy = (int)(timeAcc * 1.4f), gx = -(int)(timeAcc * 2.2f), gy = (int)(timeAcc * 2.8f);
+                    SDL_Rect sa{(((tx * TS + fx) & 63)) * k, (((ty * TS + fy) & 63)) * k, TS * k, TS * k}, sb{(((tx * TS + gx) & 63)) * k, (((ty * TS + gy) & 63)) * k, TS * k, TS * k};
+                    SDL_SetTextureAlphaMod(swFlow[0], (Uint8)(wlv * (bog ? 0.5f : 0.85f)));
+                    SDL_RenderCopy(ren, swFlow[0], &sa, &dst);
+                    SDL_SetTextureAlphaMod(swFlow[1], (Uint8)(wlv * (bog ? 1.f : 0.7f)));
+                    SDL_RenderCopy(ren, swFlow[1], &sb, &dst);
+                    if (!bog && world.tune.swampDetail > 0.02f) {  // the duckweed drifts, slowly, on the open murk
+                        const int dx2 = (int)(timeAcc * 0.9f), dy2 = (int)(timeAcc * 0.35f);
+                        const SDL_Rect sc{(((tx * TS - dx2) & 63)) * k, (((ty * TS + dy2) & 63)) * k, TS * k, TS * k};
+                        SDL_SetTextureAlphaMod(swFlow[2], (Uint8)(wlv * clampf(world.tune.swampDetail, 0.f, 1.f) * 0.75f));
+                        SDL_RenderCopy(ren, swFlow[2], &sc, &dst);
+                    }
+                }
+            }
+            if (int bc = blendClass(world.tile[ty][tx]); bc >= 0) {
+                if (s_desertBeds && bc == BL_SAND && world.wadi[ty][tx] >= 128) bc = BL_DSTONE;
+                blendEdges(tx, ty, sx, sy, bc, h);  // soft borders (tile_edges.hpp)
+            }
             bankOverlay(tx, ty, sx, sy);
+            if (swTrailOn) {  // the swamp's trails: the dirt, and the mud and moss it touches
+                const int g0 = swGround(world, tx, ty);
+                bool nearTrail = g0 == 2;
+                for (int d = 0; d < 8 && !nearTrail && g0 >= 0 && g0 <= 1; d++) nearTrail = swGround(world, tx + (d == 0 || d == 4 || d == 7 ? -1 : d == 1 || d == 2 || d == 5 ? 1 : 0), ty + (d < 3 ? -1 : d < 5 ? 1 : 0)) == 2;
+                if (nearTrail)
+                    if (SDL_Texture* tt = swampTrailChunk(tx >> 3, ty >> 3)) {
+                        const SDL_Rect src = chunkSrc(tt, tx, ty), dst{sx, sy, TS, TS};
+                        SDL_SetTextureAlphaMod(tt, 255);
+                        SDL_RenderCopy(ren, tt, &src, &dst);
+                    }
+            }
+            if (swEdge && swEdgeTile(world, tx, ty))  // the swamp's noise-shaped shores, over the tile and its borders
+                if (SDL_Texture* et = swampEdgeChunk(tx >> 3, ty >> 3)) {
+                    const SDL_Rect src = chunkSrc(et, tx, ty), dst{sx, sy, TS, TS};
+                    SDL_RenderCopy(ren, et, &src, &dst);
+                }
+            if (swDet) {  // the swamp's ground detail (puddles, duckweed, pads, roots) and, over it, the boardwalks
+                const uint8_t tt = world.tile[ty][tx];
+                if (swDetOn && (tt == T_MUD || tt == T_DARK || tt == T_MURK))
+                    if (SDL_Texture* dt = swampDetailChunk(tx >> 3, ty >> 3)) {
+                        const SDL_Rect src = chunkSrc(dt, tx, ty), dst{sx, sy, TS, TS};
+                        SDL_SetTextureAlphaMod(dt, (Uint8)(clampf(world.tune.swampDetail, 0.f, 1.f) * 255));
+                        SDL_RenderCopy(ren, dt, &src, &dst);
+                    }
+                if (world.plank[ty][tx])
+                    if (SDL_Texture* pt = swampPlankChunk(tx >> 3, ty >> 3)) {
+                        const SDL_Rect src = chunkSrc(pt, tx, ty), dst{sx, sy, TS, TS};
+                        SDL_RenderCopy(ren, pt, &src, &dst);
+                    }
+            }
+
+            if (world.mapId == B_MOUNTAIN && world.plat[ty][tx] == 1 && world.tile[ty][tx] != T_SNOW && world.tile[ty][tx] != T_SNOWP) {  // the top of a ledge (the snow tiles of a top are dressed in their own case): a little paler, and a rim of grey rock clumps along every side that looks onto plain ground
+                fillRect(sx, sy, TS, TS, RGBA(255, 255, 255, 26));
+                static const int LX[8] = {0, 1, 0, -1, 1, 1, -1, -1}, LY[8] = {-1, 0, 1, 0, -1, 1, 1, -1};  // N E S W NE SE SW NW
+                int lc = 0;
+                for (int d = 0; d < 8; d++) {
+                    const int nx = tx + LX[d], ny = ty + LY[d];
+                    if (nx >= 0 && ny >= 0 && nx < MW && ny < MH && world.plat[ny][nx] == 0 && (world.tile[ny][nx] != T_CLIFF || d == 1 || d == 3)) lc |= 1 << d;
+                }
+                if (lc & (1 | 8)) lc &= ~128;
+                if (lc & (1 | 2)) lc &= ~16;
+                if (lc & (2 | 4)) lc &= ~32;
+                if (lc & (4 | 8)) lc &= ~64;
+                if (lc) sprS(*A.blend.lip(ren, lc, (int)(hash2(tx, ty, 6207u) & 3u), false, true), sx, sy);
+            }
             if (ty > 0 && !world.solid[ty][tx]) {  // ground standing higher than the tile below it: its face shows along the top of that tile
                 const int rk = tileRank(world.tile[ty][tx]), upRk = tileRank(world.tile[ty - 1][tx]);
-                const bool desertStoneEdge = s_desertEdges && world.tile[ty - 1][tx] == T_STONE && (world.tile[ty][tx] == T_SAND || world.tile[ty][tx] == T_DUNE);  // (the baked detail draws that edge)
+                const bool desertStoneEdge = (s_desertEdges || s_desertBeds) && world.tile[ty - 1][tx] == T_STONE && (world.tile[ty][tx] == T_SAND || world.tile[ty][tx] == T_DUNE);  // (the baked detail draws that edge)
                 if (rk >= 0 && upRk > rk && !desertStoneEdge) sprS(A.lip[tileLipStyle(world.tile[ty - 1][tx])][(tx * 7 + ty * 3) & 3], sx, sy);
             }
             if (wet > 0.02f && wetGroundTile(world.tile[ty][tx])) fillRect(sx, sy, TS, TS, RGBA(24, 34, 56, (int)(55 * wet)));  // rain-soaked ground is darker
         }
+    swWild.clear();
+    if (swWaterOn) drawSwampLife(tx0, ty0, tx1, ty1);  // lily pads, bubbles and rings on the water
+    drawForestWildlife(tx0, ty0, tx1, ty1);  // the home forest's butterflies, songbirds and falling leaves (they wait in swWild, like the swamp's)
     if (world.mapId == B_SNOW && interior < 0 && delve < 0) drawSnowDrift();  // snow streaming low across the open ground
     drawFootprints();  // what walking left behind (game_prints.cpp)
     drawTracks();      // animal tracks the hunter can read (game_tracks.cpp)
@@ -1439,6 +2872,7 @@ void Game::renderWorld(bool) {
             fillRect(gx - 2, gy, 5, 1, RGBA(255, 240, 160, 230));
         }
     }
+    drawForestGroundLife(tx0, ty0, tx1, ty1);  // the home forest floor's litter, tufts, ferns, wildflowers, mushrooms and the shores' reeds (game_forest_ground.cpp)
     // decor (swaying grass and flowers)
     // decor, props and nodes are sorted by y, so only the rows near the camera are visited
     auto yLess = [](const auto& e, float y) { return e.y < y; };
@@ -1474,6 +2908,8 @@ void Game::renderWorld(bool) {
                 squash = !twiggy;
                 swayAmt = bt == B_SWAMP ? 3.5f : 2.5f;
                 bushy = true;
+                if (SWAMP_NEW_TREES && world.mapId != B_HOMESTEAD && bt == B_SWAMP && bv == 0) s = &A.mossA[swAnimFrame(world, windT, d.ph + d.x * 0.05f)];  // the swamp moss bush breathes in its frames (it still squashes when brushed)
+                if (world.mapId != B_HOMESTEAD && bt == B_SWAMP && bv == 1) { s = &A.fernA[swAnimFrame(world, windT, d.ph + d.x * 0.05f)]; swayAmt = 0.f; }  // the swamp fern: its fronds sway in the frames
                 if (bt == B_SNOW) {
                     const float k = bushSnowK((size_t)(it - world.decor.begin()));
                     if (k < 1.f) under = &A.B.snowBushBare[bv], mainA = k;
@@ -1483,10 +2919,11 @@ void Game::renderWorld(bool) {
             case D_DRYBUSH: s = &A.B.drybush; swayAmt = 3.f; bushy = true; break;
             case D_SKULL: s = &A.B.skull; sway = false; break;
             case D_DROCK0: case D_DROCK1: case D_DROCK2: case D_DROCK3: s = &A.desertDecor[d.kind - D_DROCK0]; sway = false; break;
-            case D_SANDTUFT: s = &A.B.sandtuft; swayAmt = 1.5f; break;  // the agave: stiff leaves, so only a hint of sway
-            case D_REEDS0: case D_REEDS1: s = &A.B.reeds[d.kind - D_REEDS0]; swayAmt = 4.f; break;
+            case D_SANDTUFT: { static const int LOOK[8] = {1, 3, 1, 0, 3, 2, 1, 0}; s = &A.B.sandtuft[LOOK[((int)(d.ph * 7.f)) & 7]]; swayAmt = 1.5f; break; }  // the agave: stiff leaves, so only a hint of sway
+            case D_REEDS0: case D_REEDS1: s = &A.reedA[d.kind - D_REEDS0][swAnimFrame(world, windT, d.ph + d.x * 0.05f)]; swayAmt = 0.f; break;  // (the frames bend in the wind; the lean from a wader is still put on top)
             case D_LILY: s = &A.B.lily; sway = false; break;
-            case D_BUBBLES: s = &A.B.bubbles; sway = false; alpha = fmaxf(0.f, sinf(timeAcc * 1.3f + d.ph * 3.f)) * 0.9f + 0.1f; break;
+            case D_CYPKNEE0: case D_CYPKNEE1: case D_CYPKNEE2: s = &A.cypressKnee[d.kind - D_CYPKNEE0]; sway = false; break;
+            case D_BUBBLES: s = &A.bubbleA[swAnimFrame(world, timeAcc * 0.8f, d.ph * 2.3f)]; sway = false; break;
             case D_DRIFT: s = &A.B.drift; sway = false; break;
             case D_FROSTCRACK: s = &A.B.frostCrack[((int)(d.ph * 7.f)) & 3]; sway = false; break;
             case D_YOUNGPINE: s = &A.B.youngPine; swayAmt = 2.5f; break;
@@ -1508,8 +2945,12 @@ void Game::renderWorld(bool) {
             if (squash) sprWSquash(sp, d.x, d.y, sqx, sqy, sqr, a);
             else sprW(sp, d.x, d.y, false, a, ang, true);
         };
+        Uint8 tr, tg, tb;
+        const bool bushTint = bushy && s && s->t && swGrassMod(world, tr, tg, tb);  // the swamp's bright moss and fern bushes wear the same olive as its grass
+        if (bushTint) SDL_SetTextureColorMod(s->t, tr, tg, tb);
         if (under) putBush(*under, alpha);
         if (mainA > 0.f) putBush(*s, alpha * mainA);
+        if (bushTint) SDL_SetTextureColorMod(s->t, 255, 255, 255);
         if (bushy && interior < 0 && !p.dead && d.y > p.pos.y + 1.f && d.y < p.pos.y + 14.f && fabsf(d.x - p.pos.x) < 14.f)
             frontBush.push_back({under, s, d.x, d.y, alpha, mainA, ang, sqx, sqy, sqr, squash});
     }
@@ -1529,7 +2970,12 @@ void Game::renderWorld(bool) {
         bool plant = n.kind != RN_ORE && n.kind != RN_CACTUS && n.kind != RN_COPPER && n.kind != RN_GOLD && n.kind != RN_AMBER && n.kind != RN_VOIDSTONE && (n.kind < RN_COAL || n.kind >= RN_BERRY);
         // the ore nodes are rocks with the metal in their cracks, drawn in the stone of the biome they stand in (mines and delves use the mountain's dark stone)
         const int om = n.kind == RN_COPPER ? OREM_COPPER : n.kind == RN_ORE ? OREM_IRON : n.kind == RN_SILVER ? OREM_SILVER : n.kind == RN_GOLD ? OREM_GOLD : n.kind == RN_COAL ? OREM_COAL : n.kind == RN_AMBER ? OREM_AMBER : -1;
-        sprW(om >= 0 ? A.oreRock[om][world.isDelve() ? B_MOUNTAIN : rockTheme()] : n.kind >= RN_VOIDSTONE ? A.D.node[5 + n.kind - RN_VOIDSTONE] : n.kind >= RN_BERRY ? A.H.node[n.kind - RN_BERRY] : n.kind >= RN_COAL ? A.D.node[n.kind - RN_COAL] : A.B.node[n.kind], n.x + shk, n.y, false, std::max(0.25f, grow), plant ? sinf(timeAcc * 1.6f + n.ph) * 3.f : 0.f, true);
+        if (SWAMP_NEW_TREES && world.mapId == B_SWAMP && (n.kind == RN_REED || n.kind == RN_BOGWORT || n.kind == RN_NIGHTSHADE)) {  // the swamp's three plants: animated, they sway in their frames
+            sprW(A.swNode[n.kind == RN_REED ? 0 : n.kind == RN_BOGWORT ? 1 : 2][swAnimFrame(world, windT, n.ph + n.x * 0.013f)], n.x + shk, n.y, false, std::max(0.25f, grow), 0.f, true);
+        } else if (SWAMP_NEW_TREES && world.mapId == B_SWAMP && n.kind == RN_AMBER && !world.isDelve()) {  // bog amber: its resin pulses, glints and sparks in the frames (and glows, see game_light.cpp)
+            sprW(A.amberA[swAnimFrame(world, windT, n.ph + n.x * 0.013f)], n.x + shk, n.y, false, std::max(0.25f, grow), 0.f, true);
+        } else
+        sprW(om >= 0 ? A.oreRock[om][world.isDelve() ? (delve == DV_ENDLESS ? B_DESERT : B_MOUNTAIN) : rockTheme()] : n.kind >= RN_VOIDSTONE ? A.D.node[5 + n.kind - RN_VOIDSTONE] : n.kind >= RN_BERRY ? A.H.node[n.kind - RN_BERRY] : n.kind >= RN_COAL ? A.D.node[n.kind - RN_COAL] : A.B.node[n.kind], n.x + shk, n.y, false, std::max(0.25f, grow), plant ? sinf(timeAcc * 1.6f + n.ph) * 3.f : 0.f, true);
         float g = fmodf(timeAcc * 0.9f + n.ph, 3.2f);
         if (hs.fade <= 0 && g < 0.22f) {
             int gx = (int)n.x - camX + 4, gy = (int)n.y - camY - 12;
@@ -1538,6 +2984,7 @@ void Game::renderWorld(bool) {
         }
     }
 
+    drawForestGround();  // the dappled light on the home forest's floor: under the trees and everything standing in the y-sorted layer, so it falls on the ground and not on the crowns
     // ---- y-sorted layer
     struct DL {
         float y;
@@ -1551,6 +2998,7 @@ void Game::renderWorld(bool) {
         dl.push_back({it->y, 0, (int)(it - world.props.begin())});
     }
     for (size_t i = 0; i < structs.size(); i++) dl.push_back({structs[i].pos().y, 5, (int)i});
+    for (size_t i = 0; i < swWild.size(); i++) dl.push_back({swWild[i].sortY, 14, (int)i});  // the swamp's ambient wildlife
     dl.push_back({world.keeper.y, 1, 0});
     dl.push_back({world.questGiver.y, 4, 0});
     for (size_t i = 0; i < world.npcs.size(); i++) dl.push_back({world.npcs[i].pos.y, 6, (int)i});
@@ -1580,7 +3028,14 @@ void Game::renderWorld(bool) {
         }
         for (size_t i = 0; i < this->hs.animals.size(); i++) dl.push_back({this->hs.animals[i].py, 11, (int)i});
     }
-    std::sort(dl.begin(), dl.end(), [](const DL& a, const DL& b) { return a.y < b.y; });
+    // Sorted by foot line. Whatever stands on the same line (every tree of a row does: their y comes from the tile) keeps its place from one frame to the next: std::sort is not
+    // stable, and as the camera moves the things that enter and leave the list change what it is given, so equal y alone let two overlapping trees swap their order and flicker.
+    std::sort(dl.begin(), dl.end(), [](const DL& a, const DL& b) {
+        if (a.y != b.y) return a.y < b.y;
+        if (a.t != b.t) return a.t < b.t;
+        if (a.i != b.i) return a.i < b.i;
+        return a.j < b.j;
+    });
 
     float night = interior >= 0 ? 0.f : 1.f - daylight();
     drawGroundShadows();  // tree and rock shadows lie on the ground, under everything that stands on it
@@ -1613,6 +3068,42 @@ void Game::renderWorld(bool) {
         const int fr = ((int)(windT * 5.f + (tx * 7 + ty * 3) * 0.7f) % ROCK_GRASS_FRAMES + ROCK_GRASS_FRAMES) % ROCK_GRASS_FRAMES;
         sprWG(A.frostSkirt[frostSkirtFor(objW)][fr], pr.x, pr.y + 2);
     };
+    // ---- foot decor (art/foot_decor_art.hpp): the ground patch under a prop (BEFORE it is drawn) and the tufts, reeds, pebbles and stones over its foot (AFTER).
+    // The theme follows the ground it stands on: swamp mud / sand drift / forest earth; rocks that already have their grass skirt keep it. Draw only, one slider.
+    const bool footOn = world.tune.footDecor > 0.5f && interior < 0 && delve < 0;
+    auto footThemeAt = [&](const Prop& pr, bool rock) -> int {
+        if (!footOn) return -1;
+        const int tx = std::min(MW - 1, std::max(0, (int)(pr.x / TS))), ty = std::min(MH - 1, std::max(0, (int)((pr.y - 1.f) / TS)));
+        const uint8_t t = world.tile[ty][tx];
+        if (rock && (t == T_GRASS || t == T_DARK || t == T_MOSS)) return -1;  // (the rock's own grass skirt)
+        switch (world.mapId) {
+            case B_SWAMP: return (t == T_MUD || t == T_GRASS || t == T_DARK || t == T_MOSS || t == T_DIRT || t == T_BANK) ? (int)fd::FT_SWAMP : -1;
+            case B_DESERT: return (t == T_SAND || t == T_DUNE) ? (int)fd::FT_SAND : -1;
+            case B_SNOW: return -1;
+            default: return (t == T_GRASS || t == T_DARK || t == T_DIRT || t == T_LEAF || t == T_MOSS || t == T_NEEDLES || t == T_ROOTS || t == T_BANK) ? (int)fd::FT_FOREST : -1;
+        }
+    };
+    auto footBack = [&](const Prop& pr, int th, int objW) {
+        if (th < 0) return;
+        const int tx = (int)(pr.x / TS), ty = (int)(pr.y / TS);
+        const int cls = std::min(fd::classFor(objW), fd::builtClasses(th) - 1);
+        sprWG(A.footBack[th][cls][((tx * 5 + ty * 3) & 1)], pr.x, pr.y + fd::BACK_DY);
+    };
+    auto footFront = [&](const Prop& pr, int th, int objW) {
+        if (th < 0) return;
+        const int tx = (int)(pr.x / TS), ty = (int)(pr.y / TS);
+        const int cls = std::min(fd::classFor(objW), fd::builtClasses(th) - 1);
+        const float t = th == fd::FT_RING ? timeAcc * 11.f : th == fd::FT_CRYSTAL ? timeAcc * 4.f : windT * 5.f;
+        const int fr = ((int)(t + (tx * 7 + ty * 3) * 0.7f) % fd::FD_FRAMES + fd::FD_FRAMES) % fd::FD_FRAMES;
+        sprWG(A.footFront[th][cls][((tx * 5 + ty * 3) & 1)][fr], pr.x, pr.y + fd::FRONT_DY);
+    };
+    // the foot of anything that is not a plant or a rock, on whatever natural ground it stands on (a fire's stone ring goes on any of it, snow and sand too)
+    auto footNatural = [&](const Prop& pr) {
+        if (!footOn) return false;
+        const int tx = std::min(MW - 1, std::max(0, (int)(pr.x / TS))), ty = std::min(MH - 1, std::max(0, (int)((pr.y - 1.f) / TS)));
+        const uint8_t t = world.tile[ty][tx];
+        return t == T_GRASS || t == T_DARK || t == T_DIRT || t == T_SAND || t == T_DUNE || t == T_MUD || t == T_SNOW || t == T_SNOWP || t == T_LEAF || t == T_MOSS || t == T_NEEDLES || t == T_ROOTS || t == T_BANK;
+    };
     // frosty tufts round a snowfield tree's roots (the spruce set for the pines and birches, the dead set for the dead spruces)
     auto frostRoots = [&](const Prop& pr, bool dead, float lean) {
         if (world.mapId != B_SNOW || interior >= 0 || delve >= 0) return;
@@ -1621,6 +3112,7 @@ void Game::renderWorld(bool) {
         sprWG(g, pr.x, pr.y + 1, false, 1.f, lean);
     };
     for (auto& e : dl) {
+        if (e.t == 14) { const WildSpr& w = swWild[e.i]; sprW(*w.s, w.x, w.y, w.flip, w.alpha); continue; }
         if (e.t == 13) {  // a bush the hunter stands behind: over him
             const FrontBush& fb = frontBush[e.i];
             auto put = [&](const Spr& sp, float a) {
@@ -1628,7 +3120,11 @@ void Game::renderWorld(bool) {
                 else sprW(sp, fb.x, fb.y, false, a, fb.ang, true);
             };
             if (fb.under) put(*fb.under, fb.alpha);
+            Uint8 tr, tg, tb;
+            const bool bushTint = fb.s && fb.s->t && swGrassMod(world, tr, tg, tb);
+            if (bushTint) SDL_SetTextureColorMod(fb.s->t, tr, tg, tb);
             if (fb.mainA > 0.f) put(*fb.s, fb.alpha * fb.mainA);
+            if (bushTint) SDL_SetTextureColorMod(fb.s->t, 255, 255, 255);
             continue;
         }
         if (e.t == 0) {
@@ -1650,6 +3146,7 @@ void Game::renderWorld(bool) {
                             case P_PALM: sk = STUMP_PALM; break;
                             case P_SNOWPINE: sk = STUMP_SNOWPINE; break;
                             case P_DEADTREE0: case P_DEADTREE1: sk = STUMP_DEADSPRUCE; break;
+                            case P_CYPRESS0: case P_CYPRESS1: sk = STUMP_CYPRESS; break;
                             case P_BARETREE: sk = snowBirchAt(pr.x, pr.y) ? STUMP_BIRCH : STUMP_SNOWDEAD; break;
                             case P_CACTUS0: case P_CACTUS1: sk = STUMP_CACTUS; break;
                             case P_LOG: sk = STUMP_LOG; break;
@@ -1657,11 +3154,15 @@ void Game::renderWorld(bool) {
                         }
                         sprW(A.treeStump[sk], pr.x, pr.y, (((int)(pr.x / TS) + (int)(pr.y / TS)) & 1) != 0);
                     } else {
+                        if (isRockKind(pr.kind)) footBack(pr, footThemeAt(pr, true), rockClass(pr.kind) == 0 ? A.rockTiny[rockTheme()][0].w : rockClass(pr.kind) == 1 ? A.rockSmall[rockTheme()][0].w : A.rockLarge[rockTheme()][0].w);
                         const int rv = remainsVariant(pr.x, pr.y);
                         sprW(isRockKind(pr.kind) ? A.rockLeft[rockTheme()][rockClass(pr.kind)][rv] : (pr.kind == P_CRYSTAL ? A.crystalLeft[rv] : (pr.kind == P_ICESPIKE ? A.oreLeft[RN_ETERNALICE][rv] : A.R.rubble)), pr.x, pr.y);
                     }
                     if (!tree && rockClass(pr.kind) >= 1) pebblesAround(pr);  // the pebbles stay where the rock was
-                    if (!tree && isRockKind(pr.kind)) grassAround(pr);
+                    if (!tree && isRockKind(pr.kind)) {
+                        grassAround(pr);
+                        footFront(pr, footThemeAt(pr, true), rockClass(pr.kind) == 0 ? A.rockTiny[rockTheme()][0].w : rockClass(pr.kind) == 1 ? A.rockSmall[rockTheme()][0].w : A.rockLarge[rockTheme()][0].w);
+                    }
                     if (tree && pr.kind == P_SNOWPINE)  // the frosty grass stays around the stump too
                         sprWG(A.snowGrass[((int)(windT * SNOW_SPRUCE_FPS + pr.ph * GRASS_FRAMES / 6.2832f) % GRASS_FRAMES + GRASS_FRAMES) % GRASS_FRAMES], pr.x, pr.y + 1);
                     if (tree && pr.kind == P_BARETREE) frostRoots(pr, !snowBirchAt(pr.x, pr.y), 0.f);  // ... and round a felled birch or dead spruce
@@ -1693,31 +3194,52 @@ void Game::renderWorld(bool) {
                 case P_ROCK0: case P_ROCK1: case P_BOULDER: case P_SANDBOULDER: case P_SANDROCK0: case P_SANDROCK1: case P_SNOWROCK:
                     {  // every biome's rocks are the same pictures in the biome's colours
                         const int rc = rockClass(pr.kind), look = rockLookOf(pr), th = rockTheme();
+                        const Spr& rs2 = rc == 0 ? A.rockTiny[th][look] : rc == 1 ? A.rockSmall[th][look] : A.rockLarge[th][look];
+                        const int fth = footThemeAt(pr, true);
+                        footBack(pr, fth, rs2.w);
                         if (rc >= 1) pebblesAround(pr);
-                        sprW(rc == 0 ? A.rockTiny[th][look] : rc == 1 ? A.rockSmall[th][look] : A.rockLarge[th][look], pr.x, pr.y);
+                        sprW(rs2, pr.x, pr.y);
                         grassAround(pr);
+                        footFront(pr, fth, rs2.w);
                     }
                     break;
-                case P_HUT: sprW(A.hut, pr.x, pr.y); break;
-                case P_FIRE: sprW(A.fire[(int)(timeAcc * 9) % 3], pr.x, pr.y); break;
-                case P_CRATE: sprW(A.crate, pr.x, pr.y); break;
-                case P_BARREL: sprW(A.barrel, pr.x, pr.y); break;
-                case P_SIGN: sprW(A.sign, pr.x, pr.y); break;
+                case P_HUT: { const int ft = footThemeAt(pr, false); footBack(pr, ft, 60); sprW(A.hut, pr.x, pr.y); footFront(pr, ft, 60); } break;
+                case P_FIRE: { const int ft = footNatural(pr) ? (int)fd::FT_RING : -1; footBack(pr, ft, A.fire[0].w); sprW(A.fire[(int)(timeAcc * 9) % 3], pr.x, pr.y); footFront(pr, ft, A.fire[0].w); } break;
+                case P_CRATE: { const int ft = footThemeAt(pr, false); footBack(pr, ft, A.crate.w); sprW(A.crate, pr.x, pr.y); footFront(pr, ft, A.crate.w); } break;
+                case P_BARREL: { const int ft = footThemeAt(pr, false); footBack(pr, ft, A.barrel.w); sprW(A.barrel, pr.x, pr.y); footFront(pr, ft, A.barrel.w); } break;
+                case P_SIGN: { const int ft = footThemeAt(pr, false); footBack(pr, ft, 16); sprW(A.sign, pr.x, pr.y); footFront(pr, ft, 16); } break;
                 // ---- the town
-                case P_BLD0: case P_BLD1: case P_BLD2: case P_BLD3: case P_BLD4: case P_BLD5:
-                    sprW(A.T.bld[pr.kind - P_BLD0], pr.x, pr.y);
-                    break;
+                case P_BLD0: case P_BLD1: case P_BLD2: case P_BLD3: case P_BLD4: case P_BLD5: {
+                    const int bk = pr.kind - P_BLD0;
+                    sprW(A.T.bld[bk], pr.x, pr.y);
+                    drawTownAnims(A.T.anim[bk], A.T.bld[bk], pr.x, pr.y);  // the building's moving parts (gear, hides, hems, flowers, butterflies, barber pole, ...)
+                } break;
+                case P_TPROP: case P_TPOLE: case P_TBUNT: {  // the market and yard props (npcs/town_props_def.hpp)
+                    const int id = tpIndex(pr.ph);
+                    sprW(A.T.tprop[id], pr.x, pr.y);
+                    drawTownAnims(A.T.tpAnim[id], A.T.tprop[id], pr.x, pr.y);
+                    if (id == TP_NOTICE) {  // a marker bobs over the notice board while orders are open (green when the hunter can hand one in)
+                        const int mk = boardMark();
+                        if (mk) sprW(A.T.boardMark[mk - 1][((int)(timeAcc * 5.f)) & 3], pr.x, pr.y - 40.f - 1.5f - 1.5f * sinf(timeAcc * 3.2f));
+                    }
+                } break;
                 case P_FURN: sprW(A.T.furn[std::max(0, std::min(FU_COUNT - 1, (int)pr.ph))], pr.x, pr.y); break;
                 case P_LAMP: sprW(A.T.lamp, pr.x, pr.y); break;
                 case P_FENCE: sprW(A.T.fence, pr.x, pr.y); break;
                 case P_SNOWMAN: sprW(A.B.snowman[(int)pr.ph & 3], pr.x, pr.y); frostFoot(pr, A.B.snowman[0].w); break;
                 case P_SNOWSIGN: { const Spr& ss = A.B.snowSign[std::max(0, std::min(3, (int)pr.ph))]; sprW(ss, pr.x, pr.y); frostFoot(pr, ss.w); } break;
                 case P_SNOWLAMP: sprW(A.B.snowLamp, pr.x, pr.y); frostFoot(pr, A.B.snowLamp.w); break;
+                case P_MTSIGN: sprW(A.B.mtSign[std::max(0, std::min(31, (int)pr.ph))], pr.x, pr.y); break;
+                case P_MTCAIRN: sprW(A.B.mtCairn[pr.ph > 0.5f ? 1 : 0], pr.x, pr.y); break;
+                case P_MTSUMMIT: sprW(A.B.mtSummit[pr.ph > 0.5f ? 1 : 0], pr.x, pr.y); break;
                 case P_SNOWFENCE: sprW(A.B.snowFence, pr.x, pr.y); frostFoot(pr, A.B.snowFence.w); break;
                 case P_SNOWCAMPFIRE: sprW(A.B.snowFire[((int)(timeAcc * 9) + (int)pr.ph) % 3], pr.x, pr.y); break;
                 case P_SNOWTENT: sprW(A.B.snowTentSnowy, pr.x, pr.y); frostFoot(pr, A.B.snowTentSnowy.w); break;  // the snowfield's tents are the snow-covered ones; the regular tent is for the other biomes' camps
                 case P_SNOWLOG: sprW(A.B.snowLog[((int)(pr.x / TS) * 5 + (int)(pr.y / TS) * 3) % 3], pr.x, pr.y); frostFoot(pr, A.B.snowLog[0].w); break;
-                case P_LOOKOUT: sprW(A.B.lookout, pr.x, pr.y); frostFoot(pr, A.B.lookout.w); break;
+                case P_LOOKOUT:
+                    if (pr.ph > 0.5f) sprW(A.B.lookoutBare, pr.x, pr.y);  // (the mountains' Watchtower below the snow line: no snow on it)
+                    else sprW(A.B.lookout, pr.x, pr.y), frostFoot(pr, A.B.lookout.w);
+                    break;
                 case P_FISHRACK: sprW(A.B.fishRack, pr.x, pr.y); frostFoot(pr, A.B.fishRack.w); break;
                 case P_FIREWOOD: sprW(A.B.firewood, pr.x, pr.y); frostFoot(pr, A.B.firewood.w); break;
                 case P_SNOWTENTOLD: sprW(A.B.tentOld[0], pr.x, pr.y); frostFoot(pr, A.B.tentOld[0].w); break;  // the snow-covered one: tentOld[1] (bare) is for the other biomes
@@ -1729,27 +3251,86 @@ void Game::renderWorld(bool) {
                 } break;
                 case P_CAMPTENT: sprW(pr.ph > 0.5f ? A.B.snowTent : A.B.tentOld[1], pr.x, pr.y); break;  // the regular tent standing (ph 1) or the bare one come down (ph 0): the other biomes' camps (A.B.snowTent is the regular tent, whatever its name)
                 case P_BENCH: sprW(A.T.bench, pr.x, pr.y); break;
-                case P_PLANTER: sprW(A.T.planter, pr.x, pr.y); break;
-                case P_WELL: sprW(A.T.well, pr.x, pr.y); break;
+                case P_PLANTER: sprW(A.T.planterBox, pr.x, pr.y); drawTownAnims(A.T.planterAnim, A.T.planterBox, pr.x, pr.y); break;
+                case P_WELL: sprW(A.T.well, pr.x, pr.y); drawTownAnims(A.T.wellAnim, A.T.well, pr.x, pr.y); break;
                 // ---- desert
                 case P_CACTUS0: case P_CACTUS1: sprW(A.B.cactus[pr.kind - P_CACTUS0], pr.x, pr.y); break;
                 case P_PALM:
+                    footBack(pr, footThemeAt(pr, false), 14);
                     sprW(A.B.palm, pr.x, pr.y + 1, false, 1.f, sinf(windT * 0.9f + pr.ph) * 0.9f + windDir.x * wind * (0.5f + windGust) * 1.1f, true);  // (the palm turns on its foot, leaning downwind)
+                    footFront(pr, footThemeAt(pr, false), 14);
                     break;
-                case P_COLUMN: sprW(A.B.column, pr.x, pr.y); break;
-                case P_RUINWALL: sprW(A.B.ruinwall, pr.x, pr.y); break;
-                case P_ARCH: sprW(A.B.arch, pr.x, pr.y); break;
+                case P_COLUMN: { const int ft = footThemeAt(pr, false); footBack(pr, ft, A.B.column.w); sprW(A.B.column, pr.x, pr.y); footFront(pr, ft, A.B.column.w); } break;
+                case P_RUINWALL: { const int ft = footThemeAt(pr, false); footBack(pr, ft, A.B.ruinwall.w - 4); sprW(A.B.ruinwall, pr.x, pr.y); footFront(pr, ft, A.B.ruinwall.w - 4); } break;
+                case P_ARCH: { const int ft = footThemeAt(pr, false); footBack(pr, ft, A.B.arch.w - 6); sprW(A.B.arch, pr.x, pr.y); footFront(pr, ft, A.B.arch.w - 6); } break;
                 // ---- swamp
                 case P_DEADTREE0: case P_DEADTREE1:
+                    if (SWAMP_NEW_TREES && world.mapId == B_SWAMP) { const int ft = footThemeAt(pr, false); footBack(pr, ft, 18); sprW(A.snag[pr.kind - P_DEADTREE0][swAnimFrame(world, windT, pr.ph + pr.x * 0.013f)], pr.x, pr.y + 1); footFront(pr, ft, 18); break; }  // the swamp's dead tree is a drowned snag: its limbs and moss sway in the frames
                     {
                         const int fr = ((int)(windT * DEAD_SPRUCE_FPS + pr.ph * DEAD_SPRUCE_FRAMES / 6.2832f) % DEAD_SPRUCE_FRAMES + DEAD_SPRUCE_FRAMES) % DEAD_SPRUCE_FRAMES;
                         sprWLean(A.deadSpruce[fr], pr.x, pr.y + 1, windLean(A.deadSpruce[fr]), pr.kind == P_DEADTREE1);  // the second look is the mirror image
                     }
                     break;
-                case P_LOG: sprW(A.B.log, pr.x, pr.y); break;
-                case P_STILTHUT: sprW(A.B.stilthut, pr.x, pr.y); break;
-                case P_WITCHTREE: sprW(A.B.witchtree, pr.x, pr.y); break;
-                case P_GRAVE: sprW(A.B.grave, pr.x, pr.y); break;
+                case P_CYPRESS0: case P_CYPRESS1: case P_ELDERCYPRESS:
+                    {   // a bald cypress: the trunk stands still, only the moss swings (it is in the frames); the crown fades when the hunter walks under or behind it
+                        const bool elder = pr.kind == P_ELDERCYPRESS;
+                        const int sz = elder ? 0 : pr.kind - P_CYPRESS0, lk = elder ? 0 : cypressLook(pr.x, pr.y);
+                        const int fr = ((int)(windT * CYPRESS_FPS + pr.ph * CYPRESS_FRAMES / 6.2832f) % CYPRESS_FRAMES + CYPRESS_FRAMES) % CYPRESS_FRAMES;
+                        const Spr& cs = elder ? A.elder[fr] : A.cypress[sz][lk][fr];
+                        static std::unordered_map<int, float> cypFade;
+                        static unsigned cypGen = ~0u;
+                        if (cypGen != world.genCount) { cypFade.clear(); cypGen = world.genCount; }
+                        const int ci = (int)e.i;
+                        float tgt = 1.f;
+                        if (interior < 0 && !p.dead) {
+                            const float dx = fabsf(p.pos.x - pr.x), dy = pr.y - p.pos.y;  // dy > 0: the hunter is behind the trunk (drawn before it)
+                            const float halfW = cs.w * 0.5f * cs.sc, h = cs.ay * cs.sc;
+                            if (dx < halfW * 0.85f && dy > -2.f && dy < h * 0.95f) tgt = 0.35f;
+                        }
+                        float& f = cypFade.emplace(ci, 1.f).first->second;
+                        f += (tgt - f) * 0.14f;
+                        if (fabsf(tgt - f) < 0.01f) f = tgt;
+                        // standing in the murk the trunk's foot wears an olive ring, a thin line that breathes
+                        if (!elder && swGround(world, (int)floorf(pr.x / TS), (int)floorf(pr.y / TS)) == 3) {
+                            const int cx = (int)floorf(pr.x) - camX, cy = (int)floorf(pr.y) - camY;
+                            const float br = 0.5f + 0.5f * sinf(timeAcc * 1.4f + pr.ph);
+                            const int rx = (sz ? 9 : 13) + (int)(br * 1.5f), ry = (sz ? 3 : 4);
+                            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+                            SDL_SetRenderDrawColor(ren, 118, 134, 84, (Uint8)(70 + 40 * br));
+                            int px0 = cx + rx, py0 = cy;
+                            for (int k = 1; k <= 18; k++) {
+                                const float a = k * 6.2832f / 18.f;
+                                const int nx = cx + (int)lroundf(cosf(a) * rx), ny = cy + (int)lroundf(sinf(a) * ry);
+                                if (k & 1) SDL_RenderDrawLine(ren, px0, py0, nx, ny);  // dashed
+                                px0 = nx; py0 = ny;
+                            }
+                        }
+                        sprW(cs, pr.x, pr.y + 1, false, f);
+                    }
+                    break;
+                case P_LOG: { const int ft = footThemeAt(pr, false); footBack(pr, ft, A.B.log.w); sprW(A.B.log, pr.x, pr.y); footFront(pr, ft, A.B.log.w); } break;
+                case P_STILTHUT: { const int ft = footThemeAt(pr, false); footBack(pr, ft, 50); sprW(A.stiltA[swAnimFrame(world, windT, pr.ph + pr.x * 0.013f)], pr.x, pr.y); footFront(pr, ft, 50); } break;
+                case P_WITCHTREE: { const int ft = footThemeAt(pr, false); footBack(pr, ft, 30); sprW(A.witchA[swAnimFrame(world, windT, pr.ph + pr.x * 0.013f)], pr.x, pr.y); footFront(pr, ft, 30); } break;
+                case P_GATORDEN: sprW(A.gatorDen[swAnimFrame(world, windT, pr.ph + pr.x * 0.013f)], pr.x, pr.y); break;
+                case P_DROWNEDCHAPEL: sprW(A.chapel[swAnimFrame(world, windT, pr.ph + pr.x * 0.013f)], pr.x, pr.y); break;
+                case P_TRAPPERSHED: sprW(A.trapperShed[swAnimFrame(world, windT, pr.ph + pr.x * 0.013f)], pr.x, pr.y); break;
+                case P_WISPSTONE: sprW(A.wispStone[swAnimFrame(world, windT, pr.ph + pr.x * 0.013f)], pr.x, pr.y); break;
+                case P_GLOWCAP: sprW(A.glowCap[(int)pr.ph & (GLOWCAP_LOOKS - 1)][swAnimFrame(world, windT, pr.x * 0.37f + pr.y * 0.11f)], pr.x, pr.y); break;
+                case P_PUNT: sprW(A.punt[swAnimFrame(world, windT, pr.ph)], pr.x, pr.y); break;  // (it rides the water: the frames pitch it and bob it)
+                case P_GRAVE:
+                    {   // a swamp's stones are mossy and damp: a green-grey cast (the same slider as the grass tint)
+                        const bool moss = world.mapId == B_SWAMP && world.tune.swampGrass >= 0.02f && A.B.grave.t;
+                        if (moss) {
+                            const float k = clampf(world.tune.swampGrass, 0.f, 1.f);
+                            SDL_SetTextureColorMod(A.B.grave.t, (Uint8)(255.f - 58.f * k), (Uint8)(255.f - 22.f * k), (Uint8)(255.f - 70.f * k));
+                        }
+                        const int ft = footThemeAt(pr, false);
+                        footBack(pr, ft, A.B.grave.w);
+                        sprW(A.B.grave, pr.x, pr.y);
+                        footFront(pr, ft, A.B.grave.w);
+                        if (moss) SDL_SetTextureColorMod(A.B.grave.t, 255, 255, 255);
+                    }
+                    break;
                 // ---- snow
                 case P_SNOWPINE:
                     {
@@ -1777,7 +3358,10 @@ void Game::renderWorld(bool) {
                     }
                     break;
                 case P_CRYSTAL: {
+                    const int ft = footOn ? (int)fd::FT_CRYSTAL : -1;
+                    footBack(pr, ft, A.B.crystal.w);
                     sprW(A.B.crystal, pr.x, pr.y);
+                    footFront(pr, ft, A.B.crystal.w);
                     float tw = fmodf(timeAcc * 1.1f + pr.ph, 2.6f);
                     if (tw < 0.2f) fillRect((int)pr.x - camX + 1, (int)pr.y - camY - 18, 1, 3, RGBA(255, 255, 255, 230));
                     break;
@@ -1802,20 +3386,20 @@ void Game::renderWorld(bool) {
                 case P_MINECART: sprW(A.D.cart, pr.x, pr.y); break;
                 case P_TORCH: sprW(A.D.torch[((int)(timeAcc * 8.f + pr.ph * 3.f)) % 3], pr.x, pr.y); break;
                 case P_CAVECRYSTAL: sprW(A.D.crystalViolet[(int)pr.ph % 3], pr.x, pr.y); break;
-                case P_ICECRYSTAL: sprW(A.D.crystalIce[(int)pr.ph % 3], pr.x, pr.y); break;
-                case P_STATUE: sprW(A.D.statue[(int)pr.ph % 3], pr.x, pr.y); break;
-                case P_PILLAR: sprW(A.D.pillar, pr.x, pr.y); break;
-                case P_STAIRS: sprW(A.D.stairs[(int)pr.ph & 1], pr.x, pr.y); break;
-                case P_EXIT: sprW(A.D.exitDoor[(int)pr.ph & 1], pr.x, pr.y); break;
-                case P_BOSSDOOR: sprW(A.D.bossDoor[pr.ph > 0.5f ? 1 : 0], pr.x, pr.y); break;
+                case P_ICECRYSTAL: { const RuinSet* u = ruinSet(); sprW(u ? u->crystal[(int)pr.ph % 3] : A.D.crystalIce[(int)pr.ph % 3], pr.x, pr.y); break; }
+                case P_STATUE: { const RuinSet* u = ruinSet(); sprW(u ? u->statue[(int)pr.ph % 3] : A.D.statue[(int)pr.ph % 3], pr.x, pr.y); break; }
+                case P_PILLAR: { const RuinSet* u = ruinSet(); sprW(u ? u->pillar : A.D.pillar, pr.x, pr.y); break; }
+                case P_STAIRS: { const RuinSet* u = ruinSet(); sprW(u ? u->stairs[(int)pr.ph & 1] : A.D.stairs[(int)pr.ph & 1], pr.x, pr.y); break; }
+                case P_EXIT: { const RuinSet* u = ruinSet(); sprW(u ? u->exitDoor : A.D.exitDoor[(int)pr.ph & 1], pr.x, pr.y); break; }
+                case P_BOSSDOOR: { const RuinSet* u = ruinSet(); sprW(u ? u->bossDoor[pr.ph > 0.5f ? 1 : 0] : A.D.bossDoor[pr.ph > 0.5f ? 1 : 0], pr.x, pr.y); break; }
                 case P_EQUIP: sprW(A.D.equip[(int)pr.ph & 3], pr.x, pr.y); break;
                 case P_DEBRIS: sprW(A.D.debris[(int)pr.ph % 3], pr.x, pr.y); break;
-                case P_SARCO: sprW(A.D.sarco, pr.x, pr.y); break;
-                case P_THRONE: sprW(A.D.throne, pr.x, pr.y); break;
-                case P_BRAZIER: sprW(A.D.brazier[((int)(timeAcc * 8.f + pr.ph * 2.f)) % 3], pr.x, pr.y); break;
+                case P_SARCO: { const RuinSet* u = ruinSet(); sprW(u ? u->sarco : A.D.sarco, pr.x, pr.y); break; }
+                case P_THRONE: { const RuinSet* u = ruinSet(); sprW(u ? u->throne : A.D.throne, pr.x, pr.y); break; }
+                case P_BRAZIER: { const RuinSet* u = ruinSet(); const int bf = ((int)(timeAcc * 8.f + pr.ph * 2.f)) % 3; sprW(u ? u->brazier[bf] : A.D.brazier[bf], pr.x, pr.y); break; }
                 case P_BONES: sprW(A.D.bones[(int)pr.ph & 1], pr.x, pr.y); break;
-                case P_BANNER: sprW(A.D.banner, pr.x, pr.y); break;
-                case P_ICICLE: sprW(A.D.icicles, pr.x, pr.y); break;
+                case P_BANNER: { const RuinSet* u = ruinSet(); sprW(u ? u->banner : A.D.banner, pr.x, pr.y); break; }
+                case P_ICICLE: { const RuinSet* u = ruinSet(); sprW(u ? u->stalac : A.D.icicles, pr.x, pr.y); break; }
             }
             camX = camSave;
         } else if (e.t == 9) {
@@ -1840,7 +3424,7 @@ void Game::renderWorld(bool) {
             sprWG(A.T.npc[n.kind][((int)(timeAcc * 1.5f + e.i)) & 1], n.pos.x, n.pos.y, p.pos.x < n.pos.x, 0.75f);
         } else if (e.t == 12) {
             const Villager& v = villagers[e.i];
-            sprWG(A.T.villager[v.look % 5][v.moving ? ((int)(v.animT * 8.f)) & 3 : 0], v.pos.x, v.pos.y, v.faceLeft, 0.75f);
+            sprWG(A.T.villager[v.look % 5][std::max(0, std::min(WALK_VIEWS - 1, v.view))][v.moving ? ((int)(v.animT * 8.f)) & 3 : 4], v.pos.x, v.pos.y, v.faceLeft, 0.75f);  // (frame 4: standing)
         } else if (e.t == 4) {
             sprWG(A.quester[elderMoving ? ((int)(elderAnimT * 5.f)) & 1 : ((int)(timeAcc * 1.3f)) & 1], world.questGiver.x, world.questGiver.y,
                   elderMoving ? elderFaceLeft : p.pos.x < world.questGiver.x, 0.75f);
@@ -1947,6 +3531,8 @@ void Game::renderWorld(bool) {
                 mirror = false;
                 hop = 0.f;  // (the leap of a frog and the rise of a gator's walk are in the pictures)
             }
+            if (a.boss > 0 && a.bossAct == BP_EXEC && a.bossMove == BM_AMBUSH)  // the burst out of the water: a rise and a fall over the whole execute step
+                hop = sinf(3.14159f * std::max(0.f, std::min(1.f, 1.f - a.bossT / BMOVE[BM_AMBUSH].exec))) * 30.f;
             if (rich) {
                 const AnimalClips* ac = animalClips(a.kind);
                 const int st = std::max(0, std::min((int)AN_COUNT - 1, a.anim.state));
@@ -1955,8 +3541,7 @@ void Game::renderWorld(bool) {
                 hop = (D.flags & BH_FLIES) ? a.air : 0.f;  // flyers keep their height; the wing beat is in the sprite
             }
             const Spr& s = *sp;
-            if (a.tier == TR_LEGENDARY && !a.dead) {  // golden pulse so a legendary is easy to spot
-                float pulse = 0.35f + 0.2f * sinf(timeAcc * 3.f);
+            if (a.tier == TR_LEGENDARY && !a.dead && !a.boss) {  // golden pulse so a legendary is easy to spot
                 if (((int)(timeAcc * 6) + e.i) % 5 == 0)
                     fillRect((int)a.pos.x - camX + (int)(sinf(timeAcc * 5 + e.i) * 9), (int)a.pos.y - camY - (int)(a.bodyH * 2 + 4 + 5 * sinf(timeAcc * 7)), 2, 2, TIER[3].col);
             }
@@ -1966,18 +3551,95 @@ void Game::renderWorld(bool) {
                 if (ph == 0) fillRect(gx, gy, 1, 3, TIER[2].col), fillRect(gx - 1, gy + 1, 3, 1, TIER[2].col);  // a little cross glint
                 else if (ph == 1) fillRect(gx, gy + 1, 1, 1, TIER[2].col);
             }
+            // an alligator in the murk lies low: only the eyes and the ridge of the back above the water, ringed; it surfaces (and splashes) when it hunts or is hurt
+            float lurk = 0.f;
+            if (a.kind == A_GATOR && !a.boss && !a.dead && world.tune.swampLurk > 0.01f && world.mapId == B_SWAMP) {
+                const int gt = swGround(world, (int)floorf(a.pos.x / TS), (int)floorf(a.pos.y / TS));
+                const bool still = a.st != AS_CHASE && a.st != AS_FLEE && a.flash <= 0.f && a.hpShow <= 0.f;
+                const float tgtSub = (gt == 3 && still) ? 1.f : 0.f;
+                if (a.sub > 0.5f && tgtSub < 0.5f) {  // up it comes: a splash of olive water and three rings
+                    for (int k = 0; k < 12; k++)
+                        parts.push_back({a.pos.x + brng.range(-8, 8), a.pos.y + brng.range(-3, 2), brng.range(0, 3), brng.range(-34, 34), brng.range(-14, 10), brng.range(40, 90), 0.7f, 0.7f, k % 3 ? HEX(0x8a9a5c) : HEX(0xc6cf9a), k % 4 == 0 ? 2 : 1, true});
+                    for (int k = 0; k < 3; k++) ripples.push_back({a.pos.x, a.pos.y, -0.2f * k, 0.9f});
+                }
+                a.sub += (tgtSub - a.sub) * 0.1f;
+                if (fabsf(tgtSub - a.sub) < 0.01f) a.sub = tgtSub;
+                lurk = a.sub * world.tune.swampLurk;
+            }
+            if (a.boss > 0 && !a.dead) lurk = a.sub;  // the boss is under the water only in its own dive (game_boss.cpp): a.sub is set there
             const bool shaded = shadeBegin(s, a.pos.x, a.pos.y, 0.75f);  // sampled on the ground, not up in the air
-            sprW(s, a.pos.x, a.pos.y - hop, mirror);
+            if (lurk > 0.02f) {
+                const int cx = (int)floorf(a.pos.x) - camX, cy = (int)floorf(a.pos.y) - camY;
+                const float top = s.ay * s.sc;                       // from the foot up to the top of the sprite
+                const float sinkPx = a.boss > 0 ? 30.f : 7.f;  // (the boss is tall: sunk, only its plates, crown and eyes stay above the water)
+                const int water = cy + 2 - (int)lroundf(sinkPx * lurk);  // the waterline climbs up the body as it sinks (the gator's body is about 12 px high: sunk, only the top 6 px stay dry)
+                const SDL_Rect clip{cx - (int)(s.w * s.sc), cy - (int)(top) - 4, (int)(s.w * s.sc) * 2, std::max(1, water - (cy - (int)(top) - 4))};  // (everything above the waterline)
+                if (a.boss > 0) {  // the sunk body: a long dark shape under the surface, murky at its edges
+                    const int hw = (int)(s.w * s.sc * 0.36f);
+                    for (int yy = -9; yy <= 9; yy++) {
+                        const int w = (int)(hw * sqrtf(std::max(0.f, 1.f - (yy * yy) / 90.f)));
+                        fillRect(cx - w, cy - 4 + yy, w * 2, 1, RGBA(16, 30, 22, (int)(110.f * lurk)));
+                    }
+                }
+                SDL_RenderSetClipRect(ren, &clip);
+                SDL_SetTextureColorMod(s.t, (Uint8)(255 - 70 * lurk), (Uint8)(255 - 40 * lurk), (Uint8)(255 - 80 * lurk));  // algae-dark with the water on it
+                sprW(s, a.pos.x, a.pos.y - hop, mirror);
+                SDL_SetTextureColorMod(s.t, 255, 255, 255);
+                SDL_RenderSetClipRect(ren, nullptr);
+                if (a.boss > 0 && lurk > 0.5f && (a.face8 == F_E || a.face8 == F_W)) {  // the eyes burn on the surface: a halo that breathes, a bright core
+                    const int sg = a.face8 == F_W ? -1 : 1;
+                    const int ex = cx + sg * 39, ey = cy - 32;
+                    const float pl = 0.5f + 0.5f * sinf(timeAcc * 5.f);
+                    fillRect(ex - 4, ey - 3, 9, 7, RGBA(255, 160, 30, (int)((26 + 30 * pl) * lurk)));
+                    fillRect(ex - 2, ey - 2, 5, 4, RGBA(255, 190, 60, (int)((70 + 50 * pl) * lurk)));
+                    fillRect(ex - 1, ey - 1, 2, 2, RGBA(255, 238, 160, 235));
+                }
+                // the ring round the body and a thin lit line on the water at its edge
+                const int rx = (int)(s.w * s.sc * 0.42f), ry = 3 + (int)(lurk * 1.5f);
+                SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+                const float br = 0.5f + 0.5f * sinf(timeAcc * 1.7f + e.i);
+                SDL_SetRenderDrawColor(ren, 150, 168, 104, (Uint8)((60 + 45 * br) * lurk));
+                int px0 = cx + rx, py0 = water;
+                for (int k = 1; k <= 24; k++) {
+                    const float ang = k * 6.2832f / 24.f;
+                    const int nx = cx + (int)lroundf(cosf(ang) * rx), ny = water + (int)lroundf(sinf(ang) * ry);
+                    if (k & 1) SDL_RenderDrawLine(ren, px0, py0, nx, ny);
+                    px0 = nx; py0 = ny;
+                }
+            } else
+                sprW(s, a.pos.x, a.pos.y - hop, mirror);
             if (shaded) shadeEnd(s);
             if (a.flash > 0) {
                 Spr f = s;
                 f.t = s.flash;
                 sprW(f, a.pos.x, a.pos.y - hop, mirror, a.flash / 0.16f * 0.85f);
             }
+            if (a.boss && a.bossEnr && !a.dead) {  // enraged: a slow red pulse over the whole body
+                Spr f = s;
+                f.t = s.flash;
+                SDL_SetTextureColorMod(s.flash, 255, 70, 40);
+                sprW(f, a.pos.x, a.pos.y - hop, mirror, 0.10f + 0.12f * (0.5f + 0.5f * sinf(timeAcc * 6.f)));
+                SDL_SetTextureColorMod(s.flash, 255, 255, 255);
+            }
+            if (a.boss > 0 && a.bossAct == BP_EXEC && a.bossMove == BM_AMBUSH && !a.dead) {  // the water thrown up by the burst: a column that shoots up and falls apart
+                const float el = BMOVE[BM_AMBUSH].exec - a.bossT;
+                if (el < 0.4f) {
+                    const int ccx = (int)a.pos.x - camX, ccy = (int)a.pos.y - camY;
+                    const float up = std::min(1.f, el / 0.1f), fade = 1.f - el / 0.4f;
+                    const int Hc = (int)(58.f * up), W0 = (int)(46.f * (1.f - 0.4f * el / 0.4f));
+                    for (int i = 0; i < Hc; i++) {
+                        const float t = (float)i / std::max(1, Hc);
+                        const int w = (int)(W0 * (1.f - t * 0.75f) * (0.85f + 0.15f * sinf(timeAcc * 50.f + i * 0.7f)));
+                        fillRect(ccx - w / 2, ccy - 4 - i, w, 1, RGBA(214, 228, 190, (int)(120.f * fade * (1.f - t * 0.6f))));
+                        fillRect(ccx - w / 2, ccy - 4 - i, 2, 1, RGBA(244, 250, 232, (int)(200.f * fade)));
+                        fillRect(ccx + w / 2 - 2, ccy - 4 - i, 2, 1, RGBA(244, 250, 232, (int)(200.f * fade)));
+                    }
+                }
+            }
             if (a.st == AS_REST && !a.dead && ((int)(timeAcc * 1.5f) & 1))
                 text((int)a.pos.x - camX + 4, (int)a.pos.y - camY - (int)(a.bodyH * 2 + 6), "Z", C_DIM, 1, true);
             drawAnimalStatus(a, s, a.pos.y - hop, mirror);  // stun: circling stars. fear: a shiver and sweat. poison: a green pulse and bubbles (game_status_fx.cpp)
-            if (a.hpShow > 0 && !a.dead) {
+            if (a.hpShow > 0 && !a.dead && !a.boss) {  // (a boss has its own bar and name at the top of the screen)
                 int bx = (int)a.pos.x - camX - 9, by = (int)a.pos.y - camY - (int)(a.bodyH * 2 + D.hpBarY + a.air);
                 bar(bx, by, 18, 2, (float)a.hp / a.maxhp, HEX(0xd8443f), HEX(0x3a1a18));
                 if (a.tier > 0) textC((int)a.pos.x - camX, by - 7, animalName(a.kind, a.tier), TIER[a.tier].col, 1, true);
@@ -2002,14 +3664,16 @@ void Game::renderWorld(bool) {
     // rings spreading over the water (a diving seal): a flattened circle that widens and fades
     for (const Ripple& r : ripples) {
         if (r.t <= 0.f) continue;
-        const float k = r.t / r.max, rad = 6.f + 20.f * k;
-        const u32 c = RGBA(70, 140, 200, (int)(235.f * (1.f - k)));  // a blue ring on the ice, fading as it spreads
-        for (int i = 0; i < 32; i++) {
-            const float ang = i * 6.2832f / 32.f;
+        const float k = r.t / r.max, rad = (6.f + 20.f * k) * r.scale;
+        const int np = 32 * std::max(1, (int)(r.scale + 0.5f));  // (a wide ring needs more points to stay a ring)
+        const bool murky = r.murk || world.tileAt(r.x, r.y) == T_MURK;  // the swamp's water is green-brown: its rings are pale olive, not clear blue
+        const u32 c = murky ? RGBA(176, 196, 140, (int)(200.f * (1.f - k))) : RGBA(70, 140, 200, (int)(235.f * (1.f - k)));  // a blue ring on the ice, fading as it spreads
+        for (int i = 0; i < np; i++) {
+            const float ang = i * 6.2832f / np;
             fillRect((int)(r.x + cosf(ang) * rad - camX), (int)(r.y + sinf(ang) * rad * 0.5f - camY), 1, 1, c);
-        for (int i = 0; i < 32; i += 2) {  // (a lighter inner edge, so it reads as a wave)
-            const float ang = i * 6.2832f / 32.f;
-            fillRect((int)(r.x + cosf(ang) * (rad - 1.f) - camX), (int)(r.y + sinf(ang) * (rad - 1.f) * 0.5f - camY), 1, 1, RGBA(232, 246, 255, (int)(170.f * (1.f - k))));
+        for (int i = 0; i < np; i += 2) {  // (a lighter inner edge, so it reads as a wave)
+            const float ang = i * 6.2832f / np;
+            fillRect((int)(r.x + cosf(ang) * (rad - 1.f) - camX), (int)(r.y + sinf(ang) * (rad - 1.f) * 0.5f - camY), 1, 1, murky ? RGBA(222, 232, 190, (int)(130.f * (1.f - k))) : RGBA(232, 246, 255, (int)(170.f * (1.f - k))));
         }
         }
     }
@@ -2038,10 +3702,13 @@ void Game::renderWorld(bool) {
         fillRect((int)(q.x - camX), (int)(q.y - q.z - camY), q.size, q.size, withA(q.col, (int)(225 * f)));
     }
 
+    drawSwampBats();  // (before the darkness, so the lamps and glowing things light them)
+    drawForestCrowns();  // the sun's coins, faint, on the home forest's crowns (also before the darkness)
     // ---- lighting: darkness with pools of light, dusk and dawn colour, glows, lightning (game_light.cpp; the delves have their own darkness)
     if (delve >= 0) drawDelveDark();
     else drawLighting(night);
     if (interior < 0 && delve < 0) drawBiomeFx();
+    drawForestAir();  // the home forest's mist, shafts of light and canopy vignette
     float night2 = delve >= 0 ? 1.f : (p.nightT > 0 ? night * 0.3f : night);
     // fireflies at night / pollen by day
     // (none in the desert or the snow: it is too dry / too cold for them)
@@ -2055,6 +3722,34 @@ void Game::renderWorld(bool) {
             fillRect((int)f.x, (int)f.y, 1, 1, RGBA(255, 255, 200, (int)(255 * b)));
         } else if (night2 < 0.15f && f.ph < 2.2f && flyW > 0.5f) {
             fillRect((int)f.x, (int)f.y, 1, 1, RGBA(255, 255, 255, 120));
+        }
+    }
+    // the Wisp Glade (swamp): its toadstools glow and a few wisps drift round the stone, shying from the hunter. Drawn after the darkness, additive, so they shine at night
+    // and are only a faint shimmer by day
+    if (world.gladeX >= 0.f && interior < 0 && delve < 0 && bw[B_SWAMP] > 0.5f) {
+        const float gk = 0.3f + 0.7f * night2;
+        if (fabsf(world.gladeX - (camX + LW * 0.5f)) < LW * 0.5f + 80.f && fabsf(world.gladeY - (camY + LH * 0.5f)) < LH * 0.5f + 80.f) {
+            for (const Lantern& gc : world.glowCaps)
+                sprW(A.glowWisp, gc.x, gc.y, false, gk * (0.7f + 0.3f * sinf(timeAcc * 1.7f + gc.x * 0.37f)));
+            sprW(A.glowWisp, world.gladeX, world.gladeY + 6.f - 12.f * SW_STONE_K, false, gk * 0.9f * (0.75f + 0.25f * sinf(timeAcc * 1.1f)));  // the rune on the stone
+            for (int w = 0; w < 7; w++) {
+                auto at = [&](float t, float& wx, float& wy) {
+                    const float ang = t * (0.35f + 0.07f * w) + w * 0.9f, rad = (34.f + 26.f * sinf(t * 0.37f + w * 1.7f)) * (0.55f + 0.45f * SW_STONE_K);
+                    wx = world.gladeX + cosf(ang) * rad * 1.35f;
+                    wy = world.gladeY + 6.f - 20.f * SW_STONE_K + sinf(ang * 0.8f) * rad * 0.7f - 10.f * (0.55f + 0.45f * SW_STONE_K) * sinf(t * 0.9f + w);
+                    const float dx = wx - p.pos.x, dy = wy - (p.pos.y - 6.f), d = hypotf(dx, dy);
+                    if (d < 60.f && d > 0.01f) { wx += dx / d * (60.f - d) * 0.9f; wy += dy / d * (60.f - d) * 0.9f; }  // they shy away from the hunter
+                };
+                float x, y;
+                for (int k = 4; k >= 1; k--) {  // the trail: fading dots over the last half second
+                    at(timeAcc - 0.1f * k, x, y);
+                    fillRect((int)x - camX, (int)y - camY, 1, 1, RGBA(160, 245, 225, (int)(110.f * gk * (1.f - k / 5.f))));
+                }
+                at(timeAcc, x, y);
+                const float pul = 0.7f + 0.3f * sinf(timeAcc * 2.3f + w * 2.f);
+                sprW(A.glowWisp, x, y, false, gk * pul);
+                fillRect((int)x - camX - 1, (int)y - camY - 1, 2, 2, RGBA(235, 255, 248, (int)(255.f * std::min(1.f, gk * 1.1f))));
+            }
         }
     }
     drawCompanion();

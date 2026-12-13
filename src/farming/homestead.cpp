@@ -259,7 +259,7 @@ bool Game::hsEnter() {
 
 bool Game::hsLeave() {
     if (!inHomestead()) return false;
-    if (!travelTo(B_HOME, COX + 33, COY + 33)) return false;
+    if (!travelTo(B_HOME, COX + TOWN_PORTAL_TX, COY + TOWN_PORTAL_TY)) return false;   // the path in front of the portal in the town's portal garden
     travelFade = 0;
     portalFx = 1.4f;
     return true;

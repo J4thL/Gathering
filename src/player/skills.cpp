@@ -64,20 +64,46 @@ void Game::skillLoadLine(std::istringstream& ss) {
 void Game::drawSkillsTab(int X, int Y, int W, int H) {
     const int rowH = 8, x0 = X + 8, cy = Y + 38;
     int hover = -1;
-    for (int k = 0; k < SK_COUNT; k++) {
-        const int y = cy + k * rowH;
+    // skills you have started come first (highest level on top), the ones you have not touched yet follow, dimmed, under a small heading
+    auto started = [&](int k) { return p.sk.level(k) > 1 || p.sk.s[k].xp > 0; };
+    std::vector<int> order;
+    for (int k = 0; k < SK_COUNT; k++)
+        if (started(k)) order.push_back(k);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return p.sk.level(a) > p.sk.level(b); });
+    const size_t nStarted = order.size();
+    for (int k = 0; k < SK_COUNT; k++)
+        if (!started(k)) order.push_back(k);
+    // each group of skills has its own bar colour, so the list reads at a glance
+    auto groupCol = [](const char* g) -> u32 {
+        const std::string s(g);
+        return s == "GATHERING" ? HEX(0x5aa84a) : s == "SURVIVAL" ? HEX(0xd8843f) : s == "CRAFTING" ? HEX(0xc8a03a) : HEX(0xd8504a);
+    };
+    int y = cy;
+    for (size_t d = 0; d < order.size(); d++) {
+        const int k = order[d];
+        if (d == nStarted && nStarted > 0) {  // heading between the two lists
+            text(x0, y + 1, "NOT STARTED YET", C_DIM, 1, false);
+            fillRect(x0 + 80, y + 4, W - 16 - 80 - 8, 1, HEX(0xc2b088));
+            y += rowH + 2;
+        }
+        const bool on = started(k);
         const int lv = p.sk.level(k);
         if (skillSel < 0 && inRect(x0, y, W - 16, rowH)) hover = k;
         if (hover == k) fillRect(x0 - 2, y - 1, W - 12, rowH, skinFill(HEX(0x3f3220)));
-        text(x0, y, SKILL[k].name, lv > 1 || p.sk.s[k].xp > 0 ? C_GOLD : HEX(0xa89060));
-        const std::string lvs = "LV " + S(lv);
-        text(x0 + 82, y, lvs, C_TEXT);
+        else if (p.sk.pending(k) > 0) fillRect(x0 - 2, y - 1, W - 12, rowH, RGBA(200, 160, 40, 40));  // a perk is waiting: the row glows softly
+        const u32 gc = groupCol(SKILL[k].group);
+        fillRect(x0 - 5, y + 1, 2, 6, on ? gc : HEX(0xc2b088));
+        text(x0, y, SKILL[k].name, on ? C_GOLD : HEX(0xa89060));
+        text(x0 + 82, y, "LV " + S(lv), on ? C_TEXT : C_DIM);
         if (p.sk.pending(k) > 0) text(x0 + 70, y, "!", C_GOLD);  // a perk waits for a choice
         const int bx = x0 + 112, bw = 120;
         const float f = lv >= MAX_LEVEL ? 1.f : (float)p.sk.s[k].into() / (float)std::max<int64_t>(1, xpForLevel(lv));
-        bar(bx, y + 1, bw, 5, f, HEX(0x4aa3d8));
-        const std::string xs = lv >= MAX_LEVEL ? std::string("MAX") : S((int)p.sk.s[k].into()) + "/" + S((int)xpForLevel(lv));
-        text(bx + bw + 6, y, xs, C_DIM, 1, false);
+        bar(bx, y + 1, bw, 5, f, lv >= MAX_LEVEL ? C_GOLD : on ? gc : HEX(0x4aa3d8));
+        if (on) {  // (a skill you have not started shows no "0/5": the empty bar says it)
+            const std::string xs = lv >= MAX_LEVEL ? std::string("MAX") : S((int)p.sk.s[k].into()) + "/" + S((int)xpForLevel(lv));
+            text(bx + bw + 6, y, xs, C_DIM, 1, false);
+        }
+        y += rowH;
     }
     if (hover >= 0 && in.uiClick) {  // click a skill: its perk choices open
         in.uiClick = false;
@@ -85,7 +111,7 @@ void Game::drawSkillsTab(int X, int Y, int W, int H) {
         skillSel = hover;
         audio.play(S_CLICK, 0.5f);
     }
-    std::string foot = std::string("RANK ") + RANK_NAME[p.sk.rank()] + " " + S(p.sk.totalLevels()) + "   CLICK A SKILL FOR PERKS   TAB BACK";
+    std::string foot = std::string("RANK ") + RANK_NAME[p.sk.rank()] + " " + S(p.sk.totalLevels()) + "   ! = A PERK TO PICK   CLICK A SKILL   TAB BACK";
     if (hover >= 0) {
         const int lv = p.sk.level(hover), nm = nextMilestone(lv);
         const int pct = (int)lroundf(skillBonusAt(hover, lv) * 100.f);

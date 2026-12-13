@@ -55,6 +55,7 @@ struct PropCtx {
     const Assets& A;
     const Prop& pr;
     float timeAcc;
+    bool swamp = false;  // the prop stands in the swamp (its dead trees are drowned snags there)
     int frame(float fps, int n) const { return ((int)(timeAcc * fps + pr.ph * n / 6.2832f) % n + n) % n; }
 };
 struct HomeCtx {
@@ -137,11 +138,19 @@ inline const std::vector<PropShadow>& propShadowTable() {
         pTrunk(P_PINE, SPR_P(c.A.pine[c.frame(PINE_FPS, PINE_FRAMES)]), 1.f, 0.10f, 0.045f, 4.f, 2.f),
         pTrunk(P_SNOWPINE, SPR_P(c.A.snowSpruce[c.frame(SNOW_SPRUCE_FPS, SNOW_SPRUCE_FRAMES)]), 1.f, 0.10f, 0.045f, 4.f, 2.f),
         // the dead spruces cast a plain standing shadow: the trunk-oval shadow of the live trees came out as a black silhouette over the thin dead tree itself
-        pStanding(P_DEADTREE0, SPR_P(c.A.deadSpruce[c.frame(DEAD_SPRUCE_FPS, DEAD_SPRUCE_FRAMES)]), 0.8f),
-        pStanding(P_DEADTREE1, SPR_P(c.A.deadSpruce[c.frame(DEAD_SPRUCE_FPS, DEAD_SPRUCE_FRAMES)]), 0.8f),
+        pStanding(P_DEADTREE0, SPR_P(c.swamp ? c.A.snag[0][c.frame(SW_FPS, SW_FRAMES)] : c.A.deadSpruce[c.frame(DEAD_SPRUCE_FPS, DEAD_SPRUCE_FRAMES)]), 0.8f),
+        pStanding(P_DEADTREE1, SPR_P(c.swamp ? c.A.snag[1][c.frame(SW_FPS, SW_FRAMES)] : c.A.deadSpruce[c.frame(DEAD_SPRUCE_FPS, DEAD_SPRUCE_FRAMES)]), 0.8f),
         pStanding(P_BARETREE, SPR_P(snowBirchLeafy(c.pr.x, c.pr.y) ? c.A.B.leafyBirch[c.frame(LEAFY_BIRCH_FPS, LEAFY_BIRCH_FRAMES)] : snowBirchAt(c.pr.x, c.pr.y) ? c.A.snowBirch[c.frame(SNOW_BIRCH_FPS, SNOW_BIRCH_FRAMES)] : c.A.deadSpruce[c.frame(DEAD_SPRUCE_FPS, DEAD_SPRUCE_FRAMES)]), 0.8f),
         pStanding(P_PALM, SPR_P(c.A.B.palm), 0.95f, 1.f, 0.f),  // palms sway a little; the shadow stands still, which at 1 degree nobody sees
-        pStanding(P_WITCHTREE, SPR_P(c.A.B.witchtree), 0.9f, 1.f, -1.f),
+        pStanding(P_ELDERCYPRESS, SPR_P(c.A.elder[c.frame(CYPRESS_FPS, CYPRESS_FRAMES)]), 1.0f),
+        pStanding(P_GATORDEN, SPR_P(c.A.gatorDen[c.frame(SW_FPS, SW_FRAMES)]), 0.35f),
+        pStanding(P_DROWNEDCHAPEL, SPR_P(c.A.chapel[c.frame(SW_FPS, SW_FRAMES)]), 0.9f),
+        pStanding(P_TRAPPERSHED, SPR_P(c.A.trapperShed[c.frame(SW_FPS, SW_FRAMES)]), 0.7f),
+        pStanding(P_WISPSTONE, SPR_P(c.A.wispStone[c.frame(SW_FPS, SW_FRAMES)]), 0.8f),
+        pStanding(P_GLOWCAP, SPR_P(c.A.glowCap[0][0]), 0.3f),
+        pStanding(P_CYPRESS0, SPR_P(c.A.cypress[0][cypressLook(c.pr.x, c.pr.y)][c.frame(CYPRESS_FPS, CYPRESS_FRAMES)]), 0.8f),
+        pStanding(P_CYPRESS1, SPR_P(c.A.cypress[1][cypressLook(c.pr.x, c.pr.y)][c.frame(CYPRESS_FPS, CYPRESS_FRAMES)]), 0.8f),
+        pStanding(P_WITCHTREE, SPR_P(c.A.witchA[c.frame(SW_FPS, SW_FRAMES)]), 0.9f, 1.f, -1.f),
 
         // rocks: cast from the whole bottom edge. Which picture (tiny / small / large, which look) depends on the prop.
         pCols(P_ROCK0, SPR_P(c.A.rockTiny[0][rockLookOf(c.pr)]), 0.9f, 0.9f, -1.f),
@@ -162,7 +171,7 @@ inline const std::vector<PropShadow>& propShadowTable() {
 
         // huts, ruins and the things people leave standing about
         pWide(P_HUT, SPR_P(c.A.hut)),
-        pWide(P_STILTHUT, SPR_P(c.A.B.stilthut)),
+        pWide(P_STILTHUT, SPR_P(c.A.stiltA[c.frame(SW_FPS, SW_FRAMES)])),
         pWide(P_ICEHUT, SPR_P(c.A.B.icehut)),
         pCols(P_FROSTGATE, SPR_P(c.A.D.frostGate), 0.85f, 0.45f, 95.f),  // the Frozen Fortress: its mound has a ragged bottom edge, so it is cast column by column
         pWide(P_RUINWALL, SPR_P(c.A.B.ruinwall)),
@@ -180,8 +189,13 @@ inline const std::vector<PropShadow>& propShadowTable() {
         pStanding(P_BARREL, SPR_P(c.A.barrel), 0.8f),
         pStanding(P_SIGN, SPR_P(c.A.sign), 0.7f),
         pStanding(P_LAMP, SPR_P(c.A.T.lamp), 0.85f),
+        pWide(P_TPROP, SPR_P(c.A.T.tprop[tpIndex(c.pr.ph)]), 0.8f, 0.8f),     // the market stalls, the cart, the stacks and the trough
+        pStanding(P_TPOLE, SPR_P(c.A.T.tprop[tpIndex(c.pr.ph)]), 0.85f),     // the notice board and the flagpole
         pStanding(P_SNOWLAMP, SPR_P(c.A.B.snowLamp), 0.85f),
         pStanding(P_SNOWSIGN, SPR_P(c.A.B.snowSign[0]), 0.7f),
+        pStanding(P_MTSIGN, SPR_P(c.A.B.mtSign[0]), 0.7f),
+        pStanding(P_MTCAIRN, SPR_P(c.A.B.mtCairn[0]), 0.7f),
+        pStanding(P_MTSUMMIT, SPR_P(c.A.B.mtSummit[0]), 0.7f),
         pStanding(P_SNOWMAN, SPR_P(c.A.B.snowman[0]), 0.85f),
         pWide(P_SNOWTENT, SPR_P(c.A.B.snowTent)),
         pWide(P_SNOWTENTOLD, SPR_P(c.A.B.tentOld[0])),

@@ -253,14 +253,35 @@ void Game::drawHsHud() {
         bar(18, 49, 42, 6, hs.can / CAN_CAPACITY, HEX(0x4a90d8));
     }
     if (bm.on) {
-        const u32 col = bm.demolish ? C_RED : C_GOLD;
-        panel(LW / 2 - 150, LH - 34, 300, 30, HEX(0x33241a));
-        if (bm.demolish) text(LW / 2 - 144, LH - 30, "DEMOLISH - CLICK A PIECE (60% BACK)", col);
-        else {
+        // the build bar: what you are placing, whether it can go here (a tick or a cross), its footprint and cost, and the keys
+        const int w = 344, x0 = LW / 2 - w / 2, y0 = LH - 42;
+        panel(x0, y0, w, 38, HEX(0x33241a));
+        if (bm.demolish) {
+            text(x0 + 8, y0 + 6, "DEMOLISH", C_RED);
+            text(x0 + 56, y0 + 6, "CLICK A PIECE - YOU GET 60% OF IT BACK", C_TEXT, 1, false);
+        } else {
+            static const char* const TICK[5] = {".....", "....#", "#..#.", ".##..", "..#.."}, *const CROSS[5] = {"#...#", ".#.#.", "..#..", ".#.#.", "#...#"};
             const HPieceDef& D = HPDEF[bm.kind];
-            text(LW / 2 - 144, LH - 30, std::string(D.name) + "  " + S((bm.rot & 1) ? D.h : D.w) + "X" + S((bm.rot & 1) ? D.w : D.h), col);
-            if (!bm.valid && !bm.why.empty()) text(LW / 2 - 144, LH - 22, bm.why, C_RED);
+            const int fw = std::min((bm.rot & 1) ? D.h : D.w, 6), fh = std::min((bm.rot & 1) ? D.w : D.h, 6);
+            const u32 sc = bm.valid ? C_GREEN : C_RED;
+            for (int r = 0; r < 5; r++)
+                for (int c = 0; c < 5; c++)
+                    if ((bm.valid ? TICK : CROSS)[r][c] == '#') fillRect(x0 + 8 + c, y0 + 7 + r, 1, 1, sc);
+            text(x0 + 17, y0 + 7, D.name, bm.valid ? C_GOLD : C_RED);
+            int gx = x0 + 17 + textW(D.name) + 8;
+            for (int fy = 0; fy < fh; fy++)
+                for (int fx = 0; fx < fw; fx++) {
+                    fillRect(gx + fx * 4, y0 + 6 + fy * 4 - (fh > 2 ? 3 : 0), 3, 3, bm.valid ? ui::BRASS : HEX(0x8a3a2a));
+                }
+            gx += fw * 4 + 6;
+            if (!bm.valid && !bm.why.empty())
+                text(gx, y0 + 7, bm.why, C_RED, 1, false);
+            else {
+                int cx = gx;
+                for (int i = 0; i < 3; i++)
+                    if (D.mat[i] >= 0 && D.n[i] > 0) cx = chip(cx, y0 + 4, A.matIcon[D.mat[i]], p.mat(D.mat[i]), D.n[i]);
+            }
         }
-        textC(LW / 2, LH - 13, "CLICK PLACE  R ROTATE  X DEMOLISH  B MENU  ESC EXIT", C_DIM, 1, false);
+        keyHints(LW / 2, y0 + 28, {{"CLICK", "PLACE"}, {"R", "ROTATE"}, {"X", "DEMOLISH"}, {"B", "MENU"}, {"ESC", "EXIT"}});
     }
 }

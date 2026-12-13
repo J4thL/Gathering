@@ -1,5 +1,6 @@
 // selftest_skills.cpp - `--selftest`: skill bonuses, skill XP, trophies and skills.
 #include "tests/selftest_ctx.hpp"
+#include "player/xp_tuning.hpp"
 
 void testSkillsAndTrophies(SelfTest& t) {
     [[maybe_unused]] Game& g = t.g;
@@ -53,6 +54,9 @@ void testSkillsAndTrophies(SelfTest& t) {
         const int64_t b1 = g.p.sk.s[SK_HUNTING].xp;
         g.killAnimal(*w);
         check(g.p.sk.s[SK_HUNTING].xp - b1 > easy, "a wolf is worth more Hunting XP than a rabbit");
+        check(huntXpMul(B_HOME) == 1.f && huntXpMul(B_DESERT) <= huntXpMul(B_SWAMP) && huntXpMul(B_SWAMP) <= huntXpMul(B_SNOW) && huntXpMul(B_SNOW) <= huntXpMul(B_MOUNTAIN) && huntXpMul(B_COUNT + 3) == 1.f,
+              "each biome pays at least as much Hunting XP per kill as the one before it; home and interiors pay the base rate");
+        check(BOSSES[0].xp > 0 && BOSSES[0].xp <= BOSSES[1].xp && BOSSES[1].xp <= BOSSES[2].xp && BOSSES[2].xp <= BOSSES[3].xp, "later bosses pay more bonus XP than earlier ones");
         g.p.sk.s[SK_HUNTING].xp = SkillState::capXp() / 2;
         const int hi = g.p.sk.level(SK_HUNTING);
         check(hi > 40 && xpFalloff(hi, 10) < 1.0 && xpFalloff(hi, 10) >= 0.2 && xpFalloff(5, 10) == 1.0, "farming weak animals at a high level pays less (floor 20%)");
@@ -1283,5 +1287,44 @@ void testSkillsAndTrophies(SelfTest& t) {
             g.updateFootprints(FOOT_LIFE + 0.1f);
             check(g.footprintsActive() == 0, "prints fade away");
         }
+    }
+    {   // story chapters and biome mastery
+        g.newGame();
+        g.gateOpen[B_DESERT] = true;
+        g.bossKills[B_DESERT] = 1;
+        g.checkChapters();
+        check(g.chapter == 0, "no chapter is paid before the first eight hunts are done");
+        g.questIdx = QUEST_CHAIN_N;
+        g.refreshQuest();
+        const int coins0 = g.p.coins, cu0 = g.p.mat(M_COPPERBAR);
+        g.checkChapters();
+        check(g.chapter == 2 && g.p.coins == coins0 + CHAPTERS[0].coins + CHAPTERS[1].coins && g.p.mat(M_COPPERBAR) == cu0 + CHAPTERS[1].matN,
+              "an open gate and a slain guardian complete their chapters at once, paying coins and copper toward the next gate");
+        g.checkChapters();
+        check(g.chapter == 2 && g.p.coins == coins0 + CHAPTERS[0].coins + CHAPTERS[1].coins, "a chapter is paid once, and the next waits for its gate");
+        check(g.chapterGoal() == std::string("OPEN THE ") + MAPS[B_SWAMP].name + " GATE", "the goal names what to do next");
+        for (int c = 0; c < CHAPTER_N; c++) check(CHAPTERS[c].kind == (c % 2 ? CH_BOSS : CH_GATE) && CHAPTERS[c].biome == B_DESERT + c / 2, "the chapters follow the road: gate, guardian, gate, guardian");
+
+        g.newGame();
+        const int cap0 = g.p.carryLimit();
+        const MasteryProg m0 = g.masteryProg(B_DESERT);
+        check(m0.speciesN >= 3 && m0.killsN > 0 && !m0.done() && g.masteryProg(B_HOME).speciesN == 0, "a biome with no goals met is not mastered; home has no mastery");
+        for (const SpawnDef& sd : SPAWNS[B_DESERT]) g.bestKills[sd.kind] = m0.killsN;  // every native species, plenty of each
+        g.mapMem[B_DESERT].disc = "111";
+        g.checkMastery();
+        check(!g.mastered(B_DESERT), "the guardian is part of the mastery");
+        g.bossKills[B_DESERT] = 1;
+        const int coins1 = g.p.coins;
+        g.checkMastery();
+        check(g.mastered(B_DESERT) && g.p.coins == coins1 + masteryCoins(B_DESERT) && g.p.carryLimit() == cap0 + MASTERY_KG, "all four goals master a biome: coins and more carrying capacity");
+        g.checkMastery();
+        check(g.p.carryLimit() == cap0 + MASTERY_KG && g.p.coins == coins1 + masteryCoins(B_DESERT), "a mastery is paid once");
+        float d1 = 1, r1 = 1, d2 = 1, r2 = 1;
+        g.curBiome = B_MOUNTAIN;
+        g.climateMods(d1, r1);
+        g.masteryMask |= 1 << B_MOUNTAIN;
+        g.climateMods(d2, r2);
+        g.curBiome = B_HOME;
+        check(d1 > 1.f && d2 < d1 && d2 >= 1.f && r2 > r1 && r2 <= 1.f, "a mastered biome's climate tires the hunter less");
     }
 }

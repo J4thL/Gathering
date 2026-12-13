@@ -464,6 +464,8 @@ void testAmbushOnlyRattler(SelfTest& t) {
     }
     g.p.dead = false;
     // the moccasin and the alligator go for the hunter as before: no warning rattle, no backing off after the bite, the chase goes on
+    const float keepGA = g.world.tune.gatorAmbush;
+    g.world.tune.gatorAmbush = 0.f;  // (the swamp alligators' lying in wait is tested in testSwampStealth)
     for (int kind : {(int)A_MOCCASIN, (int)A_GATOR}) {
         g.animals.clear();
         g.p.hp = g.p.maxhp;
@@ -486,6 +488,7 @@ void testAmbushOnlyRattler(SelfTest& t) {
         const bool chasing = g.animals[0].st == AS_CHASE;
         check(bitten && !backed && !warned && chasing, kind == A_MOCCASIN ? "a water moccasin bites and keeps after the hunter" : "an alligator bites and keeps after the hunter");
     }
+    g.world.tune.gatorAmbush = keepGA;
     g.animals.clear();
     g.loadMapWorld(map0);
     g.p.pos = pos0;

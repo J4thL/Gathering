@@ -92,6 +92,7 @@ void Game::shutdown() {
     if (ppC) SDL_DestroyTexture(ppC);
     freeSnowDetail();
     freeDesertDetail();
+    freeSwampEdge();
     if (canvas) SDL_DestroyTexture(canvas);
     if (ren) SDL_DestroyRenderer(ren);
     if (win) SDL_DestroyWindow(win);
@@ -141,7 +142,7 @@ bool Game::soundSeed(uint32_t seed) const {
 }
 
 void Game::buildNewWorld() {
-    constexpr bool RANDOM_WORLDS = true;
+    const bool RANDOM_WORLDS = !fixedWorlds;
     constexpr int TRIES = 6;  // seeds tried before falling back to the original world
     const bool first = !hasSave;  // the how-to card is for the very first start only
     worldSeed = WORLD_SEED;
@@ -235,6 +236,11 @@ void Game::newGame() {
     questIdx = 0;
     questProg = 0;
     questActive = false;
+    chapter = 0;
+    masteryMask = 0;
+    masteryCd = 0;
+    p.masteryKg = 0;
+    p.syncPack();
     refreshQuest();
     helpT = 0;  // the how-to card shows only on a first-ever start (see the title screen); H brings it back
     respawnT = 5;
@@ -358,6 +364,10 @@ void Game::climateMods(float& drain, float& regen) const {
         case B_SWAMP: drain = 1.1f; break;
         default: break;
     }
+    if (mastered(curBiome)) {  // a mastered biome is a known one: its climate bites half as hard
+        drain = 1.f + (drain - 1.f) * MASTERY_CLIMATE;
+        regen = 1.f - (1.f - regen) * MASTERY_CLIMATE;
+    }
     // rain: soaked, you tire faster and recover slower, unless you stand by a fire
     const float rain = rainK();
     if (rain > 0.f && warmthAt(p.pos) < 0.3f) {
@@ -400,6 +410,10 @@ void Game::updateBiome(float dt) {
         if (l.biome == B_SNOW && std::string(l.name) == "WATCH CAIRN") {  // the lookout: from the top the whole snowfield shows on the map
             revealAround(V2(l.x, l.y), 40);
             msg("FROM THE LOOKOUT THE SNOWFIELDS SPREAD OUT BELOW YOU", BIOME[l.biome].col);
+        }
+        if (l.biome == B_MOUNTAIN && std::string(l.name) == "WATCHTOWER") {  // the same on the mountain: from the old tower the peaks spread out below
+            revealAround(V2(l.x, l.y), 40);
+            msg("FROM THE WATCHTOWER THE PEAKS SPREAD OUT BELOW YOU", BIOME[l.biome].col);
         }
     }
 }
@@ -463,7 +477,32 @@ void Game::updateWeather(float dt) {
         if (f.y < -3) f.y = LH + 3, f.x = wrng.range(0, LW);
     }
     if (world.mapId == B_SNOW && interior < 0 && delve < 0) updateSnowFx(dt);
+    else if (world.mapId == B_HOME && interior < 0 && delve < 0) spin.clear(), updateTownFx(dt);
     else spin.clear(), smoke.clear();
+}
+
+// The town's chimneys smoke: the forge's two stacks (busiest), the tanner's, the workshop's stove pipe and the general store's fireplace. The
+// puffs are the same `smoke` particles as the snowfield hut's; they lean downwind. Only the buildings near the screen are visited.
+void Game::updateTownFx(float dt) {
+    for (size_t i = 0; i < smoke.size();) {
+        Part& q = smoke[i];
+        q.life -= dt;
+        q.x += (q.vx + sinf(q.life * 2.6f + q.y * 0.7f) * 5.f) * dt;
+        q.z += q.vz * dt;
+        q.vz *= 1.f - 0.45f * dt;
+        if (q.life <= 0) smoke[i] = smoke.back(), smoke.pop_back();
+        else i++;
+    }
+    for (auto it = std::lower_bound(world.props.begin(), world.props.end(), camY - 10.f, [](const Prop& e, float y) { return e.y < y; }); it != world.props.end() && it->y <= camY + LH + 100; ++it) {
+        if (it->kind < P_BLD0 || it->kind > P_BLD5 || it->x < camX - 80 || it->x > camX + LW + 80) continue;
+        const int k = it->kind - P_BLD0;
+        const int ax = k == BLD_SMITH ? SMITH_ANCHOR_X : TADV_CX, ay = k == BLD_SMITH ? SMITH_ANCHOR_Y : TADV_H - 1;
+        for (const tadv::Chimney& c : tadv::buildingChimneys(k)) {
+            if (smoke.size() >= 400 || snowRng.f() >= dt * (k == BLD_SMITH ? 4.5f : 3.2f)) continue;
+            smoke.push_back({it->x - (float)ax + (float)c.x + snowRng.range(-1.f, 1.f), it->y - (float)ay + (float)c.y, 0.f, 3.f + 22.f * wind + snowRng.range(-3.f, 3.f), 0.f, snowRng.range(9.f, 14.f), 0.f, 0.f, HEX(0xffffff), 6, false});
+            smoke.back().life = smoke.back().max = snowRng.range(2.4f, 3.4f);
+        }
+    }
 }
 
 // The snowfield's wind, beyond the falling flakes: spindrift streams off the tops of the ridges, and the pines now and then shake a puff of
@@ -669,6 +708,7 @@ void Game::updatePlay(float dt) {
     updateGrass(dt);
     updateVillagers(dt);
     updateElder(dt);
+    progressTick(dt);
     updateShopTalk(dt);
     updateProjectiles(dt);
     tickDelveTimers(dt);
@@ -729,8 +769,41 @@ void Game::updateAmbience() {
     vol *= cfg.amb / 10.f;  // settings: ambience volume
     audio.setWind((0.65f + 0.7f * windGust) * (1.f + 0.5f * stormK + 1.0f * galeK));  // the wind in the bed gusts with the game's wind and howls in a storm / gale
     audio.setAmbience(kind, state == ST_PAUSE ? vol * 0.4f : vol);
-    const float rain = clampf(stormK, 0.f, 1.f) * 0.6f * cfg.amb / 10.f;  // the rain follows the storm (it fades with it when you go indoors)
-    audio.setRain(state == ST_PAUSE ? rain * 0.4f : rain);
+    audio.setBrook((kind == AMB_DAY || kind == AMB_NIGHT) && state != ST_TITLE ? brookLevel() * 0.55f * cfg.amb / 10.f * (state == ST_PAUSE ? 0.4f : 1.f) : 0.f);  // the water of the home forest, when it is close
+    {   // how soaked the home forest is: rain soaks the wood in about a minute and it dries over minutes (the mist and the drips use it)
+        const float dt = faDampT < 0.f ? 0.f : clampf(timeAcc - faDampT, 0.f, 0.5f);
+        faDampT = timeAcc;
+        faDamp = clampf(faDamp + dt * (stormK > 0.25f ? stormK / 45.f : -1.f / 260.f), 0.f, 1.f);
+    }
+    const bool forestBed = (kind == AMB_DAY || kind == AMB_NIGHT) && state != ST_TITLE;
+    const float pauseK = state == ST_PAUSE ? 0.4f : 1.f;
+    const float cano = forestBed ? forestCanopyHere() : 0.f;
+    const float rain = clampf(stormK, 0.f, 1.f) * 0.6f * cfg.amb / 10.f * (1.f - 0.4f * cano);  // the rain follows the storm (it fades with it when you go indoors); under a canopy the leaves take the edge off it
+    audio.setRain(rain * pauseK);
+    audio.setLap(forestBed ? lakeK * 0.5f * cfg.amb / 10.f * pauseK : 0.f);  // (the lake and the brook are measured together, by brookLevel above)
+    // under the leaves the rain is mostly drops falling from leaf to leaf, and the wood goes on dripping after it has stopped
+    audio.setLeaf(forestBed ? clampf(std::max(clampf(stormK, 0.f, 1.f) * cano * 1.1f, faDamp * cano * 0.5f), 0.f, 1.f) * cfg.amb / 10.f * pauseK : 0.f, forestBed ? faDamp : 0.f);
+}
+
+// How near running water is: a brook (T_SHALLOW) in brookK, and a lake's water apart from it in lakeK (the brook babbles, the lake laps). Measured over a circle of ten tiles about the hunter, a few times a second.
+float Game::brookLevel() {
+    if (brookT >= 0.f && timeAcc - brookT < 0.25f) return brookK;
+    brookT = timeAcc;
+    const int R = 10, cx = (int)(p.pos.x / TS), cy = (int)(p.pos.y / TS);
+    float best = 0.f, bestLake = 0.f;
+    for (int ty = std::max(0, cy - R); ty <= std::min(MH - 1, cy + R); ty++)
+        for (int tx = std::max(0, cx - R); tx <= std::min(MW - 1, cx + R); tx++) {
+            const uint8_t t = world.tile[ty][tx];
+            const bool brook = t == T_SHALLOW, lake = t == T_LAKE_SHALLOW || t == T_LAKE_MID || t == T_WATER;
+            if (!brook && !lake) continue;
+            const float d = hypotf((float)(tx - cx), (float)(ty - cy)) / (float)R;
+            if (d >= 1.f) continue;
+            const float k = (1.f - d) * (1.f - d);
+            if (brook) best = std::max(best, k);
+            else bestLake = std::max(bestLake, k);
+        }
+    lakeK = bestLake;
+    return brookK = best;
 }
 
 void Game::playFootstep() {
@@ -740,9 +813,13 @@ void Game::playFootstep() {
         case T_FLOORW: s = S_STEP_WOOD; break;
         case T_SAND: case T_DUNE: s = S_STEP_SAND; break;
         case T_SNOW: case T_SNOWP: s = S_STEP_SNOW; break;
-        case T_MUD: case T_MURK: case T_SHALLOW: case T_BANK: case T_LAKE_SHALLOW: case T_LAKE_MID: s = S_STEP_MUD; break;
+        case T_MUD: case T_MURK: case T_BANK: s = S_STEP_MUD; break;
+        case T_SHALLOW: case T_LAKE_SHALLOW: case T_LAKE_MID: s = S_STEP_SPLASH; break;  // wading through the forest's brooks and lake shallows
+        case T_LEAF: s = S_STEP_LEAF; break;                                              // the forest floors: dry leaf litter crunches, pine needles hush
+        case T_NEEDLES: s = S_STEP_NEEDLE; break;
         default: break;
     }
+    if (world.plankAt(p.pos.x, p.pos.y)) s = S_STEP_WOOD;  // a boardwalk over the water
     audio.play(s, p.charging ? 0.12f : 0.22f);
 }
 
@@ -845,8 +922,13 @@ void Game::update(float dt) {
             }
             if (in.escPressed || in.ePressed) {
                 state = ST_PLAY;
+                boardMode = false;
                 save();
                 audio.play(S_CLICK);
+            }
+            if (boardMode) {  // the notice board has only the orders: no tabs, no trading in the street
+                shopTab = 2;
+                break;
             }
             if (in.tabPressed) shopTab = (shopTab + 1) % 3;
             if (shopTab == 0) sellScroll -= in.wheel;

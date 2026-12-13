@@ -12,6 +12,7 @@ const char* npcName(int k);  // town.cpp
 void Game::openService(int k) {
     if (k == BLD_SHOP) {
         state = ST_SHOP;
+        boardMode = false;
         shopTab = 0;
         audio.play(S_CLICK);
         return;
@@ -50,7 +51,7 @@ void Game::drawCraftService() {
     const int X = 8, Y = 12, W = 384, H = 201;
     panel(X, Y, W, H, HEX(0x4a3524));
     fillRect(X + 3, Y + 3, W - 6, 14, skinFill(UI_BG));
-    fillRect(X + 3, Y + 16, W - 6, 1, HEX(0x6b665c));
+    fillRect(X + 3, Y + 16, W - 6, 1, HEX(0x7a6240));
     text(X + 8, Y + 7, std::string("CRAFT - ") + BUILDINGS[svc].name, C_GOLD);
     {
         std::string c = S(p.coins);

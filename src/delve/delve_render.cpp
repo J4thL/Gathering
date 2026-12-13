@@ -30,15 +30,17 @@ void Game::drawDelveFloor() {
         int st = 0;
         if (t.kind == TR_SPIKE) st = t.t < 1.8f ? 0 : (t.t < 2.2f ? 1 : (t.t < 2.9f ? 2 : 0));
         else st = t.t < 1.6f ? 0 : (t.t < 2.2f ? 1 : (t.t < 3.0f ? 2 : 0));
-        sprW(t.kind == TR_SPIKE ? A.D.spike[st] : A.D.vent[st], t.pos.x, t.pos.y);
+        const RuinSet* u = ruinSet();
+        sprW(t.kind == TR_SPIKE ? (u ? u->spike[st] : A.D.spike[st]) : (u ? u->vent[st] : A.D.vent[st]), t.pos.x, t.pos.y);
     }
     for (const Hazard& h : hazards) {
         const int sx = (int)h.pos.x - camX, sy = (int)h.pos.y - camY;
         if (sx < -120 || sx > LW + 120 || sy < -120 || sy > LH + 120) continue;
         const bool ice = h.kind != HZ_ROCK;
+        const RuinSet* u = ruinSet();  // (in the Endless Depths the "ice" attacks are bursts of stone and sun-fire)
         if (!h.fired) {
             const float k = clampf(h.t / h.delay, 0.f, 1.f);
-            const u32 base = ice ? HEX(0x6ac8ff) : HEX(0xe0a060);
+            const u32 base = ice ? (u ? HEX(0xffc060) : HEX(0x6ac8ff)) : HEX(0xe0a060);
             discS(*this, sx, sy, (int)h.r, withA(base, (int)(28 + 60 * k)));
             ringS(*this, sx, sy, (int)h.r, withA(HEX(0xff6a5a), 200));
             discS(*this, sx, sy, std::max(1, (int)(h.r * k)), withA(HEX(0xff6a5a), (int)(30 + 50 * k)));  // fills as the moment nears
@@ -50,12 +52,12 @@ void Game::drawDelveFloor() {
             const float k = clampf((h.t - h.delay) / h.after, 0.f, 1.f);
             if (h.kind == HZ_ROCK) discS(*this, sx, sy, (int)(h.r * 0.8f), withA(HEX(0x3a3128), (int)(110 * (1 - k))));
             else {
-                discS(*this, sx, sy, (int)(h.r * (0.7f + 0.3f * k)), withA(HEX(0xdff6ff), (int)(120 * (1 - k))));
-                if (h.r < 40.f) sprW(A.D.iceSpike[std::min(2, (int)(k * 3.f))], h.pos.x, h.pos.y);
+                discS(*this, sx, sy, (int)(h.r * (0.7f + 0.3f * k)), withA(u ? HEX(0xfff0c8) : HEX(0xdff6ff), (int)(120 * (1 - k))));
+                if (h.r < 40.f) sprW(u ? u->sandSpike[std::min(2, (int)(k * 3.f))] : A.D.iceSpike[std::min(2, (int)(k * 3.f))], h.pos.x, h.pos.y);
                 else {  // the big ones throw up a ring of spikes
                     for (int i = 0; i < 9; i++) {
                         const float a = i * 0.698f;
-                        sprW(A.D.iceSpike[std::min(2, (int)(k * 3.f))], h.pos.x + cosf(a) * h.r * 0.8f, h.pos.y + sinf(a) * h.r * 0.58f);
+                        sprW(u ? u->sandSpike[std::min(2, (int)(k * 3.f))] : A.D.iceSpike[std::min(2, (int)(k * 3.f))], h.pos.x + cosf(a) * h.r * 0.8f, h.pos.y + sinf(a) * h.r * 0.58f);
                     }
                 }
             }
@@ -95,7 +97,8 @@ void Game::drawMonster(const Monster& m) {
     }
     if (m.dormant) {  // a low mound of rock or of ice: nothing to say what lies under it
         const bool iceM = (D.flags & MF_ICE) != 0;
-        const u32 hi = iceM ? HEX(0xeaf6ff) : HEX(0xa09680), base = iceM ? HEX(0xbcdcec) : HEX(0x77705f), lo = iceM ? HEX(0x7ea8c2) : HEX(0x4d483c);
+        const bool sandM = iceM && ruinSet() != nullptr;  // (in the Depths the mounds are sandstone)
+        const u32 hi = sandM ? HEX(0xe8d4a0) : iceM ? HEX(0xeaf6ff) : HEX(0xa09680), base = sandM ? HEX(0xc0a070) : iceM ? HEX(0xbcdcec) : HEX(0x77705f), lo = sandM ? HEX(0x80643c) : iceM ? HEX(0x7ea8c2) : HEX(0x4d483c);
         const int cx = (int)m.pos.x - camX, cy = (int)m.pos.y - camY;
         for (int r = 0; r < 9; r++) {
             const float t = (r - 4.f) / 4.5f;
@@ -106,8 +109,9 @@ void Game::drawMonster(const Monster& m) {
         fillRect(cx + 2, cy - 4, 2, 2, lo);
         return;
     }
-    if (!A.M.built) return;
-    const Spr& s = A.M.get(m.kind, std::max(0, std::min((int)F_COUNT - 1, m.face8)), st, fr);
+    const MonsterBank& bank = ruinSet() && A.MD.built ? A.MD : A.M;  // (tomb dress in the Endless Depths)
+    if (!bank.built) return;
+    const Spr& s = bank.get(m.kind, std::max(0, std::min((int)F_COUNT - 1, m.face8)), st, fr);
     if (!s.ok()) return;
     float alpha = 1.f;
     if (m.state == MN_DEAD && m.deadT > 22.f) alpha = clampf((30.f - m.deadT) / 8.f, 0.f, 1.f);
@@ -124,7 +128,7 @@ void Game::drawMonster(const Monster& m) {
     if (m.state != MN_DEAD && m.kind != MK_KING && (m.hpShow > 0 || m.elite)) {
         const int bx = (int)m.pos.x - camX - 10, by = (int)m.pos.y - camY - (int)(D.bodyH * 2 + 8);
         bar(bx, by, 20, 2, (float)m.hp / m.maxhp, m.elite ? HEX(0xe8b83a) : HEX(0xd8443f), HEX(0x3a1a18));
-        if (m.hpShow > 0 || m.elite) textC((int)m.pos.x - camX, by - 7, std::string(m.elite ? "ELITE " : "") + D.name, m.elite ? C_GOLD : C_DIM, 1, true);
+        if (m.hpShow > 0 || m.elite) textC((int)m.pos.x - camX, by - 7, std::string(m.elite ? "ELITE " : "") + monName(m.kind), m.elite ? C_GOLD : C_DIM, 1, true);
     }
 }
 
@@ -138,7 +142,7 @@ void Game::drawDelveOverlay() {
             fillRect(bx - 2, by, 5, 1, HEX(0xc4f08f));
             continue;
         }
-        sprW(A.D.iceBolt, b.pos.x, b.pos.y, false, 1.f, atan2f(b.dir.y, b.dir.x) * 57.2958, true);
+        sprW(ruinSet() ? ruinSet()->sandBolt : A.D.iceBolt, b.pos.x, b.pos.y, false, 1.f, atan2f(b.dir.y, b.dir.x) * 57.2958, true);
         sprS(A.glowCool, (int)b.pos.x - camX, (int)b.pos.y - camY, false, 0.7f);
     }
 }
@@ -151,13 +155,8 @@ void Game::drawBossBar() {
     if (bossIdx < 0 || bossIdx >= (int)mons.size()) return;
     const Monster& m = mons[bossIdx];
     if (m.state == MN_DEAD || !m.awake) return;
-    const int w = 220, x = LW / 2 - w / 2, y = 6;
-    panel(x - 4, y - 2, w + 8, 24, HEX(0x1c2a3c));
-    textC(LW / 2, y + 1, "THE " + delveBossName(), HEX(0xcfeeff), 1, true);
-    bar(x, y + 10, w, 7, (float)m.hp / m.maxhp, m.phase == 3 ? HEX(0xe05a5a) : (m.phase == 2 ? HEX(0xe0a03a) : HEX(0x5ab8ff)), HEX(0x14202e));
-    fillRect(x + w * 2 / 3, y + 10, 1, 7, HEX(0x0c141e));  // where the phases change
-    fillRect(x + w / 3, y + 10, 1, 7, HEX(0x0c141e));
-    textC(LW / 2, y + 11, S(std::max(0, m.hp)) + " / " + S(m.maxhp), C_TEXT, 1, true);
+    drawBossFrame("THE " + delveBossName(), (float)m.hp / m.maxhp, m.phase == 3 ? HEX(0xe05a5a) : (m.phase == 2 ? HEX(0xe0a03a) : (ruinSet() ? HEX(0xe8c050) : HEX(0x5ab8ff))), 3, m.phase == 3,
+                  S(std::max(0, m.hp)) + " / " + S(m.maxhp));
 }
 
 void Game::drawDelveBanner() {
@@ -170,11 +169,8 @@ void Game::drawDelveBanner() {
     else if (delve == DV_MINE) sub = "DARK - FALLING ROCKS - BRING A PICKAXE";
     else if (delve == DV_FROST3) sub = "THE KING AWAITS BEYOND THE DOOR";
     else sub = "LEVEL " + S(delve - DV_FROST0 + 1) + " OF 4";
-    const int w = std::max(textW(name, 2), textW(sub)) + 24, h = 33;
-    const int x = LW / 2 - w / 2, y = 14 - (int)((1.f - k) * 40);
+    const int y = 21 - (int)((1.f - k) * 50);
     const u32 col = delve == DV_ENDLESS ? HEX(0xc59aff) : delveIsFrost(delve) ? HEX(0x9fdcff) : HEX(0xe0a060);
-    panel(x, y, w, h, HEX(0x2b1d12));
-    fillRect(x + 2, y + 2, w - 4, 2, col);
-    textC(LW / 2, y + 8, name, col, 2);
-    textC(LW / 2, y + 22, sub, C_DIM);
+    const int glyph = delve == DV_ENDLESS ? ui::G_PORTAL : delveIsFrost(delve) ? ui::G_SNOW : ui::G_GEM;
+    drawBanner(LW / 2, y, name, sub, col, glyph, 3.5f - delveBanT);
 }

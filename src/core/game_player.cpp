@@ -215,7 +215,8 @@ void Game::updatePlayer(float dt) {
     {
         float ts = tileSpeed(groundT);
         if (groundT == T_MUD || groundT == T_MURK) ts *= 1.f - 0.15f * rainK();  // rain turns the mud to soup
-        if (ts < 0.93f && p.has(CG_WADERS) && (curBiome == B_SWAMP)) ts = 0.93f;
+        if (groundT == T_MURK) ts *= world.murkSpeedMul(P.pos.x, P.pos.y);  // shallows near the shore are quicker, deep murk slower
+        if (ts < 0.93f && p.has(CG_WADERS) && (curBiome == B_SWAMP)) ts = std::max(ts, world.murkDepthAtPos(P.pos.x, P.pos.y) == 3 && world.tune.wDepth > 0.5f ? 0.80f : 0.93f);  // waders: deep murk still drags
         spd *= ts;
     }  // sand, mud, deep snow slow you down
     spd *= 1.f - 0.10f * galeNow();  // leaning into a sandstorm / blizzard

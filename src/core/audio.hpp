@@ -2,7 +2,7 @@
 #pragma once
 #include <SDL.h>
 #include <algorithm>
-#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -11,6 +11,11 @@
 enum Sfx { S_THROW, S_HIT, S_CRIT, S_KILL, S_PICKUP, S_COIN, S_GATHER, S_HURT, S_CLICK, S_CRAFT, S_ERROR, S_BREAK, S_CHOP, S_MINE, S_RUSTLE, S_FELL, S_SMELT,
            S_STEP_GRASS, S_STEP_STONE, S_STEP_WOOD, S_STEP_SAND, S_STEP_SNOW, S_STEP_MUD, S_HOWL,
            S_BITE, S_GROWL, S_HISS, S_RATTLE, S_SCREECH, S_SQUEAL, S_ROAR, S_CROAK, S_BARK,  // the animals' voices
+           S_STEP_LEAF, S_STEP_NEEDLE, S_STEP_SPLASH, S_TWEET,  // the home forest: footsteps on leaf litter, on pine needles, through shallow water; a songbird's phrase
+           S_UI_HOVER, S_UI_OPEN, S_UI_CLOSE, S_UI_TAB, S_UI_CONFIRM,                          // the interface: a soft tick, a screen opening and closing, a tab, a confirm
+           S_QUEST_ACCEPT, S_QUEST_GOAL, S_QUEST_DONE,                                          // the elder's quests: a drum and horn, a bell, a fanfare
+           S_SPLASH, S_DIVE, S_BUBBLE, S_PING,  // water: a big burst out of it, a body sinking, a bubble, and the sonar ping of the swamp boss locking on
+           S_GBELLOW, S_GROAR, S_GGRUNT, S_HSLAP, S_GDEATH,  // OLD SNAPJAW's voice: the bellow, the enraged roar, a grunt, the slap of the jaws, the death bellow
            S_COUNT };
 
 // Ambient beds (one plays at a time, synthesised live in the audio callback, cross-faded when the scene changes)
@@ -32,6 +37,7 @@ struct Audio {
     std::vector<Voice> voices;
     int rate = 44100;
     uint32_t seed = 12345;
+    uint32_t uiSeed = 9137;  // for the interface sounds' pitch jitter
     // ---- ambience: the game sets the wanted bed + volume; the callback fades to it and synthesises it sample by sample
     int ambWant = AMB_NONE, ambNow = AMB_NONE;
     float ambVolWant = 0, ambGain = 0;
@@ -41,6 +47,55 @@ struct Audio {
     float aEvT = 1.f, aEvAge = 99.f, aEvF = 3000.f, aEvPh = 0;  // the current one-shot voice (bird chirp, frog, drip) and the time to the next
     int aEvKind = 0;
     float aCri = 0;
+    float aEvDur = 0.5f;  // how long the current one-shot voice lasts (seconds; at most 1)
+    float aLp3 = 0;       // the leaves' hiss in the day and night beds
+    // ---- a brook: a layer on top of the bed (water over stones: a band of noise that bubbles); the game sets its volume from how near the water is
+    float brookWant = 0, brookGain = 0, bLp1 = 0, bLp2 = 0, bLfo = 0, bLfo2 = 0, bPh = 9.f, bF = 600.f;
+    // ---- a lake's lap: slow swells (a wave every six seconds or so, irregular) washing in with a little slap at the crest. Distinct from the brook's quick babble.
+    float lapWant = 0, lapGain = 0, lLp1 = 0, lLp2 = 0, lPh = 0, lSlapT = 9.f;
+    bool lSlap = false;
+    float lapSample() {
+        const float PI2 = 6.2831853f, dt = 1.f / rate;
+        lPh += dt * 0.16f;
+        const float raw = 0.5f + 0.5f * sinf(PI2 * lPh + 1.3f * sinf(PI2 * lPh * 0.37f));
+        const float swell = raw * raw;
+        const float n = aNoise();
+        lLp1 += (n - lLp1) * 0.06f;
+        lLp2 += (n - lLp2) * 0.012f;
+        float v = (lLp1 - lLp2) * swell * 2.6f;
+        if (swell > 0.82f && !lSlap) lSlap = true, lSlapT = 0.f;
+        if (swell < 0.6f) lSlap = false;
+        if (lSlapT < 0.14f) { v += (aNoise() - lLp1) * expf(-lSlapT * 34.f) * 0.2f; lSlapT += dt; }
+        return v;
+    }
+    // ---- water dripping from leaves: rain under a canopy is mostly drops falling from leaf to leaf, and the wood goes on dripping after the rain has stopped. Two voices, each a short falling plink.
+    float leafWant = 0, leafGain = 0, ldPh[2] = {9.f, 9.f}, ldF[2] = {1200.f, 1500.f};
+    float dampWant = 0;  // 0..1: how soaked the wood still is (the drips go on, and the birds sing more)
+    float dripSample() {
+        const float PI2 = 6.2831853f, dt = 1.f / rate, rate_ = 2.f + 20.f * leafGain;  // drops per second
+        float v = 0.f;
+        for (int k = 0; k < 2; k++) {
+            if (ldPh[k] > 0.13f && aRand() < rate_ * 0.5f * dt) ldPh[k] = 0.f, ldF[k] = 1000.f + 1500.f * aRand();
+            if (ldPh[k] <= 0.13f) {
+                v += sinf(PI2 * ldF[k] * ldPh[k] * (1.f + 2.5f * ldPh[k])) * expf(-ldPh[k] * 48.f) * (0.18f + 0.22f * aRand() * 0.f);
+                ldPh[k] += dt;
+            }
+        }
+        return v;
+    }
+    float brookSample() {
+        const float PI2 = 6.2831853f, dt = 1.f / rate;
+        const float n = aNoise();
+        bLp1 += (n - bLp1) * 0.28f;
+        bLp2 += (n - bLp2) * 0.035f;
+        bLfo += dt * 5.7f;
+        bLfo2 += dt * 11.9f;
+        const float mod = 0.62f + 0.22f * sinf(PI2 * bLfo) + 0.16f * sinf(PI2 * bLfo2);
+        if (bPh > 0.25f && aRand() < 0.0006f) bPh = 0.f, bF = 520.f + 700.f * aRand();  // a bubble: a short rising blip
+        float bub = 0.f;
+        if (bPh <= 0.25f) { bub = sinf(PI2 * (bF + 1500.f * bPh) * bPh) * expf(-bPh * 38.f) * 0.3f; bPh += dt; }
+        return (bLp1 - bLp2) * mod * 2.2f + bub;
+    }
     // ---- rain: a layer on top of whatever bed is playing (hiss + low roar + close drops); the game sets its volume, the callback fades to it
     float rainWant = 0, rainGain = 0;
     uint32_t rSeed = 4242;
@@ -92,15 +147,32 @@ struct Audio {
         aLp1 += (aNoise() - aLp1) * cut;
         aLp2 += (aLp1 - aLp2) * cut * 2.f;
         float v = aLp2 * windGain * windLvl * gust * 6.f;
+        if (ambNow == AMB_DAY || ambNow == AMB_NIGHT) {  // the leaves hiss in a gust
+            const float nn = aNoise();
+            aLp3 += (nn - aLp3) * 0.25f;
+            v += (nn - aLp3) * gust * gust * windLvl * (ambNow == AMB_DAY ? 0.05f : 0.025f);
+        }
         // one-shot voices
         aEvT -= dt;
         if (aEvT <= 0 && aEvAge > 1.f) {
             aEvAge = 0;
             aEvPh = 0;
             switch (ambNow) {
-                case AMB_DAY: case AMB_MOUNTAIN: aEvKind = 1; aEvF = 2400.f + 1800.f * aRand(); aEvT = 2.5f + 6.f * aRand(); break;       // a bird
-                case AMB_SWAMP: aEvKind = 2; aEvF = 150.f + 70.f * aRand(); aEvT = 1.2f + 3.f * aRand(); break;                         // a frog
-                case AMB_CAVE: aEvKind = 3; aEvF = 900.f + 700.f * aRand(); aEvT = 1.5f + 5.f * aRand(); break;                         // a drip
+                case AMB_DAY: {  // a bird, mostly; now and then a woodpecker drumming or a cuckoo. The birds sit out the rain (a far drip now and then instead) and sing more when it has stopped and the wood is wet
+                    if (rainGain > 0.25f) { aEvKind = 3; aEvF = 900.f + 700.f * aRand(); aEvT = 2.5f + 4.f * aRand(); aEvDur = 0.5f; break; }
+                    const float r = aRand();
+                    aEvF = 2400.f + 1800.f * aRand(); aEvT = (2.5f + 6.f * aRand()) * (1.f - 0.55f * dampWant); aEvDur = 0.5f;
+                    if (r < 0.62f) aEvKind = 1;
+                    else if (r < 0.80f) aEvKind = 5, aEvDur = 0.55f;
+                    else aEvKind = 6, aEvF = 600.f + 80.f * aRand(), aEvDur = 0.6f;
+                    break;
+                }
+                case AMB_MOUNTAIN: aEvKind = 1; aEvF = 2400.f + 1800.f * aRand(); aEvT = 2.5f + 6.f * aRand(); aEvDur = 0.5f; break;       // a bird
+                case AMB_NIGHT:  // an owl (silent in the rain, when there is only a far drip)
+                    if (rainGain > 0.25f) { aEvKind = 3; aEvF = 900.f + 700.f * aRand(); aEvT = 2.5f + 4.f * aRand(); aEvDur = 0.5f; break; }
+                    aEvKind = 4; aEvF = 320.f + 70.f * aRand(); aEvT = 6.f + 11.f * aRand(); aEvDur = 0.98f; break;
+                case AMB_SWAMP: aEvKind = 2; aEvF = 150.f + 70.f * aRand(); aEvT = 1.2f + 3.f * aRand(); aEvDur = 0.5f; break;           // a frog
+                case AMB_CAVE: aEvKind = 3; aEvF = 900.f + 700.f * aRand(); aEvT = 1.5f + 5.f * aRand(); aEvDur = 0.5f; break;           // a drip
                 default: aEvKind = 0; aEvT = 4.f; break;
             }
         }
@@ -114,8 +186,25 @@ struct Audio {
                 if (aEvPh < 0.35f) v += sinf(PI2 * aEvF * aEvPh) * (0.5f + 0.5f * sinf(PI2 * 28.f * aEvPh)) * sinf(3.1416f * aEvPh / 0.35f) * 0.3f;
             } else if (aEvKind == 3) {  // a drip
                 v += sinf(PI2 * aEvF * aEvPh) * expf(-aEvPh * 22.f) * 0.35f;
+            } else if (aEvKind == 4) {  // an owl: three short hoots and a long one, each falling a little
+                static const float HS[4] = {0.f, 0.27f, 0.5f, 0.72f}, HL[4] = {0.16f, 0.14f, 0.14f, 0.26f};
+                for (int k = 0; k < 4; k++) {
+                    const float n = aEvPh - HS[k];
+                    if (n < 0.f || n > HL[k]) continue;
+                    const float f = aEvF * (1.f - 0.09f * n / HL[k]), env = powf(sinf(3.1416f * n / HL[k]), 0.8f);
+                    v += (sinf(PI2 * f * aEvPh) + 0.25f * sinf(PI2 * 2.f * f * aEvPh)) * env * 0.2f;
+                }
+            } else if (aEvKind == 5) {  // a woodpecker drumming: seventeen taps a second
+                const float n = fmodf(aEvPh, 1.f / 17.f);
+                if (aEvPh < 0.5f) v += aNoise() * expf(-n * 520.f) * 0.3f + sinf(PI2 * 1900.f * aEvPh) * expf(-n * 300.f) * 0.1f;
+            } else if (aEvKind == 6) {  // a cuckoo: two notes, the second a third lower
+                for (int k = 0; k < 2; k++) {
+                    const float st = k == 0 ? 0.f : 0.27f, len = k == 0 ? 0.2f : 0.3f, n = aEvPh - st;
+                    if (n < 0.f || n > len) continue;
+                    v += sinf(PI2 * (k == 0 ? aEvF : aEvF * 0.8f) * aEvPh) * sinf(3.1416f * n / len) * 0.2f;
+                }
             }
-            if (aEvAge > 0.5f) aEvAge = 99.f;
+            if (aEvAge > aEvDur) aEvAge = 99.f;
         }
         if (ambNow == AMB_NIGHT || ambNow == AMB_SWAMP) {  // crickets: a high tone chopped fast, swelling slowly
             aCri += dt;
@@ -189,6 +278,55 @@ struct Audio {
             float s = sinf(2 * PI * 140.f * t) > 0 ? 1.f : -1.f;
             return s * (1.f - u) * 0.22f;
         });
+        // ---- the interface
+        // hover: the quietest, highest tick, so moving over buttons is felt more than heard
+        gen(S_UI_HOVER, 0.022f, [&](float t, float u) { return sinf(2 * PI * 1850.f * t) * (1.f - u) * (1.f - u) * 0.12f; });
+        // a screen opening: a short paper/wood slide that brightens, with a soft low knock under it
+        float lpO = 0;
+        gen(S_UI_OPEN, 0.13f, [&](float t, float u) {
+            lpO += (noise() - lpO) * (0.10f + 0.5f * u);
+            return lpO * sinf(PI * u) * 0.5f + sinf(2 * PI * (190.f + 110.f * u) * t) * expf(-t * 22.f) * 0.22f;
+        });
+        // a screen closing: the same slide going the other way, and a lower knock
+        float lpC = 0;
+        gen(S_UI_CLOSE, 0.11f, [&](float t, float u) {
+            lpC += (noise() - lpC) * (0.55f - 0.45f * u);
+            return lpC * sinf(PI * u) * 0.42f + sinf(2 * PI * (230.f - 90.f * u) * t) * expf(-t * 26.f) * 0.2f;
+        });
+        // a tab or page turning: a small dry tick
+        gen(S_UI_TAB, 0.045f, [&](float t, float u) { return (sinf(2 * PI * 980.f * t) * 0.7f + noise() * 0.25f * expf(-t * 160.f)) * expf(-t * 75.f) * 0.34f; });
+        // confirm: two warm notes, C5 then G5, each with a soft second harmonic
+        gen(S_UI_CONFIRM, 0.22f, [&](float t, float u) {
+            const float f = t < 0.08f ? 523.f : 784.f, lt = t < 0.08f ? t : t - 0.08f;
+            return (sinf(2 * PI * f * t) + 0.28f * sinf(4 * PI * f * t)) * expf(-lt * 15.f) * 0.3f;
+        });
+        // taking a quest: a drum hit, then two low horn notes (D then A)
+        gen(S_QUEST_ACCEPT, 0.5f, [&](float t, float u) {
+            const float drum = sinf(2 * PI * (62.f + 90.f * expf(-t * 22.f)) * t) * expf(-t * 11.f) * 0.5f;
+            float horn = 0.f;
+            const float st = t < 0.24f ? 0.08f : 0.24f, f = t < 0.24f ? 293.7f : 440.f;
+            if (t >= st) {
+                const float lt = t - st, env = std::min(1.f, lt / 0.03f) * expf(-lt * 5.5f);
+                horn = (sinf(2 * PI * f * t) + 0.5f * sinf(4 * PI * f * t) + 0.3f * sinf(6 * PI * f * t)) * env * 0.2f;
+            }
+            return drum + horn;
+        });
+        // a quest goal reached: a clear bell with two bright overtones
+        gen(S_QUEST_GOAL, 0.45f, [&](float t, float u) {
+            return (sinf(2 * PI * 1319.f * t) * expf(-t * 8.f) * 0.3f + sinf(2 * PI * 1976.f * t) * expf(-t * 11.f) * 0.15f + sinf(2 * PI * 4617.f * t) * expf(-t * 22.f) * 0.07f) * (1.f - u * 0.3f);
+        });
+        // handing a quest in: a rising C major arpeggio that lands on a held chord
+        gen(S_QUEST_DONE, 0.75f, [&](float t, float u) {
+            static const float notes[4] = {523.3f, 659.3f, 784.f, 1046.5f};
+            float v = 0.f;
+            for (int k = 0; k < 4; k++) {
+                const float st = k * 0.085f;
+                if (t < st) continue;
+                const float lt = t - st, env = std::min(1.f, lt / 0.008f) * expf(-lt * (k < 3 ? 7.f : 3.2f));
+                v += (sinf(2 * PI * notes[k] * t) + 0.25f * sinf(4 * PI * notes[k] * t)) * env * 0.25f;
+            }
+            return v * (1.f - u * 0.4f);
+        });
         // gathering: axe thunk, pickaxe clink, rustling plant, a tree coming down, a crackling fire
         float lp3 = 0;
         gen(S_CHOP, 0.15f, [&](float t, float u) {
@@ -222,6 +360,15 @@ struct Audio {
             gen(S_STEP_WOOD, 0.1f, [&](float t, float u) { f3 += (noise() - f3) * 0.35f; return sinf(2 * PI * 150.f * t) * expf(-t * 45.f) * 0.45f + f3 * expf(-t * 60.f) * 0.3f; });
             gen(S_STEP_SAND, 0.13f, [&](float t, float u) { f4 += (noise() - f4) * 0.45f; return f4 * sinf(PI * std::min(1.f, u * 1.5f)) * expf(-t * 18.f) * 0.5f; });
             gen(S_STEP_SNOW, 0.12f, [&](float t, float u) { f5 += (noise() - f5) * 0.55f; return f5 * (0.6f + 0.4f * sinf(t * 700.f)) * expf(-t * 22.f) * 0.55f; });
+            float f7 = 0, f8 = 0, f9 = 0;
+            gen(S_STEP_LEAF, 0.13f, [&](float t, float u) { f7 += (noise() - f7) * 0.5f; return (noise() - f7) * expf(-t * 24.f) * 0.5f + noise() * expf(-fmodf(t, 0.034f) * 170.f) * expf(-t * 13.f) * 0.55f; });
+            gen(S_STEP_NEEDLE, 0.1f, [&](float t, float u) { f8 += (noise() - f8) * 0.3f; return (noise() - f8) * expf(-t * 32.f) * 0.5f + sinf(2 * PI * 110.f * t) * expf(-t * 55.f) * 0.12f; });
+            gen(S_STEP_SPLASH, 0.22f, [&](float t, float u) { f9 += (noise() - f9) * 0.3f; return f9 * expf(-t * 13.f) * 0.8f + sinf(2 * PI * (320.f + 900.f * t) * t) * expf(-t * 26.f) * 0.25f + noise() * expf(-fmodf(t, 0.045f) * 120.f) * expf(-t * 12.f) * 0.2f; });
+            gen(S_TWEET, 0.3f, [&](float t, float u) {  // two quick falling chirps
+                const float n = fmodf(t, 0.14f);
+                if (t > 0.28f) return 0.f;
+                return sinf(2 * PI * (3300.f - 1100.f * n / 0.14f) * t) * sinf(PI * n / 0.14f) * 0.6f;
+            });
             gen(S_STEP_MUD, 0.14f, [&](float t, float u) { f6 += (noise() - f6) * 0.12f; return f6 * expf(-t * 16.f) * 1.1f + sinf(2 * PI * (130.f - 400.f * t) * t) * expf(-t * 30.f) * 0.25f; });
         }
         gen(S_BREAK, 0.16f, [&](float t, float u) { return noise() * expf(-t * 28.f) * (0.5f + 0.5f * sinf(t * 900.f)) * 0.7f; });
@@ -312,8 +459,90 @@ struct Audio {
             bv += (saw - bv) * 0.3f;
             return (bv * 0.8f + sinf(bph) * 0.35f + noise() * 0.15f * expf(-u * 12.f)) * env;
         });
+        {  // ---- water sounds (the swamp boss's ambush)
+            float sl = 0, dl = 0, ml = 0;
+            gen(S_SPLASH, 1.15f, [&](float t, float u) {  // a body bursting out of the water: a deep thump, a wide burst of spray, then the drops coming down
+                const float n = noise();
+                sl += (n - sl) * 0.22f;
+                ml += (n - ml) * 0.07f;
+                const float thump = sinf(2 * PI * (92.f * expf(-t * 7.f) + 36.f) * t) * expf(-t * 6.f) * 0.5f;
+                const float spray = (n - sl) * expf(-t * 4.5f) * 0.36f;
+                const float body = ml * expf(-t * 8.f) * 0.6f;
+                const float drip = u > 0.3f ? sinf(2 * PI * (900.f + 1700.f * fmodf(t * 23.f, 1.f)) * t) * expf(-fmodf(t, 0.07f) * 95.f) * 0.14f * (1.f - u) : 0.f;
+                return thump + spray + body + drip;
+            });
+            gen(S_DIVE, 1.0f, [&](float t, float u) {  // sinking: a gurgle that falls in pitch and is swallowed, bubbles rising out of it
+                dl += (noise() - dl) * (0.04f + 0.38f * (1.f - u));
+                const float env = std::min(1.f, u / 0.08f) * (1.f - u * u);
+                const float blub = sinf(2 * PI * (170.f + 650.f * fmodf(t * 10.f, 1.f)) * t) * 0.14f * (1.f - u);
+                return (dl * 0.9f * (0.7f + 0.3f * sinf(t * 38.f)) + blub) * env;
+            });
+            gen(S_BUBBLE, 0.13f, [&](float t, float u) { return sinf(2 * PI * (300.f + 1000.f * u * u) * t) * expf(-t * 26.f) * 0.55f; });  // a bubble: a quick rising bloop
+            gen(S_PING, 0.6f, [&](float t, float u) {  // two falling pings with a low thud under them: the lock-on
+                const float f = t < 0.11f ? 1320.f : 990.f, lt = t < 0.11f ? t : t - 0.11f;
+                return sinf(2 * PI * f * t) * expf(-lt * 10.f) * 0.42f + sinf(4 * PI * f * t) * expf(-lt * 15.f) * 0.1f + sinf(2 * PI * 70.f * t) * expf(-t * 13.f) * 0.5f;
+            });
+        }
+        {  // ---- OLD SNAPJAW's voice: an alligator does not roar like a cat. It bellows: a very low, pulsing note that shakes the water on its back into dancing drops; it
+           // hisses, grunts, and slaps its jaws shut. (Each is brought to the common level below.)
+            float bph = 0, bl = 0, bn = 0, dd = 0;
+            gen(S_GBELLOW, 2.3f, [&](float t, float u) {  // the bellow: a deep note with a fast pulse in it, swelling and falling; a scatter of tiny clicks on top (the dancing water)
+                const float env = std::min(1.f, u / 0.2f) * (1.f - powf(u, 3.f));
+                const float f = 66.f + 16.f * sinf(PI * u) - 10.f * u;
+                bph += 2 * PI * f / rate;
+                const float s = 0.6f * sinf(bph) + 0.85f * sinf(2 * bph + 0.4f) + 0.75f * sinf(3 * bph + 1.1f) + 0.55f * sinf(4 * bph) + 0.38f * sinf(5 * bph + 0.7f) + 0.22f * sinf(6 * bph + 1.9f);  // (the upper harmonics carry it on a phone speaker, which has nothing below ~150 Hz)
+                const float am = 0.6f + 0.4f * sinf(2 * PI * (23.f + 4.f * u) * t);
+                bl += (noise() - bl) * 0.11f;
+                const float sub = sinf(0.5f * bph) * 0.3f;
+                if ((noise() + 1.f) * 0.5f < 0.0012f * (0.3f + sinf(PI * u))) dd = 0.4f;
+                const float dance = noise() * dd;
+                dd *= 0.985f;
+                return ((s * 0.3f + sub * 0.5f + bl * 1.3f) * am * env) + dance * env * 0.4f;
+            });
+            float gph = 0, gv = 0, gn = 0, gq = 0;
+            gen(S_GROAR, 1.7f, [&](float t, float u) {  // the enraged roar: a rougher, higher note that climbs and breaks up, pushed into distortion
+                const float env = std::min(1.f, u / 0.07f) * (1.f - u * u);
+                const float f = 80.f + 45.f * sinf(PI * std::min(1.f, u * 1.4f)) - 20.f * u + 4.f * sinf(2 * PI * 7.f * t);
+                gph += 2 * PI * f / rate;
+                const float saw = fmodf(gph / (2 * PI), 1.f) * 2.f - 1.f;
+                gv += (saw - gv) * 0.12f;
+                gq += (noise() - gq) * 0.09f;
+                gn += (gq - gn) * 0.4f;
+                const float x = (gv * 1.3f + sinf(gph) * 0.5f + gn * 1.4f) * (0.6f + 0.4f * sinf(2 * PI * 17.f * t));
+                return tanhf(1.8f * x) * env * 0.9f;
+            });
+            float hv = 0, hph = 0;
+            gen(S_GGRUNT, 0.38f, [&](float t, float u) {  // a short low grunt, dropping in pitch, with a puff of breath at the start
+                const float f = 135.f - 62.f * u;
+                hph += 2 * PI * f / rate;
+                const float saw = fmodf(hph / (2 * PI), 1.f) * 2.f - 1.f;
+                hv += (saw - hv) * 0.1f;
+                return (hv * 1.4f + sinf(hph) * 0.5f) * std::min(1.f, u / 0.06f) * expf(-u * 3.2f) + noise() * expf(-t * 40.f) * 0.18f;
+            });
+            float sl2 = 0;
+            gen(S_HSLAP, 0.32f, [&](float t, float u) {  // the slap of the jaws: a hard crack, a heavy thump under it and a wet tail
+                const float n = noise();
+                sl2 += (n - sl2) * 0.3f;
+                const float crack = (n - sl2) * expf(-t * 60.f) * 1.7f + sinf(2 * PI * 1900.f * t) * expf(-t * 90.f) * 0.7f + sinf(2 * PI * 820.f * t) * expf(-t * 60.f) * 0.5f;  // (the sharp part a small speaker can reproduce)
+                return crack + sinf(2 * PI * (150.f * expf(-t * 22.f) + 75.f) * t) * expf(-t * 18.f) * 0.32f + sl2 * expf(-t * 22.f) * 0.4f;
+            });
+            float dph = 0, dl = 0, dv = 0;
+            gen(S_GDEATH, 2.9f, [&](float t, float u) {  // the death bellow: the note sags to nothing, the pulse slows, water gurgles in the throat, a last heavy thud
+                const float env = std::min(1.f, u / 0.08f) * powf(std::max(0.f, 1.f - u * 1.15f), 1.4f);
+                const float f = 74.f - 48.f * u;
+                dph += 2 * PI * f / rate;
+                const float saw = fmodf(dph / (2 * PI), 1.f) * 2.f - 1.f;
+                dv += (saw - dv) * 0.09f;
+                dl += (noise() - dl) * 0.07f;
+                const float am = 0.55f + 0.45f * sinf(2 * PI * (20.f - 14.f * u) * t);
+                const float bell = (dv * 1.1f + sinf(dph) * 0.6f + dl * 1.1f) * am * env;
+                const float gurgle = sinf(2 * PI * (170.f + 520.f * fmodf(t * 8.f, 1.f)) * t) * 0.09f * sinf(PI * u) * (u > 0.15f ? 1.f : 0.f);
+                const float thud = t > 2.35f ? sinf(2 * PI * 46.f * (t - 2.35f)) * expf(-(t - 2.35f) * 9.f) * 0.8f : 0.f;
+                return bell + gurgle + thud;
+            });
+        }
         // the voices are made at different strengths: bring them to a common level (the animals' own loudness is set where they are played)
-        for (int sid : {S_BITE, S_GROWL, S_HISS, S_RATTLE, S_SCREECH, S_SQUEAL, S_ROAR, S_CROAK, S_BARK}) {
+        for (int sid : {S_BITE, S_GROWL, S_HISS, S_RATTLE, S_SCREECH, S_SQUEAL, S_ROAR, S_CROAK, S_BARK, S_GBELLOW, S_GROAR, S_GGRUNT, S_HSLAP, S_GDEATH}) {
             float pk = 0.f;
             for (float x : bank[sid]) pk = std::max(pk, fabsf(x));
             if (pk > 1e-4f) for (float& x : bank[sid]) x *= 0.78f / pk;
@@ -332,6 +561,12 @@ struct Audio {
             if (a->ambNow != AMB_NONE && a->ambGain > 0.0005f) out[i] += a->ambSample() * a->ambGain * 0.5f;
             a->rainGain += ((a->muted ? 0.f : a->rainWant) - a->rainGain) * 0.00004f;  // fades in and out over about half a second
             if (a->rainGain > 0.0005f) out[i] += a->rainSample() * a->rainGain * 0.5f;
+            a->brookGain += ((a->muted ? 0.f : a->brookWant) - a->brookGain) * 0.00006f;  // the brook swells and fades as the hunter walks to and from the water
+            if (a->brookGain > 0.0005f) out[i] += a->brookSample() * a->brookGain * 0.5f;
+            a->lapGain += ((a->muted ? 0.f : a->lapWant) - a->lapGain) * 0.00005f;  // the lake swells and fades slowly as the hunter walks to and from the shore
+            if (a->lapGain > 0.0005f) out[i] += a->lapSample() * a->lapGain * 0.5f;
+            a->leafGain += ((a->muted ? 0.f : a->leafWant) - a->leafGain) * 0.00005f;
+            if (a->leafGain > 0.0005f) out[i] += a->dripSample() * (0.35f + 0.65f * a->leafGain) * a->leafGain * 0.6f;
         }
         for (auto& v : a->voices) {
             const auto& b = a->bank[v.snd];
@@ -371,8 +606,18 @@ struct Audio {
         (void)pitchJitter;
         playPitch(s, vol, 1.f);
     }
+    // an interface sound with a touch of random pitch (jitter 0.05 = up to 5% either way), so a run of clicks never sounds identical
+    void playUI(Sfx s, float vol = 0.7f, float jitter = 0.04f) {
+        uiSeed ^= uiSeed << 13;
+        uiSeed ^= uiSeed >> 17;
+        uiSeed ^= uiSeed << 5;
+        const float r = ((uiSeed & 0xFFFF) / 32768.0f) - 1.0f;
+        playPitch(s, vol, 1.f + r * jitter);
+    }
     // the same sound higher (pitch > 1) or lower (pitch < 1): a growl from a small cat or a big bear is one sound at two pitches
+    std::vector<std::array<float, 3>>* log = nullptr;  // (a test can set this to record what is played: sound, volume, pitch)
     void playPitch(Sfx s, float vol, float pitch) {
+        if (log) log->push_back({(float)s, vol, pitch});
         if (!ok || muted) return;
         SDL_LockAudioDevice(dev);
         if (voices.size() < 24) {
@@ -398,6 +643,25 @@ struct Audio {
         SDL_UnlockAudioDevice(dev);
     }
     // how loud the rain is (0..1); the callback fades to it
+    void setLap(float vol) {
+        if (!ok || vol == lapWant) return;
+        SDL_LockAudioDevice(dev);
+        lapWant = vol;
+        SDL_UnlockAudioDevice(dev);
+    }
+    void setLeaf(float vol, float damp) {  // vol: the drip layer; damp: how soaked the wood is (0..1)
+        if (!ok || (vol == leafWant && damp == dampWant)) return;
+        SDL_LockAudioDevice(dev);
+        leafWant = vol;
+        dampWant = damp;
+        SDL_UnlockAudioDevice(dev);
+    }
+    void setBrook(float vol) {
+        if (!ok || vol == brookWant) return;
+        SDL_LockAudioDevice(dev);
+        brookWant = vol;
+        SDL_UnlockAudioDevice(dev);
+    }
     void setRain(float vol) {
         if (!ok || vol == rainWant) return;
         SDL_LockAudioDevice(dev);

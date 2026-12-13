@@ -8,11 +8,12 @@
 
 namespace {
 constexpr float FOOT_STRIDE = 12.f;  // pixels between two of the hunter's prints
-enum FpKind : uint8_t { FP_NONE, FP_SOFT, FP_SAND, FP_SNOW, FP_WATER, FP_FAINT };
+enum FpKind : uint8_t { FP_NONE, FP_SOFT, FP_SAND, FP_SNOW, FP_WATER, FP_FAINT, FP_MURK };
 
 uint8_t fpKindOf(uint8_t t) {
     switch (t) {
-        case T_BANK: case T_MUD: case T_MURK: case T_DIRT: return FP_SOFT;
+        case T_BANK: case T_MUD: case T_DIRT: return FP_SOFT;
+        case T_MURK: return FP_MURK;  // the swamp's knee-deep water: a murky ripple, not a dent
         case T_SAND: case T_DUNE: return FP_SAND;
         case T_SNOW: case T_SNOWP: return FP_SNOW;
         case T_SHALLOW: case T_LAKE_SHALLOW: case T_LAKE_MID: return FP_WATER;
@@ -32,7 +33,7 @@ int Game::footprintsActive(int owner) const {
 void Game::addFootprint(float x, float y, int owner, float dx, float dy, bool left) {
     if (inHomestead() || world.isInterior() || delve >= 0) return;
     const uint8_t kind = fpKindOf(world.tileAt(x, y));
-    if (kind == FP_NONE) return;
+    if (kind == FP_NONE || world.plankAt(x, y)) return;  // (planks leave no print)
     // a slot: the walker's own oldest print when it already has FOOT_PER_WALKER, else a free or the oldest slot of the pool
     int own = 0, ownOldest = -1, freeSlot = -1, oldest = 0;
     for (int i = 0; i < FOOT_POOL; i++) {
@@ -125,6 +126,16 @@ void Game::drawFootprints() {
                     const float ang = s * 0.5236f;
                     fillRect(sx + (int)std::lround(r * std::cos(ang)), sy + (int)std::lround(r * 0.55f * std::sin(ang)), 1, 1, RGBA(232, 248, 255, a));
                 }
+                break;
+            }
+            case FP_MURK: {  // a ripple stirring silt: olive, wider and slower to fade than clear water, with a dark centre
+                const float r = 1.f + 6.f * (1.f - k);
+                const int a = std::max(1, (int)(0.6f * k * 255.f));
+                for (int s = 0; s < 12; s++) {
+                    const float ang = s * 0.5236f;
+                    fillRect(sx + (int)std::lround(r * std::cos(ang)), sy + (int)std::lround(r * 0.55f * std::sin(ang)), 1, 1, RGBA(168, 190, 142, a));
+                }
+                if (k > 0.5f) fillRect(sx, sy, 2, 1, RGBA(26, 38, 24, (int)(0.6f * (k - 0.5f) * 2.f * 255.f)));
                 break;
             }
             default: break;

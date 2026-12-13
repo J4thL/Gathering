@@ -39,6 +39,16 @@ void Game::ensureMonsterArt() {
     monsArtReady = true;
 }
 
+void Game::ensureRuinMonsterArt() {
+    if (A.MD.built || !ren) return;
+    buildMonsterBank(ren, A.MD, 1);
+}
+
+const char* Game::monName(int kind) const {
+    static const char* const RUIN[MK_COUNT] = {"TOMB BAT", "TOMB SPIDER", "SANDSTONE GOLEM", "TOMB JACKAL", "TOMB SKELETON", "SAND HOUND", "ANCIENT COLOSSUS", "TOMB GUARD", "SUN PRIEST", "THE DEPTH WARDEN"};
+    return ruinPal() >= 0 && kind >= 0 && kind < MK_COUNT ? RUIN[kind] : MONDEF(kind).name;
+}
+
 void Game::resetDelveRuntime() {
     delve = -1;
     mons.clear();
@@ -101,6 +111,7 @@ bool Game::enterDelve(int id) {
         return false;
     }
     ensureMonsterArt();
+    if (id == DV_ENDLESS) ensureRuinMonsterArt();
     stashOutside();
     if (id == DV_ENDLESS) {  // a new descent starts below the last boss beaten; every floor starts fresh
         endlessFloor = endlessStartFloor(endlessCheckpoint);
@@ -345,7 +356,7 @@ void Game::openDelveChest(int i) {
     ftext(c.pos + V2(0, -24), "+" + S(coins) + " COINS", C_GOLD, 1.3f);
     msg(std::string("OPENED THE ") + chestName(c.tier) + ": +" + S(coins) + " COINS", C_GOLD);
     audio.play(S_COIN);
-    puff(c.pos + V2(0, -8), 10, c.tier >= 2 ? HEX(0xdff6ff) : HEX(0xffe08a));
+    puff(c.pos + V2(0, -8), 10, c.tier >= 2 ? coldFx(HEX(0xdff6ff)) : HEX(0xffe08a));
     DelveMem& dm = delveMem[delve];
     dm.chests |= 1u << c.id;
     if (c.id != DELVE_BOSS_CHEST && dm.chestT <= 0 && delve != DV_ENDLESS) dm.chestT = 1800.f;  // the room's chests refill after a while

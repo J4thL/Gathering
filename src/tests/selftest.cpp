@@ -26,6 +26,7 @@ int selfTest(Game& g) {
     testCrawlerAnimations(t);
     testAnimalFeedback(t);
     testBushes(t);
+    testSwampStealth(t);
     testIceSpikes(t);
     if (t.hadSave) {
         std::ofstream out(g.savePath(), std::ios::binary | std::ios::trunc);

@@ -165,7 +165,7 @@ void Game::drawCraftTab(int X, int Y, int W, int H) {
     const int maxScroll = std::max(0, (int)list.size() - rows);
     craftScroll = std::max(0, std::min(maxScroll, craftScroll));
     const int x = X + 8, w = W - 16 - 5;
-    int hover = -1;
+    int hover = -1, hoverY = 0;
     if (list.empty()) {
         textC(X + W / 2, ry0 + 30, craftOnly ? "NOTHING CAN BE MADE RIGHT NOW" : "NO RECIPES", C_DIM);
         if (craftOnly) textC(X + W / 2, ry0 + 42, "GATHER MORE MATERIALS OR SWITCH CAN MAKE OFF", C_DIM, 1, false);
@@ -177,7 +177,7 @@ void Game::drawCraftTab(int X, int Y, int W, int H) {
         const std::string why = craftBlock(r);
         const bool can = why.empty();
         panel(x, y, w, rowH - 1, can ? HEX(0x3f3220) : HEX(0x33261a));
-        if (inRect(x, y, w, rowH - 1)) hover = r;
+        if (inRect(x, y, w, rowH - 1)) hover = r, hoverY = y;
         icon(itemIcon(recipeItem(R)), x + 11, y + 10, 16);
         text(x + 24, y + 3, recipeName(R) + (R.count > 1 ? "  X" + S(R.count) : std::string("")), can ? C_GOLD : HEX(0xa89060));
         {
@@ -196,7 +196,8 @@ void Game::drawCraftTab(int X, int Y, int W, int H) {
         std::string lab = "CRAFT";
         if (why.compare(0, 6, "NEEDS ") == 0) lab = "LOCKED";
         else if (!can && why.compare(0, 8, "MADE AT ") == 0) lab = "IN TOWN";
-        if (button(x + w - 54, y + 4, 50, 13, lab, can, HEX(0x5d7a2e))) craft(r);
+        if (lab == "IN TOWN") text(x + w - 8 - textW(lab), y + 7, lab, HEX(0x9a8460), 1, false);  // not a button: nothing to press here, so it is just a tag
+        else if (button(x + w - 54, y + 4, 50, 13, lab, can, HEX(0x5d7a2e))) craft(r);
         if (can && button(x + w - 82, y + 4, 26, 13, "MAX", true, HEX(0x7a5d2e))) craftMany(r, 999);  // everything the materials allow
     }
     // ---- scrollbar
@@ -221,15 +222,19 @@ void Game::drawCraftTab(int X, int Y, int W, int H) {
         int tw = textW(recipeName(R)) + 6;
         for (auto& l : lines) tw = std::max(tw, textW(l) + 6);
         for (auto& l : missing) tw = std::max(tw, textW(l) + 6);
-        if (!why.empty()) tw = std::max(tw, textW(why) + 6);
-        int th = 12 + (int)(lines.size() + missing.size()) * 9 + (why.empty() ? 0 : 9);
-        int tx = std::min((int)in.mx + 10, LW - tw - 2), ty = std::min((int)in.my + 10, LH - th - 2);
+        const bool showWhy = !why.empty() && why.compare(0, 8, "MADE AT ") != 0;  // ("MADE AT ..." is already the white line above)
+        if (showWhy) tw = std::max(tw, textW(why) + 6);
+        int th = 12 + (int)(lines.size() + missing.size()) * 9 + (showWhy ? 9 : 0);
+        // under the row it points at, or above it when there is no room: the tooltip never hides the row you are reading
+        int tx = std::max(2, std::min((int)in.mx + 10, LW - tw - 2)), ty = hoverY + 22;
+        if (ty + th > LH - 2) ty = hoverY - th - 2;
+        ty = std::max(2, ty);
         panel(tx, ty, tw, th, HEX(0x241a10));
         text(tx + 3, ty + 3, recipeName(R), C_GOLD);
         int yy = ty + 12;
         for (size_t i = 0; i < lines.size(); i++, yy += 9) text(tx + 3, yy, lines[i], i + 2 >= lines.size() ? C_DIM : C_TEXT, 1, false);
         for (auto& l : missing) text(tx + 3, yy, l, C_ORANGE, 1, false), yy += 9;
-        if (!why.empty()) text(tx + 3, yy, why, C_RED, 1, false);
+        if (showWhy) text(tx + 3, yy, why, C_RED, 1, false);
     }
     if (craftBld < 0) textC(X + W / 2, Y + H - 8, "CRAFTING IS DONE INSIDE THE TOWN BUILDINGS   WHEEL SCROLLS   TAB BACK", C_DIM, 1, false);
 }
@@ -290,8 +295,8 @@ void Game::drawStationCraft(int X, int Y, int W, int H) {
     }
     if (maxScroll > 0) {  // scrollbar beside the grid
         const int sbx = gx + COLS * CELL, sbh = rows * CELL - 1, th = std::max(8, sbh * rows / (((int)list.size() + COLS - 1) / COLS));
-        fillRect(sbx, gy, 3, sbh, HEX(0x6b665c));
-        fillRect(sbx, gy + (sbh - th) * craftScroll / maxScroll, 3, th, HEX(0xeeeae0));
+        fillRect(sbx, gy, 3, sbh, HEX(0x7a6240));
+        fillRect(sbx, gy + (sbh - th) * craftScroll / maxScroll, 3, th, HEX(0xf4ecd4));
     }
     if (list.empty()) textC(gx + COLS * CELL / 2, gy + 20, craftOnly ? "NOTHING TO MAKE" : "NO RECIPES", C_DIM, 1, false);
     // ---- the picked recipe: ingredients and CREATE (middle), description (right)

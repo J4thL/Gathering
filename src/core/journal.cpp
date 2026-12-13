@@ -8,14 +8,18 @@ void Game::drawJournalTab(int X, int Y, int W, int H) {
     int y = Y + 40;
     auto head = [&](const char* s) {
         text(x0, y, s, C_GOLD, 1, false);
-        fillRect(x0, y + 9, W - 24, 1, HEX(0x6b665c));
+        fillRect(x0, y + 9, W - 24, 1, HEX(0x7a6240));
         y += 13;
     };
 
     head("QUEST - ELDER HOLT");
     if (!questActive) text(x0 + 4, y, "NONE ACTIVE - TALK TO THE ELDER", C_DIM, 1, false);
     else text(x0 + 4, y, quest.title + "  " + S(questProg) + "/" + S(quest.goal) + (questReady() ? "  READY TO TURN IN" : ""), questReady() ? C_GREEN : C_TEXT, 1, false);
-    y += 16;
+    y += chaptersOn() ? 11 : 16;
+    if (chaptersOn()) {
+        text(x0 + 4, y, chapter >= CHAPTER_N ? std::string("ALL CHAPTERS DONE") : chapterLine() + " - " + chapterGoal(), chapter >= CHAPTER_N ? C_GREEN : C_GOLD, 1, false);
+        y += 16;
+    }
 
     head("TODAY'S HUNT TRIAL");
     {
@@ -61,10 +65,15 @@ void Game::drawJournalTab(int X, int Y, int W, int H) {
             text(x0 + 4, y, std::string("FROSTBOUND KING RETURNS - TIER ") + S(kingTier) + "/" + S(KING_TIERS), C_TEXT, 1, false);
             y += 11;
         }
-        {
-            int slain = 0, total = 0;
-            for (int i = 0; i < BOSS_N; i++) { total++; if (bossKills[BOSSES[i].biome] > 0) slain++; }
-            text(x0 + 4, y, std::string("BOSSES SLAIN ") + S(slain) + "/" + S(total), slain == total ? C_GREEN : C_TEXT, 1, false);
+        {  // the four biomes: how many of the four mastery goals each has (species, hunts, landmarks, guardian)
+            std::string ms = "MASTERY";
+            int done = 0;
+            for (int b = 0; b < B_COUNT; b++) {
+                if (!hasMastery(b)) continue;
+                done += mastered(b) ? 1 : 0;
+                ms += std::string("  ") + MAPS[b].name + (mastered(b) ? " DONE" : " " + S(masteryProg(b).pips()) + "/4");
+            }
+            text(x0 + 4, y, ms, done == 4 ? C_GREEN : C_TEXT, 1, false);
             y += 11;
         }
         int pend = 0;

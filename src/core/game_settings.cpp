@@ -117,8 +117,8 @@ void Game::drawSettings() {
     fillRect(0, 0, LW, LH, RGBA(10, 6, 4, 170));
     const int X = 40, Y = 8, W = 320, H = 208;
     panel(X, Y, W, H, HEX(0x4a3524));
-    fillRect(X + 3, Y + 3, W - 6, 14, UI_BG);
-    text(X + 8, Y + 7, "SETTINGS", C_GOLD);
+    titleStrip(X + 3, Y + 3, W - 6, 14);
+    titleRibbon(X, Y, "SETTINGS", ui::G_GEAR, C_GOLD, ui::ACC_BLUE);
     textC(X + W - 56, Y + 7, "< > SWITCH PAGE", C_DIM, 1, false);
     // ---- the pages
     static const char* TABS[3] = {"AUDIO", "VIDEO", "CONTROLS"};
@@ -130,64 +130,72 @@ void Game::drawSettings() {
         }
     fillRect(X + 8, Y + 39, W - 16, 1, HEX(0x6a5030));
     const int cy = Y + 48;
+    // one setting per row: its name and what it does on the left, the control (a switch or a slider) on the right
+    auto toggleRow = [&](int y, const char* label, const std::string& desc, bool on, bool enabled, u32 descCol = C_DIM) -> bool {
+        const int rx = X + 8, rw = W - 16, rh = 19;
+        const bool over = enabled && inRect(rx, y, rw, rh);
+        fillRect(rx, y, rw, rh, over ? RGBA(255, 230, 170, 32) : RGBA(0, 0, 0, 45));
+        text(rx + 4, y + 2, label, enabled ? C_TEXT : C_DIM);
+        text(rx + 4, y + 11, desc, descCol, 1, false);
+        const int sx = rx + rw - 32, sy = y + 4;
+        fillRect(sx, sy, 26, 11, HEX(0x1c130c));
+        fillRect(sx + 1, sy + 1, 24, 9, !enabled ? HEX(0x3a3026) : on ? HEX(0x4a8a2e) : HEX(0x5a3a2a));
+        fillRect(on ? sx + 15 : sx + 2, sy + 2, 9, 7, enabled ? HEX(0xefe2c0) : HEX(0x8a7a62));
+        const char* st = on ? "ON" : "OFF";
+        text(sx - textW(st) - 4, y + 6, st, !enabled ? C_DIM : on ? C_GREEN : C_DIM, 1, false);
+        if (over && in.uiClick) {
+            in.uiClick = false;
+            in.lPressed = false;
+            audio.play(S_CLICK, 0.5f);
+            return true;
+        }
+        return false;
+    };
+    auto sliderRow = [&](int y, const char* label, const std::string& desc, int val, bool& drag) -> int {
+        const int rx = X + 8, rw = W - 16;
+        fillRect(rx, y, rw, 19, RGBA(0, 0, 0, 45));
+        text(rx + 4, y + 2, label, C_TEXT);
+        text(rx + 4, y + 11, desc, C_DIM, 1, false);
+        int v = val + 1;
+        sliderBar(X + 170, y + 8, 100, v, 11, drag);
+        text(X + 282, y + 6, S(v - 1), C_GOLD);
+        return v - 1;
+    };
+    const int ry = Y + 44, rs = 21;
     if (settingsTab == 0) {  // ---- audio
-        text(X + 10, cy, "SOUND EFFECTS", C_TEXT);
-        int v = cfg.sfx + 1;
-        sliderBar(X + 110, cy + 3, 150, v, 11, cfgDrag[0]);
-        if (cfg.sfx != v - 1) {
-            cfg.sfx = v - 1;
+        const int sfx = sliderRow(ry, "SOUND EFFECTS", "HITS, FOOTSTEPS, THE FIRE'S CRACKLE", cfg.sfx, cfgDrag[0]);
+        if (cfg.sfx != sfx) {
+            cfg.sfx = sfx;
             audio.sfxVol = cfg.sfx / 10.f;
         }
-        text(X + 270, cy, S(cfg.sfx), C_GOLD);
-        text(X + 10, cy + 16, "AMBIENCE", C_TEXT);
-        v = cfg.amb + 1;
-        sliderBar(X + 110, cy + 19, 150, v, 11, cfgDrag[1]);
-        cfg.amb = v - 1;
-        text(X + 270, cy + 16, S(cfg.amb), C_GOLD);
-        if (button(X + 10, cy + 38, 110, 14, audio.muted ? "SOUND: OFF" : "SOUND: ON", true, audio.muted ? HEX(0x7a3a2a) : HEX(0x4a5a2e))) audio.muted = !audio.muted;
-        text(X + 10, cy + 60, "SOUND EFFECTS: HITS, FOOTSTEPS, THE FIRE'S CRACKLE.", C_DIM, 1, false);
-        text(X + 10, cy + 70, "AMBIENCE: WIND, RAIN, WATER AND ANIMALS.", C_DIM, 1, false);
+        cfg.amb = sliderRow(ry + rs, "AMBIENCE", "WIND, RAIN, WATER AND ANIMALS", cfg.amb, cfgDrag[1]);
+        if (toggleRow(ry + 2 * rs, "SOUND", "THE MASTER SWITCH FOR ALL SOUND", !audio.muted, true)) audio.muted = !audio.muted;
     } else if (settingsTab == 1) {  // ---- video
-        if (button(X + 10, cy, 134, 14, fullscreen ? "FULLSCREEN: ON" : "FULLSCREEN: OFF", true, fullscreen ? HEX(0x4a5a2e) : HEX(0x3f3220))) {
+        if (toggleRow(ry, "FULLSCREEN", "F11 DOES THE SAME", fullscreen, true)) {
             fullscreen = !fullscreen;
             SDL_SetWindowFullscreen(win, fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
             saveSettings();
-            audio.play(S_CLICK, 0.5f);
         }
-        text(X + 152, cy + 4, "(F11 DOES THE SAME)", C_DIM, 1, false);
         // hi-res: sprites and text are drawn with EPX2 smoothing at double resolution; the sprites are built at start-up, so it applies after a restart
-        if (button(X + 10, cy + 20, 134, 14, cfg.hiRes ? "HI-RES: ON" : "HI-RES: OFF", true, cfg.hiRes ? HEX(0x4a5a2e) : HEX(0x3f3220))) {
+        const bool needRestart = cfg.hiRes != (LS > 1);
+        if (toggleRow(ry + rs, "HI-RES", needRestart ? "RESTART THE GAME TO APPLY" : "SMOOTHER SPRITES AND TEXT", cfg.hiRes, true, needRestart ? C_ORANGE : C_DIM)) {
             cfg.hiRes = !cfg.hiRes;
             saveSettings();
-            audio.play(S_CLICK, 0.5f);
         }
-        if (cfg.hiRes != (LS > 1)) text(X + 152, cy + 24, "RESTART THE GAME TO APPLY", C_ORANGE, 1, false);
-        else text(X + 152, cy + 24, "SMOOTHER SPRITES AND TEXT", C_DIM, 1, false);
-        if (button(X + 10, cy + 40, 134, 14, cfg.showFps ? "SHOW FPS: ON" : "SHOW FPS: OFF", true, cfg.showFps ? HEX(0x4a5a2e) : HEX(0x3f3220))) {
+        if (toggleRow(ry + 2 * rs, "SHOW FPS", "A FRAME COUNTER IN THE CORNER", cfg.showFps, true)) {
             cfg.showFps = !cfg.showFps;
             saveSettings();
-            audio.play(S_CLICK, 0.5f);
         }
-        text(X + 152, cy + 44, "A FRAME COUNTER IN THE CORNER", C_DIM, 1, false);
-        if (button(X + 10, cy + 60, 134, 14, cfg.postFx ? "GLOW + BLUR: ON" : "GLOW + BLUR: OFF", true, cfg.postFx ? HEX(0x4a5a2e) : HEX(0x3f3220))) {
+        if (toggleRow(ry + 3 * rs, "GLOW + BLUR", "BRIGHT LIGHTS GLOW, EDGES SOFTEN", cfg.postFx, true)) {
             cfg.postFx = !cfg.postFx;
             saveSettings();
-            audio.play(S_CLICK, 0.5f);
         }
-        text(X + 152, cy + 64, "BRIGHT LIGHTS GLOW, EDGES SOFTEN", C_DIM, 1, false);
-        if (button(X + 10, cy + 78, 134, 14, cfg.fineParticles ? "FINE SPECKS: ON" : "FINE SPECKS: OFF", LS > 1, cfg.fineParticles ? HEX(0x4a5a2e) : HEX(0x3f3220))) {
+        if (toggleRow(ry + 4 * rs, "FINE SPECKS", LS > 1 ? "TINIER SPARKS AND DUST (HI-RES)" : "NEEDS HI-RES ON", cfg.fineParticles, LS > 1)) {
             cfg.fineParticles = !cfg.fineParticles;
             saveSettings();
-            audio.play(S_CLICK, 0.5f);
         }
-        text(X + 152, cy + 82, LS > 1 ? "TINIER SPARKS AND DUST (HI-RES)" : "NEEDS HI-RES ON", C_DIM, 1, false);
-        text(X + 10, cy + 102, "SCREEN SHAKE", C_TEXT);
-        int v = cfg.shake + 1;
-        sliderBar(X + 110, cy + 105, 150, v, 11, cfgDrag[2]);
-        cfg.shake = v - 1;
-        text(X + 270, cy + 102, S(cfg.shake), C_GOLD);
-        text(X + 10, cy + 117, cfg.shake == 0 ? "NO SHAKE WHEN YOU ARE HIT OR A BOSS ROARS." : "HOW MUCH THE SCREEN SHAKES ON HITS AND BOSS BLOWS (0 = NONE).", C_DIM, 1, false);
-        text(X + 10, cy + 132, "WINDOW: " + S(winW) + " X " + S(winH) + " - THE SIZE IS REMEMBERED", C_DIM, 1, false);
+        cfg.shake = sliderRow(ry + 5 * rs, "SCREEN SHAKE", cfg.shake == 0 ? "NO SHAKE ON HITS OR BOSS ROARS" : "SHAKE ON HITS AND BOSS BLOWS", cfg.shake, cfgDrag[2]);
+        text(X + 12, ry + 6 * rs + 2, "WINDOW: " + S(winW) + " X " + S(winH) + " - THE SIZE IS REMEMBERED", C_DIM, 1, false);
     } else {  // ---- controls
         text(X + 10, cy - 2, "CLICK A KEY, THEN PRESS THE NEW ONE", C_GOLD);
         const int cw = (W - 20) / 2, per = (K_COUNT + 1) / 2;
@@ -198,7 +206,7 @@ void Game::drawSettings() {
             if (button(x + 72, y, cw - 74, 11, nm, true, rebind == i ? HEX(0x7a5a1e) : HEX(0x3f3220))) rebind = rebind == i ? -1 : i;
         }
         const int fy = cy + 8 + per * 13 + 2;
-        textC(X + W / 2, fy, "FIXED: 1-8 HOTBAR, ARROWS, TAB, ENTER, ESC, F11", C_DIM, 1, false);
+        textC(X + W / 2, fy, "FIXED: RIGHT CLICK (MELEE), 1-8 HOTBAR, ARROWS, TAB, ENTER, ESC, F11", C_DIM, 1, false);
         if (button(X + 10, Y + H - 22, 90, 14, "DEFAULT KEYS", true, HEX(0x4a3a5e))) {
             cfg.resetKeys();
             rebind = -1;
@@ -231,23 +239,14 @@ void Game::drawHelp() {
     fillRect(0, 0, LW, LH, RGBA(10, 6, 4, 170));
     const int X = 40, Y = 8, W = 320, H = 208;
     panel(X, Y, W, H, HEX(0x4a3524));
-    fillRect(X + 3, Y + 3, W - 6, 14, UI_BG);
+    titleStrip(X + 3, Y + 3, W - 6, 14);
     static const char* TITLES[HELP_PAGES] = {"CONTROLS", "HUNTING", "GATHERING AND CRAFTING", "TOWN, FARM AND TRAVEL", "THE PACK"};
-    text(X + 8, Y + 7, std::string("HELP - ") + TITLES[helpPage] + "   " + S(helpPage + 1) + "/" + S(HELP_PAGES), C_GOLD);
+    titleRibbon(X, Y, std::string("HELP - ") + TITLES[helpPage] + "   " + S(helpPage + 1) + "/" + S(HELP_PAGES), ui::G_HELP, C_GOLD, ui::ACC_BLUE);
     std::vector<std::string> L;
     auto k = [&](int a) { return keyName(a); };
     switch (helpPage) {
         case 0:
-            L = {"MOVE: " + k(K_UP) + " " + k(K_LEFT) + " " + k(K_DOWN) + " " + k(K_RIGHT) + "  (ARROWS TOO)      SPRINT: " + k(K_SPRINT),
-                 "INTERACT / HOLD TO GATHER: " + k(K_USE),
-                 "HOLD LEFT CLICK TO CHARGE A THROW OR DRAW A BOW, RELEASE TO FIRE",
-                 "1-8 OR WHEEL: HOTBAR     " + k(K_HEAL) + ": BANDAGE     " + k(K_MOUNT) + ": MOUNT     " + k(K_COMMAND) + ": COMPANION ORDER     " + k(K_DODGE) + ": DODGE ROLL",
-                 "RIGHT CLICK OR " + k(K_MELEE) + ": MELEE SWING (TAP), HEAVY SWING (HOLD) - 3 QUICK SWINGS MAKE A COMBO",
-                 k(K_PACK) + ": PACK     " + k(K_MAP) + ": MAP     TAB: MINIMAP     " + k(K_HELP) + ": HELP CARD",
-                 k(K_BUILD) + ": BUILD MENU     " + k(K_ROTATE) + ": ROTATE     " + k(K_DEMOLISH) + ": DEMOLISH",
-                 "ESC: PAUSE (SETTINGS, HELP, SAVE)     F11: FULLSCREEN",
-                 "CHANGE ANY KEY IN SETTINGS."};
-            break;
+            break;  // (drawn below as key caps)
         case 1:
             L = {"ANIMALS FLEE, FIGHT OR STALK DEPENDING ON THEIR KIND.",
                  "A WOUNDED ANIMAL BLEEDS: IT LEAVES A BLOOD TRAIL AND LOSES HEALTH.",
@@ -260,28 +259,89 @@ void Game::drawHelp() {
         case 2:
             L = {"HOLD " + k(K_USE) + " AT TREES, ROCKS AND PLANTS: AXE FOR TREES, PICKAXE FOR ORE.",
                  "CRAFT IN THE PACK (CRAFTING TAB): MAX CRAFTS AS MANY AS YOU CAN.",
-                 "CRAFTED THINGS ROLL A QUALITY: NORMAL, GOOD, OUTSTANDING,",
-                 "EXCELLENT OR MASTERPIECE. BETTER QUALITY: BETTER STATS AND PRICE.",
+                 "CRAFTED THINGS ROLL A QUALITY: NORMAL, GOOD, OUTSTANDING, EXCELLENT OR MASTERPIECE. BETTER QUALITY: BETTER STATS AND PRICE.",
                  "YOU CAN CARRY UP TO 150% OF YOUR LIMIT, BUT YOU MOVE SLOWER.",
                  "SELL AT THE SHOP: SELL 1, ... FOR AN AMOUNT SLIDER, OR ALL."};
             break;
         case 3:
             L = {"THE FOUR GATES OUT OF THE HOME FOREST START SEALED:",
-                 "DESERT, THEN SWAMP, SNOW AND MOUNTAIN, IN THAT ORDER.",
+                 "DESERT, THEN SWAMP, SNOW AND MOUNTAIN, IN THAT ORDER - EACH ASKS THE LAST BOSS TO FALL.",
                  "WALK INTO A GATE TO SEE ITS OFFERING - THE MAP (" + k(K_MAP) + ") LISTS THEM TOO.",
                  "BUILD ON THE HOMESTEAD: " + k(K_BUILD) + " BUILD MENU, FARM TOOLS ON THE HOTBAR.",
                  "THE ELDER GIVES QUESTS - THE SHOP BUYS AND SELLS."};
             break;
         default:
             L = {"CLICK A STACK TO SELECT IT - THE INFO CARD SHOWS ITS ACTION BUTTON.",
-                 "DRAG A STACK ONTO ANOTHER SLOT TO MOVE, MERGE OR SWAP IT,",
-                 "OR ONTO A HOTBAR SLOT TO EQUIP IT.",
+                 "DRAG A STACK ONTO ANOTHER SLOT TO MOVE, MERGE OR SWAP IT, OR ONTO A HOTBAR SLOT TO EQUIP IT.",
                  "DOUBLE CLICK OR RIGHT CLICK: USE / EQUIP.   SHIFT + CLICK: THE SAME.",
                  "HOVER A STACK AND PRESS 1-8 TO PUT IT ON THAT HOTBAR SLOT.",
                  "THE SLIDER SETS HOW MANY - SPLIT MAKES A NEW STACK, DROP DROPS THEM."};
             break;
     }
-    for (size_t i = 0; i < L.size(); i++) text(X + 10, Y + 26 + (int)i * 14, L[i], C_TEXT);
+    if (helpPage == 0) {  // ---- the controls as key caps: the keys on the left, what they do beside them (two columns)
+        struct KeyRow { std::vector<std::string> keys; const char* what; };
+        const std::vector<KeyRow> left = {{{k(K_UP), k(K_LEFT), k(K_DOWN), k(K_RIGHT)}, "MOVE"},
+                                          {{k(K_SPRINT)}, "SPRINT"},
+                                          {{k(K_USE)}, "INTERACT / GATHER"},
+                                          {{"LMB"}, "HOLD TO THROW / DRAW"},
+                                          {{k(K_MELEE)}, "MELEE (TAP / HOLD)"},
+                                          {{k(K_DODGE)}, "DODGE ROLL"},
+                                          {{k(K_HEAL)}, "BANDAGE"},
+                                          {{k(K_MOUNT)}, "MOUNT"},
+                                          {{k(K_COMMAND)}, "COMPANION ORDER"}};
+        const std::vector<KeyRow> right = {{{"1-8"}, "HOTBAR (WHEEL TOO)"},
+                                           {{k(K_PACK)}, "PACK"},
+                                           {{k(K_MAP)}, "MAP"},
+                                           {{"TAB"}, "MINIMAP"},
+                                           {{k(K_HELP)}, "HELP CARD"},
+                                           {{k(K_BUILD)}, "BUILD MENU"},
+                                           {{k(K_ROTATE)}, "ROTATE"},
+                                           {{k(K_DEMOLISH)}, "DEMOLISH"},
+                                           {{"ESC"}, "PAUSE MENU"},
+                                           {{"F11"}, "FULLSCREEN"}};
+        auto drawCol = [&](const std::vector<KeyRow>& rows, int cx) {
+            for (size_t i = 0; i < rows.size(); i++) {
+                const int y = Y + 28 + (int)i * 14;
+                if (i % 2 == 0) fillRect(cx - 3, y - 2, 150, 14, RGBA(0, 0, 0, 35));
+                int kx = cx;
+                for (const std::string& nm : rows[i].keys) {
+                    const int w = textW(nm) + 6;
+                    fillRect(kx, y + 10, w, 1, HEX(0x7a6a50));  // the key's thickness
+                    fillRect(kx, y, w, 10, HEX(0xe8dcc0));
+                    fillRect(kx, y, w, 1, HEX(0xf8f0dc));
+                    text(kx + 3, y + 2, nm, HEX(0x3a2616), 1, false);
+                    kx += w + 2;
+                }
+                text(std::max(cx + 64, kx + 4), y + 2, rows[i].what, C_TEXT, 1, false);
+            }
+        };
+        drawCol(left, X + 12);
+        drawCol(right, X + 12 + 152);
+        textC(X + W / 2, Y + H - 34, "CHANGE ANY KEY IN SETTINGS.", C_DIM, 1, false);
+    } else {  // ---- the other pages: bullet points on banded rows, long lines wrapped to the panel
+        const int maxW = W - 36;
+        int y = Y + 26;
+        for (size_t i = 0; i < L.size(); i++) {
+            std::vector<std::string> lines;
+            std::string cur, word;
+            std::istringstream ws(L[i]);
+            while (ws >> word) {
+                const std::string t = cur.empty() ? word : cur + " " + word;
+                if (!cur.empty() && textW(t) > maxW) {
+                    lines.push_back(cur);
+                    cur = word;
+                } else
+                    cur = t;
+            }
+            if (!cur.empty()) lines.push_back(cur);
+            const int h = (int)lines.size() * 10 + 4;
+            if (i % 2 == 0) fillRect(X + 8, y - 2, W - 16, h, RGBA(0, 0, 0, 35));
+            fillRect(X + 12, y + 2, 3, 3, C_GOLD);
+            for (size_t j = 0; j < lines.size(); j++) text(X + 20, y + (int)j * 10, lines[j], C_TEXT, 1, false);
+            y += h + 2;
+        }
+    }
+    for (int i = 0; i < HELP_PAGES; i++) fillRect(X + W / 2 - HELP_PAGES * 4 + i * 8, Y + H - 17, 4, 4, i == helpPage ? C_GOLD : HEX(0x6a5030));  // page dots
     if (button(X + 10, Y + H - 22, 50, 14, "PREV", helpPage > 0, HEX(0x4a3a2a))) helpPage--;
     if (button(X + 66, Y + H - 22, 50, 14, "NEXT", helpPage < HELP_PAGES - 1, HEX(0x4a3a2a))) helpPage++;
     if (button(X + W - 70, Y + H - 22, 60, 14, "BACK", true, HEX(0x5d7a2e))) state = helpBack;

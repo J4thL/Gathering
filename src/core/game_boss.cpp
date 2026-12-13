@@ -8,6 +8,10 @@ V2 Game::bossLairPos() {
     bossLairMap = world.mapId;
     const int cx = MW / 2, cy = MH / 2;
     bossLair = V2(cx * TS + TS / 2, cy * TS + TS / 2);
+    if (world.lairX >= 0.f && world.lairY >= 0.f) {  // the generator gave it a den
+        bossLair = V2(world.lairX, world.lairY);
+        return bossLair;
+    }
     for (int r = 0; r < std::max(MW, MH) / 2; r++) {
         bool found = false;
         for (int y = cy - r; y <= cy + r && !found; y++)
@@ -41,10 +45,12 @@ void Game::bossKilled(Animal& a) {
     bossCool[b] = BOSS_RESPAWN;
     const int pay = bd->coins + 40 * std::min(bossKills[b] - 1, 5);
     p.coins += pay;
-    grantXp(SK_HUNTING, 250 + 60 * std::min(bossKills[b] - 1, 5));
+    grantXp(SK_HUNTING, bd->xp * (25 + 6 * std::min(bossKills[b] - 1, 5)) / 25);  // (the kill itself has already paid its own XP, at the biome's rate)
     shakeAmt = 7.f;
     audio.play(S_FELL, 0.8f);
     msg(std::string(bd->name) + " IS SLAIN!  +" + S(pay) + " COINS", C_GOLD);
+    checkChapters();
+    checkMastery();
 }
 
 namespace {
@@ -58,7 +64,7 @@ bool inCone(V2 o, V2 dir, V2 q, float reach, float half) {
     return c >= cosf(half);
 }
 // distance from q to the segment o -> o + dir * len
-float segDist(V2 o, V2 dir, float len, V2 q) {
+[[maybe_unused]] float segDist(V2 o, V2 dir, float len, V2 q) {
     const V2 d = q - o;
     const float t = std::max(0.f, std::min(len, d.x * dir.x + d.y * dir.y));
     return dist(q, o + dir * t);
@@ -69,7 +75,172 @@ float phaseTime(const BossMoveDef& m, int ph, bool enr) {
     else if (enr && (ph == BP_PREP || ph == BP_RECOVER)) t *= BOSS_ENRAGE_SPEED;
     return t;
 }
+
+// ---------------------------------------------------------------- the ambush: OLD SNAPJAW's dive (BM_AMBUSH)
+// PREP    he bellows, a pit of murk opens under him and he sinks (bubbles, rings, a splash as the back goes under)
+// WARN    under the surface and untouchable: only the plates and the eyes show, a wake behind them, bubbles along his path. For the first part he follows the hunter
+//         (the ring on the ground follows too); for the last BOSS_AMBUSH_LOCK seconds the spot is fixed, bubbles boil in it and rings close on it
+// EXEC    he bursts up at the spot: a fountain, mud thrown out, a ring of spray, wide rings on the water; the jaws snap in the air
+// RECOVER he is out of the water and open for a moment, streaming
+constexpr u32 W_DARK = 0xff8a9a5c, W_MID = 0xffc6cf9a, W_LITE = 0xffeef3d8, MUD_A = 0xff4a3a24, MUD_B = 0xff6a5634, BUB = 0xffd6e6c0;
+
+float smoothk(float x) { x = std::max(0.f, std::min(1.f, x)); return x * x * (3.f - 2.f * x); }
+
+void bubble(Game& g, float x, float y, float rise = 1.f) {
+    g.parts.push_back({x, y, g.frng.range(0.f, 3.f), g.frng.range(-5.f, 5.f), g.frng.range(-2.f, 2.f), g.frng.range(22.f, 40.f) * rise, g.frng.range(0.5f, 0.95f), 0.95f, g.frng.f() < 0.5f ? BUB : W_LITE, g.frng.f() < 0.25f ? 2 : 1, false});
+}
+void sprayUp(Game& g, V2 at, int n, float spread, float vzLo, float vzHi, u32 c0, u32 c1, u32 c2, int bigEvery = 5) {
+    for (int k = 0; k < n; k++) {
+        const float ang = g.frng.range(0.f, 6.2832f), sp = g.frng.range(spread * 0.15f, spread);
+        g.parts.push_back({at.x + cosf(ang) * 4.f, at.y + sinf(ang) * 2.f, g.frng.range(0.f, 6.f), cosf(ang) * sp * 0.8f, sinf(ang) * sp * 0.5f, g.frng.range(vzLo, vzHi), g.frng.range(0.8f, 1.3f), 1.3f,
+                           k % 3 == 0 ? c0 : (k % 3 == 1 ? c1 : c2), k % bigEvery == 0 ? 3 : (k % 2 ? 2 : 1), true});
+    }
+}
+// the burst when he comes up
+void ambushBurst(Game& g, const Animal& a, float R) {
+    const V2 at = a.pos;
+    sprayUp(g, at, 40, R * 1.1f, 120.f, 260.f, W_LITE, W_MID, W_DARK);          // the fountain
+    sprayUp(g, at, 14, R * 1.5f, 80.f, 190.f, MUD_A, MUD_B, MUD_A, 2);         // mud thrown out
+    for (int k = 0; k < 30; k++) {                                              // a ring of spray running out along the surface
+        const float ang = k / 30.f * 6.2832f;
+        g.parts.push_back({at.x + cosf(ang) * 8.f, at.y + sinf(ang) * 4.f, 1.f, cosf(ang) * R * 2.4f, sinf(ang) * R * 1.2f, 0.f, 0.42f, 0.42f, W_LITE, 1, false});
+    }
+    for (int k = 0; k < 4; k++) g.ripples.push_back({at.x, at.y, -0.13f * k, 1.15f, 2.4f - 0.2f * k, true});
+    for (int k = 0; k < 10; k++) bubble(g, at.x + g.frng.range(-R * 0.8f, R * 0.8f), at.y + g.frng.range(-R * 0.4f, R * 0.4f));
+}
+void ambushRun(Game& g, Animal& a, const BossMoveDef& M, float el, float dt) {
+    const float tot = std::max(0.05f, phaseTime(M, a.bossAct, a.bossEnr));
+    const float f = std::max(0.f, std::min(1.f, el / tot));
+    if (a.bossAct == BP_PREP) {
+        a.sub = smoothk((f - 0.18f) / 0.82f);                 // the bellow first, then down
+        static const float beat[3] = {0.f, 0.35f, 0.7f};
+        while (a.bossStep < 3 && f >= beat[a.bossStep]) {     // rings from the body at three beats: the murk opening
+            g.ripples.push_back({a.pos.x + g.frng.range(-6.f, 6.f), a.pos.y + g.frng.range(-2.f, 2.f), 0.f, 0.95f, 1.7f, true});
+            a.bossStep++;
+        }
+        a.bossAux -= dt;
+        if (a.bossAux <= 0.f) { a.bossAux = 0.04f; bubble(g, a.pos.x + g.frng.range(-45.f, 45.f) * (0.4f + a.sub), a.pos.y + g.frng.range(-4.f, 3.f)); }
+        if (f >= 0.72f && !a.bossHit) {                       // the back goes under
+            a.bossHit = true;
+            sprayUp(g, a.pos, 16, 38.f, 60.f, 130.f, W_LITE, W_MID, W_DARK);
+            g.ripples.push_back({a.pos.x, a.pos.y, 0.f, 1.0f, 2.2f, true});
+            g.audio.play(S_DIVE, 0.85f);
+        }
+    } else if (a.bossAct == BP_WARN) {
+        a.sub = 1.f;
+        const bool locked = a.bossT <= BOSS_AMBUSH_LOCK;
+        if (!locked) a.bossTgt = g.p.pos;                     // it follows the hunter
+        else if (a.bossStep == 0) {                           // the moment it locks: a ping and rings closing on the spot
+            a.bossStep = 1;
+            g.audio.play(S_PING, 0.85f);
+            for (int k = 0; k < 3; k++) g.ripples.push_back({a.bossTgt.x, a.bossTgt.y, -0.15f * k, 0.8f, 1.5f, true});
+        }
+        const V2 d = a.bossTgt - a.pos;
+        const float L = d.len();
+        const float swim = BOSS_AMBUSH_SPEED * (a.bossEnr ? 1.3f : 1.f);
+        const float spd = locked ? L / std::max(a.bossT, 0.04f) : swim;  // in the last moments it surges to the spot so that it is there when it comes up
+        if (L > 3.f) {
+            const V2 dir = d.norm();
+            a.bossDir = dir;
+            a.face = dir.x >= 0 ? 1 : -1;
+            g.stepAnimal(a, dir, std::min(spd, L / std::max(dt, 0.001f)), dt);
+        }
+        // the wake behind the plates and a trail of bubbles along its path
+        a.bossAux -= dt;
+        if (a.bossAux <= 0.f) {
+            a.bossAux = locked ? 0.05f : 0.09f;
+            if (((int)(el * (locked ? 20.f : 11.f))) % (locked ? 2 : 3) == 0) {  // you hear him coming: a bubble every few beats, louder the nearer he is
+                const float prox = std::max(0.f, std::min(1.f, 1.f - dist(a.pos, g.p.pos) / 260.f));
+                g.audio.playPitch(S_BUBBLE, 0.08f + 0.4f * prox * prox + (locked ? 0.1f : 0.f), 0.75f + 0.8f * g.frng.f());
+            }
+            const V2 back = a.bossDir * -1.f;
+            g.ripples.push_back({a.pos.x + back.x * 16.f, a.pos.y + back.y * 8.f, 0.f, 0.75f, 0.9f + (locked ? 0.5f : 0.f), true});
+            for (int k = 0; k < 2; k++) bubble(g, a.pos.x + back.x * g.frng.range(0.f, 34.f) + g.frng.range(-5.f, 5.f), a.pos.y + back.y * g.frng.range(0.f, 17.f) + g.frng.range(-3.f, 3.f));
+        }
+        if (locked) {                                           // the water boils on the spot
+            for (int k = 0; k < 2; k++) {
+                const float ang = g.frng.range(0.f, 6.2832f), r = g.frng.range(0.f, M.size * 0.85f);
+                bubble(g, a.bossTgt.x + cosf(ang) * r, a.bossTgt.y + sinf(ang) * r * 0.8f, 0.8f);
+            }
+        }
+    } else if (a.bossAct == BP_EXEC) {
+        a.sub = std::max(0.f, 1.f - el / 0.16f);                // up out of the water in a moment
+        if (el < 0.3f) sprayUp(g, a.pos, 3, M.size * 0.7f, 70.f, 170.f, W_LITE, W_MID, W_DARK, 2);  // the fountain keeps throwing water while he is in the air
+        a.bossAux -= dt;
+        if (a.bossAux <= 0.f && el < 0.4f) {                    // water streaming off the body
+            a.bossAux = 0.03f;
+            g.parts.push_back({a.pos.x + g.frng.range(-48.f, 48.f), a.pos.y + g.frng.range(-5.f, 2.f), g.frng.range(14.f, 50.f), g.frng.range(-8.f, 8.f), 0.f, g.frng.range(0.f, 40.f), 0.6f, 0.6f, g.frng.f() < 0.5f ? W_MID : W_DARK, 1, true});
+        }
+    } else if (a.bossAct == BP_RECOVER) {
+        a.sub = 0.f;
+        if (a.bossStep == 0) { a.bossStep = 1; g.audio.playPitch(S_HISS, 0.55f, 0.7f); }  // a long breath out
+        a.bossAux -= dt;
+        if (a.bossAux <= 0.f && el < 0.9f) {                    // still streaming, and the breath
+            a.bossAux = 0.05f;
+            g.parts.push_back({a.pos.x + g.frng.range(-48.f, 48.f), a.pos.y + g.frng.range(-5.f, 2.f), g.frng.range(8.f, 44.f), g.frng.range(-6.f, 6.f), 0.f, 0.f, 0.55f, 0.55f, g.frng.f() < 0.5f ? W_MID : W_DARK, 1, true});
+        }
+    }
+}
+
+// ---------------------------------------------------------------- OLD SNAPJAW's voice (the gator bosses speak with it; the other bosses are unchanged)
+// An alligator does not roar like a cat. It hisses a warning, slaps its jaws shut on a bite, bellows (a very low pulsing note that shakes the water on its back
+// into dancing drops), and when enraged or calling for help makes a rougher, higher roar. The bellow is mostly upper harmonics so a phone's speaker plays it.
+enum BossCue { VC_WARN, VC_BITE, VC_SLAM, VC_BELLOW, VC_ENRAGE, VC_CALL };
+void bossSay(Game& g, const Animal& a, int cue) {
+    if (a.kind != A_GATOR) return;
+    switch (cue) {
+        case VC_WARN: g.audio.playPitch(S_HISS, 0.5f, 0.62f); break;
+        case VC_BITE: g.audio.play(S_HSLAP, 0.95f); g.audio.playPitch(S_GGRUNT, 0.45f, 0.9f); break;
+        case VC_SLAM: g.audio.play(S_HSLAP, 0.8f); g.audio.playPitch(S_FELL, 0.6f, 0.7f); break;
+        case VC_BELLOW: g.audio.play(S_GBELLOW, 0.95f); break;
+        case VC_ENRAGE: g.audio.play(S_GROAR, 1.f); break;
+        case VC_CALL: g.audio.playPitch(S_GROAR, 0.7f, 1.3f); break;
+    }
+}
 }  // namespace
+
+// What the boss's body does while an attack plays: which clip, and how far through it (the clip is scrubbed by the attack's phase, not run by the clock,
+// so the wind-up is held for the whole warning and the bite lands exactly when the attack executes). Returns an animation state, or -1 to leave it to
+// the ordinary animation. `u` below is a position in the clip's frames: 0 is its first frame (the rear-back), the middle frames are the lunge, the last the recovery.
+int Game::bossPose(const Animal& a, const AnimalClips* ac, float& frac) const {
+    if (a.dead || a.bossAct == BP_IDLE || a.boss <= 0) return -1;
+    const BossMoveDef& M = BMOVE[a.bossMove];
+    const float tot = phaseTime(M, a.bossAct, a.bossEnr);
+    const float f = tot > 0.f ? std::max(0.f, std::min(1.f, 1.f - a.bossT / tot)) : 1.f;
+    const int mv = a.bossMove;
+    auto lastOf = [&](int st) { return (float)(ac->clip[st].n - 1); };
+    // show frame position u of clip st: the clip is scrubbed to it
+    auto scrub = [&](int st, float u) -> int {
+        const Clip& c = ac->clip[st];
+        if (c.n <= 0) return -1;
+        u = std::max(0.f, std::min(lastOf(st) + 0.98f, u));
+        const int fi = std::min(c.n - 1, (int)u);
+        float acc = 0.f;
+        for (int i = 0; i < fi; i++) acc += c.dur[i];
+        acc += (u - fi) * c.dur[fi];
+        frac = c.total() > 0.f ? acc / c.total() : 0.f;
+        return st;
+    };
+    if (mv == BM_AMBUSH) {  // the bellow as he starts to sink; under the water he swims (the ordinary animation); out of it, jaws wide, and the snap and gasp after
+        if (a.bossAct == BP_WARN) return -1;
+        if (a.bossAct == BP_PREP) { const int st = ac->poses[AN_ALERT] > 0 ? AN_ALERT : AN_ATTACK; return scrub(st, lastOf(st) * std::min(1.f, f * 1.5f)); }
+        if (a.bossAct == BP_EXEC) return scrub(AN_ATTACK, 1.f + (lastOf(AN_ATTACK) - 2.f) * f);
+        return scrub(AN_ATTACK, (lastOf(AN_ATTACK) - 1.f) + 0.98f * f);
+    }
+    const bool voice = mv == BM_ROAR || mv == BM_ENRAGE || mv == BM_SUMMON || mv == BM_EXPLOSION || mv == BM_CATACLYSM || mv == BM_METEOR;
+    const bool run = (mv == BM_CHARGE || mv == BM_JUMP) && a.bossAct == BP_EXEC;
+    if (run) return -1;
+    const int st = voice && ac->poses[AN_ALERT] > 0 ? AN_ALERT : AN_ATTACK;
+    if (ac->clip[st].n <= 0) return -1;
+    const float last = lastOf(st);
+    float u = 0.f;
+    if (voice) {  // the head comes up, the throat swells, the cry holds at the peak
+        u = a.bossAct == BP_PREP ? 0.f : a.bossAct == BP_WARN ? last * 0.85f * f : a.bossAct == BP_EXEC ? last : last * (1.f - 0.15f * f);
+    } else {      // rear back (held through the warning), lunge and bite on execute, snap shut and settle in recovery
+        u = a.bossAct == BP_PREP ? 0.f : a.bossAct == BP_WARN ? 0.9f * f : a.bossAct == BP_EXEC ? 1.f + (last - 2.f) * f : (last - 1.f) + 0.98f * f;
+    }
+    return scrub(st, u);
+}
 
 // One hit on the hunter from the boss (a dodge-roll's invulnerability makes it miss).
 void Game::bossStrike(Animal& a, float mul, bool combo) {
@@ -111,6 +282,13 @@ void Game::bossEnter(Animal& a, int phase) {
         a.bossDir = toP;
         a.face = toP.x >= 0 ? 1 : -1;
         audio.play(S_ERROR, 0.4f);
+        switch (a.bossMove) {  // what he says as he starts
+            case BM_ENRAGE: bossSay(*this, a, VC_ENRAGE); break;
+            case BM_SUMMON: bossSay(*this, a, VC_CALL); break;
+            case BM_ROAR: case BM_EXPLOSION: case BM_CATACLYSM: case BM_METEOR: case BM_AMBUSH: bossSay(*this, a, VC_BELLOW); break;
+            default: bossSay(*this, a, VC_WARN); break;
+        }
+        if (a.bossMove == BM_AMBUSH) shakeAmt = std::max(shakeAmt, 2.f);
     } else if (phase == BP_WARN) {
         // the aim is locked now: a sideways step or a roll gets out of the way
         a.bossDir = toP;
@@ -133,6 +311,11 @@ void Game::bossEnter(Animal& a, int phase) {
         }
         audio.play(S_ERROR, 0.5f);
     } else if (phase == BP_EXEC) {
+        switch (a.bossMove) {  // the jaws slap shut, or the tail comes down
+            case BM_BASIC: case BM_HEAVY: case BM_SWEEP: case BM_GRAB: case BM_MULTI: bossSay(*this, a, VC_BITE); break;
+            case BM_SLAM: case BM_SPIN: bossSay(*this, a, VC_SLAM); break;
+            default: break;
+        }
         switch (a.bossMove) {
             case BM_BASIC: case BM_HEAVY: case BM_SWEEP:
                 if (inCone(a.pos, a.bossDir, p.pos, M.size, M.size2)) {
@@ -210,6 +393,18 @@ void Game::bossEnter(Animal& a, int phase) {
                 break;
             case BM_MULTI: break;
             case BM_METEOR: break;
+            case BM_AMBUSH: {  // up through the murk at the spot it locked on: it swam there unseen, or is put there if the way was blocked
+                if (dist(a.pos, a.bossTgt) > 4.f && !world.solidTile((int)(a.bossTgt.x / TS), (int)(a.bossTgt.y / TS))) a.pos = a.bossTgt;
+                a.bossDir = (p.pos - a.pos).norm();
+                if (a.bossDir.len() < 0.01f) a.bossDir = V2(1.f, 0.f);
+                a.face = a.bossDir.x >= 0 ? 1 : -1;
+                if (dist(a.pos, p.pos) < M.size) { bossStrike(a, M.dmg); pSlowT = std::max(pSlowT, 1.f); }
+                shakeAmt = std::max(shakeAmt, 8.f);
+                audio.play(S_SPLASH, 1.f);
+                bossSay(*this, a, VC_BITE);
+                ambushBurst(*this, a, M.size);
+                break;
+            }
             case BM_CATACLYSM:
                 if (dist(a.pos, p.pos) < M.size && dist(bossSafe, p.pos) > M.size2) bossStrike(a, M.dmg);
                 shakeAmt = std::max(shakeAmt, 7.f);
@@ -228,6 +423,12 @@ void Game::bossRun(Animal& a, float dt) {
     a.bossT -= dt;
     a.busyT = std::max(a.busyT, 0.05f);
     const float el = phaseTime(M, a.bossAct, a.bossEnr) - a.bossT;  // seconds into the phase
+    if (a.bossMove == BM_AMBUSH) ambushRun(*this, a, M, el, dt);
+    if (a.kind == A_GATOR && (a.bossAct == BP_PREP || (a.bossAct == BP_WARN && a.bossMove != BM_AMBUSH)) && el < 1.1f) {  // the bellow shakes the water on his back into dancing drops
+        const int mv = a.bossMove;
+        if ((mv == BM_ENRAGE || mv == BM_SUMMON || mv == BM_EXPLOSION || mv == BM_AMBUSH || mv == BM_ROAR) && frng.f() < dt * 26.f)
+            parts.push_back({a.pos.x + frng.range(-42.f, 42.f), a.pos.y + frng.range(-6.f, 2.f), frng.range(14.f, 34.f), 0.f, 0.f, frng.range(25.f, 60.f), 0.55f, 0.55f, 0xffeef3d8, 1, true});
+    }
     if (a.bossAct == BP_EXEC) {
         switch (a.bossMove) {
             case BM_CHARGE: {  // the rush along the red line
@@ -312,6 +513,7 @@ void Game::bossRun(Animal& a, float dt) {
         bossEnter(a, BP_RECOVER);
     } else {
         a.bossAct = BP_IDLE;
+        a.sub = 0.f;
         a.bossLast = a.bossMove;
         a.bossCd = a.bossEnr ? BOSS_COOLDOWN * 0.6f : BOSS_COOLDOWN;
         a.busyT = 0.f;
@@ -413,9 +615,10 @@ void Game::updateBosses(float dt) {
     if (dl < BOSS_SEEN_RANGE) bossSeen[b] = true;
     Animal* boss = liveBoss();
     if (!boss && bossCool[b] <= 0 && dl < BOSS_WAKE_RANGE) {  // the hunter has walked into the lair
-        Animal* a = spawnAnimal(bd->kind, lair, 0, TR_LEGENDARY);
+        Animal* a = spawnAnimal(bd->kind, lair, bd->variant, TR_LEGENDARY);
         if (a) {
             a->boss = b + 1;
+            if (bd->sizeMul != 1.f) { a->scale *= bd->sizeMul; a->bodyH = ANIMAL[a->kind].bodyH * a->scale; }
             a->maxhp = a->hp = std::max(1, (int)lroundf(a->maxhp * bd->hpMul));
             a->bossCd = 2.f;
             a->st = AS_CHASE;
@@ -434,6 +637,24 @@ void Game::updateBosses(float dt) {
     // a boss never breaks off a fight (unless it is terrified)
     if (a.st == AS_FLEE && !a.fleeAnimal && a.fearT <= 0 && dp < 400.f) { a.st = AS_CHASE; a.stT = 10.f; }
     a.calmT = 0;
+    if (a.kind == A_GATOR && a.bossAct == BP_IDLE && dist(a.pos, p.pos) < 260.f && a.vel.len() > 25.f) {  // the tread of something that heavy: a deep step, and the ground feels it
+        const float ph = timeAcc * 2.3f;
+        if ((int)ph != (int)(ph - dt * 2.3f)) { audio.playPitch(S_STEP_MUD, 0.5f, 0.5f); shakeAmt = std::max(shakeAmt, 0.7f); }
+    }
+    if (world.arenaR > 0.f && a.bossAct == BP_IDLE) {  // the arena: the boss does not follow the hunter out of it. It goes home to its lair and recovers until the hunter comes back.
+        const V2 ac(world.arenaX, world.arenaY);
+        if (dist(p.pos, ac) > world.arenaR + BOSS_LEASH_MARGIN) {
+            a.busyT = 0.08f;
+            a.stunT = 0.f;
+            a.bossCd = std::max(a.bossCd, 1.5f);
+            a.hpShow = 0.f;
+            const V2 d = lair - a.pos;
+            if (d.len() > 8.f) { stepAnimal(a, d.norm(), ANIMAL[a.kind].run * 0.55f, dt); a.face = d.x >= 0 ? 1 : -1; }
+            a.bossHeal += dt * a.maxhp * BOSS_LEASH_HEAL;
+            if (a.bossHeal >= 1.f) { const int h = (int)a.bossHeal; a.hp = std::min(a.maxhp, a.hp + h); a.bossHeal -= h; }
+            return;
+        }
+    }
     if (a.bossAct != BP_IDLE) {  // an attack is playing
         if (a.stunT > 0 && a.bossAct != BP_EXEC) a.stunT = 0;  // a boss shrugs off being stunned in the middle of an attack
         bossRun(a, dt);
@@ -543,6 +764,24 @@ void Game::drawBossTelegraph() {
                 fillRect(tx + 9, ty, 4, 1, c);
                 break;
             }
+            case BS_TRACK: {  // the ambush: a faint ring that follows the hunter; then solid red on a fixed spot, with rings closing in on it
+                const int tx = (int)a.bossTgt.x - camX, ty = (int)a.bossTgt.y - camY;
+                const bool locked = exec || a.bossT <= BOSS_AMBUSH_LOCK;
+                if (!locked) {
+                    const float pr = 0.5f + 0.5f * sinf(timeAcc * 9.f);
+                    circle(tx, ty, M.size, RGBA(226, 52, 38, (int)(14 + 10 * pr)), RGBA(255, 150, 120, (int)(70 + 50 * pr)));
+                } else {
+                    const float lk = exec ? 1.f : 1.f - a.bossT / BOSS_AMBUSH_LOCK;
+                    circle(tx, ty, M.size, fill, rim);
+                    for (int k = 0; k < 2; k++) {  // rings that shrink onto the spot
+                        const float ph = fmodf(lk * 1.6f + k * 0.5f, 1.f);
+                        const float R = M.size * (1.9f - 0.9f * ph);
+                        const u32 rc = RGBA(255, 120, 90, (int)(210.f * (1.f - ph)));
+                        groundShape(*this, tx, ty, (int)R + 2, (int)(R * 0.8f) + 2, [R](float dx, float dy) { const float d2 = dx * dx + dy * dy; return d2 <= R * R && d2 >= (R - 2.2f) * (R - 2.2f); }, rc, rc);
+                    }
+                }
+                break;
+            }
             case BS_SAFE: {  // red everywhere except the green zone
                 circle(ax, ay, M.size, fill, rim);
                 const int sx = (int)bossSafe.x - camX, sy = (int)bossSafe.y - camY;
@@ -552,7 +791,10 @@ void Game::drawBossTelegraph() {
             }
             default: break;
         }
-        if (!exec) textC(ax, ay - 40, M.name, C_RED, 1, true);
+        if (!exec) {  // (the ambush names the spot, not the boss that is hidden under the water)
+            const V2 tp = M.shape == BS_TRACK ? a.bossTgt : a.pos;
+            textC((int)tp.x - camX, (int)tp.y - camY - 40, M.name, C_RED, 1, true);
+        }
     }
 }
 
@@ -562,7 +804,6 @@ void Game::drawWildBossBar() {
     if (!b || dist(b->pos, p.pos) > 360.f) return;
     const BossDef* bd = bossForBiome(b->biome);
     const char* nm = bd ? bd->name : "BOSS";
-    const int w = 150, x = (LW - w) / 2, y = 14;
-    textC(LW / 2, y - 9, nm, C_RED, 1, true);
-    bar(x, y, w, 4, (float)b->hp / b->maxhp, HEX(0xd8443f), HEX(0x2a1210));
+    const float f = (float)b->hp / b->maxhp;
+    drawBossFrame(nm, f, HEX(0xd8443f), 1, f < BOSS_ENRAGE_HP, "");
 }

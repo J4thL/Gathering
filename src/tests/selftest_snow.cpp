@@ -487,7 +487,7 @@ void testBushes(SelfTest& t) {
     g.timeAcc = 1000.f;
     check(g.bushSnowK(bi) == 1.f, "a shrub starts out banked with snow");
     const float cover0 = g.bushCoverAt(bp);
-    check(cover0 > 0.2f && g.bushCoverAt(bp + V2(40.f, 0.f)) == 0.f || g.bushCoverAt(bp + V2(40.f, 0.f)) < cover0, "standing in a bush gives cover, a few steps away does not");
+    check((cover0 > 0.2f && g.bushCoverAt(bp + V2(40.f, 0.f)) == 0.f) || g.bushCoverAt(bp + V2(40.f, 0.f)) < cover0, "standing in a bush gives cover, a few steps away does not");
     g.bushBrushed(bi, bp + V2(-6.f, 0.f), 20.f, true);
     check(g.bushSnowK(bi) == 1.f, "a slow brush leaves the snow on");
     g.timeAcc += 1.f;
@@ -540,6 +540,122 @@ void testBushes(SelfTest& t) {
     }
     g.animals.clear();
     g.timeAcc = time0;
+    g.interior = interior0;
+    g.delve = delve0;
+    g.loadMapWorld(map0);
+    g.p.pos = pos0;
+}
+
+// ---- swamp stealth: reeds give cover (a few stems together hide a hunter), the slider at 0 turns it off, and an animal sees a hunter in the reeds less well
+void testSwampStealth(SelfTest& t) {
+    Game& g = t.g;
+    auto check = [&](bool ok, const char* what) { t.check(ok, what); };
+    printf("swamp stealth\n");
+    const int map0 = g.world.mapId;
+    const V2 pos0 = g.p.pos;
+    const int interior0 = g.interior, delve0 = g.delve;
+    g.loadMapWorld(B_SWAMP);
+    g.animals.clear();
+    g.interior = -1;
+    g.delve = -1;
+    g.p.dead = false;
+    g.state = ST_PLAY;
+    V2 best;
+    float bc = 0.f;
+    int nReed = 0;
+    for (const Decor& d : g.world.decor)
+        if (d.kind == D_REEDS0 || d.kind == D_REEDS1) {
+            nReed++;
+            const float c = g.bushCoverAt(V2(d.x, d.y));
+            if (c > bc) { bc = c; best = V2(d.x, d.y); }
+        }
+    check(nReed > 50, "the swamp has reeds");
+    check(bc > 0.25f && bc <= 0.65f + 1e-4f, "standing among reeds gives some cover, never more than 65%");
+    const float keep = g.world.tune.wReedCover;
+    g.world.tune.wReedCover = 0.f;
+    check(g.bushCoverAt(best) < 0.01f, "with the reed cover slider at 0 the reeds hide nobody");
+    g.world.tune.wReedCover = keep;
+    // the swamp's noise: splashing through murk and creaking boards carry; standing still and the slider at 0 do not
+    {
+        V2 murk;
+        bool found = false;
+        for (int ty = 8; ty < MH - 8 && !found; ty++)
+            for (int tx = 8; tx < MW - 8 && !found; tx++)
+                if (g.world.tileAt(tx * TS + 8.f, ty * TS + 8.f) == T_MURK) murk = V2(tx * TS + 8.f, ty * TS + 8.f), found = true;
+        check(found, "the swamp has murk");
+        if (found) {
+            g.p.pos = murk;
+            g.p.walking = true; g.p.sprinting = false;
+            const float walk = g.hunterNoiseMul();
+            g.p.sprinting = true;
+            const float sprint = g.hunterNoiseMul();
+            g.p.sprinting = false; g.p.walking = false;
+            const float still = g.hunterNoiseMul();
+            g.p.walking = true;
+            const float keepN = g.world.tune.swampNoise;
+            g.world.tune.swampNoise = 0.f;
+            const float off = g.hunterNoiseMul();
+            g.world.tune.swampNoise = keepN;
+            check(walk > 1.2f && sprint > walk && still == 1.f && off == 1.f, "wading through murk is louder, a sprint louder still, standing still and the slider at 0 are not");
+            g.p.walking = false;
+        }
+    }
+    // the alligator lies in wait: a hunter standing right on top of it is bitten once and it slides back (it does not keep after him); with the slider at 0 it charges as before
+    {
+        V2 spot;
+        bool found = false;
+        for (int ty = 8; ty < MH - 8 && !found; ty++)
+            for (int tx = 8; tx < MW - 8 && !found; tx++) {
+                bool ok = true;
+                for (int dy = -1; dy <= 1 && ok; dy++)
+                    for (int dx = -2; dx <= 2 && ok; dx++) ok = g.world.tileAt((tx + dx) * TS + 8.f, (ty + dy) * TS + 8.f) == T_MURK;
+                if (ok) spot = V2(tx * TS + 8.f, ty * TS + 8.f), found = true;
+            }
+        check(found, "the swamp has a stretch of murk wide enough for a gator");
+        if (found) {
+            for (int mode = 0; mode < 2; mode++) {
+                g.world.tune.gatorAmbush = mode == 0 ? 1.f : 0.f;
+                g.animals.clear();
+                g.p.hp = g.p.maxhp;
+                g.p.invuln = 0.f;
+                g.p.dead = false;
+                g.p.pos = spot + V2(10.f, 0.f);
+                g.spawnAnimal(A_GATOR, spot, 0, TR_COMMON);
+                g.animals[0].st = AS_REST;
+                g.animals[0].stT = 500.f;
+                g.animals[0].face8 = F_E;
+                g.animals[0].calmT = 0.f;
+                bool backed = false, bitten = false;
+                for (int i = 0; i < 80; i++) {
+                    g.p.sprinting = false;
+                    g.p.walking = false;
+                    g.updateAnimals(0.05f);
+                    backed = backed || g.animals[0].backOff;
+                    bitten = bitten || g.p.hp < g.p.maxhp;
+                }
+                if (mode == 0) check(bitten && backed, "an alligator lying in wait bites a hunter right on top of it and slides back under");
+                else check(bitten && !backed, "with the gator ambush slider at 0 it bites and keeps after the hunter");
+            }
+            // at some distance (outside the strike range but inside its notice range) it lies still and does not come for you
+            g.world.tune.gatorAmbush = 1.f;
+            g.animals.clear();
+            g.p.hp = g.p.maxhp;
+            g.p.pos = spot + V2(0.f, 0.f) + V2(52.f, 0.f);
+            g.spawnAnimal(A_GATOR, spot, 0, TR_COMMON);
+            g.animals[0].st = AS_REST;
+            g.animals[0].stT = 500.f;
+            g.animals[0].face8 = F_E;
+            g.animals[0].calmT = 0.f;
+            for (int i = 0; i < 40; i++) {
+                g.p.sprinting = false;
+                g.p.walking = false;
+                g.updateAnimals(0.05f);
+            }
+            check(g.animals[0].st != AS_CHASE && g.p.hp == g.p.maxhp, "and one that is a few steps away is left lying where it is");
+        }
+        g.world.tune.gatorAmbush = 1.f;
+        g.animals.clear();
+    }
     g.interior = interior0;
     g.delve = delve0;
     g.loadMapWorld(map0);

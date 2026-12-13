@@ -311,7 +311,7 @@ void Game::questEvent(int type, int id, int n) {
         msg("QUEST DONE: " + quest.title + " - SEE THE ELDER", C_GREEN);
         fxRing(p.pos, C_GOLD, 20, 26), fxSparkle(p.pos, C_GOLD, 14, 30);
         ftext(p.pos + V2(0, -30), "QUEST DONE!", C_GREEN, 1.6f);
-        audio.play(S_PICKUP);
+        audio.play(S_QUEST_GOAL, 0.7f);
     }
 }
 
@@ -320,7 +320,7 @@ void Game::acceptQuest() {
     questActive = true;
     questProg = 0;
     msg("QUEST ACCEPTED: " + quest.title, C_GOLD);
-    audio.play(S_PICKUP);
+    audio.play(S_QUEST_ACCEPT, 0.7f);
     save();
 }
 
@@ -340,7 +340,8 @@ void Game::turnInQuest() {
     }
     msg("QUEST COMPLETE! " + reward, C_GOLD);
     ftext(p.pos + V2(0, -30), "+" + S(quest.coins) + " COINS", C_GOLD, 1.6f);
-    audio.play(S_CRAFT);
+    audio.play(S_QUEST_DONE, 0.7f);
+    audio.play(S_COIN, 0.35f);
     addRep(10);
     questIdx++;
     questActive = false;

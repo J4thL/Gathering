@@ -4,6 +4,7 @@
 #include <iterator>
 #include <set>
 #include "core/game.hpp"
+#include "player/xp_tuning.hpp"
 
 static void stepFrames(Game& g, int n, float dt = 1.f / 60.f) {
     for (int i = 0; i < n; i++) g.update(dt);
@@ -475,7 +476,8 @@ int delveTest(Game& g) {
             k = nullptr;
             for (auto& m : g.mons) if (m.kind == MK_KING) k = &m;
         }
-        check(g.delveMem[DV_FROST3].bossDead && g.p.sk.s[SK_HUNTING].xp - hx >= 2000, "the king falls: large XP");
+        check(g.delveMem[DV_FROST3].bossDead && g.p.sk.s[SK_HUNTING].xp - hx >= 300 && g.p.sk.s[SK_HUNTING].xp - hx < 1500, "the king falls: a large but bounded XP payout (about a third of the snowfield's climb, no shortcut past the gates)");
+        check(delveXp(1000, 1, 10) == 600 && delveXp(1000, 40, 10) < delveXp(1000, 15, 10) && delveXp(1000, 99, 10) >= 120 && delveXp(1, 1, 10) == 1, "delve XP: x0.6, shrinking for a hunter far above the delve's level (floor 20%), never below 1");
         bool chest3 = false;
         for (auto& c : g.dchests) chest3 = chest3 || c.tier == 3;
         check(chest3, "his treasure chest appears");
@@ -643,6 +645,30 @@ int delveTest(Game& g) {
         for (const GroundItem& it : g.items)
             if (it.item == itemMat(M_RELIC) || it.item == itemMat(M_VOIDSHARD) || it.item == itemMat(M_GLOWCAP)) found += it.n;
         check(found > 0, "monsters of the depths drop dungeon-only materials");
+        {  // the Depths are one sunken desert ruin on every floor: no mine and no snow fortress
+            bool pure = true, mineProp = false, tombProps = false;
+            for (int f : {1, 2, 5, 9, 11, 21, 31}) {
+                g.endlessFloor = f;
+                g.world.endlessFloor = f;
+                g.delveGo(DV_ENDLESS, true);
+                for (int y = 0; y < MH; y++)
+                    for (int x = 0; x < MW; x++) {
+                        const int t = g.world.tile[y][x];
+                        if (t == T_CFLOOR || t == T_CWALL || t == T_RAIL) pure = false;
+                    }
+                for (const Prop& pr : g.world.props) {
+                    if (pr.kind == P_BEAM || pr.kind == P_MINECART || pr.kind == P_EQUIP || pr.kind == P_DEBRIS || pr.kind == P_CAVECRYSTAL) mineProp = true;
+                    if (pr.kind == P_PILLAR || pr.kind == P_BRAZIER || pr.kind == P_STATUE) tombProps = true;
+                }
+                check(g.ruinPal() == (endlessTier(f) >= 2 ? 1 : 0), "the floor wears the palette of its tier (the ruins above, the tombs below)");
+            }
+            check(pure && !mineProp, "no floor of the Depths has mine tiles or mine props");
+            check(tombProps, "the halls have columns, braziers and statues");
+            check(!strcmp(g.monName(MK_ICESKEL), "TOMB SKELETON") && !strcmp(g.monName(MK_KING), "THE DEPTH WARDEN") && !strcmp(g.monName(MK_FROSTWOLF), "SAND HOUND"), "the Depths' creatures have tomb names");
+            g.endlessFloor = 2;
+            g.world.endlessFloor = 2;
+            g.delveGo(DV_ENDLESS, true);
+        }
         g.endlessFloor = 10;
         g.world.endlessFloor = 10;
         g.delveGo(DV_ENDLESS, true);
@@ -736,6 +762,72 @@ void delveShots(Game& g, const std::string& dir) {
         k->hp = k->maxhp / 4;
         for (int i = 0; i < 200; i++) g.update(1.f / 60.f);
         shot("12_king_phase3");
+    }
+    printf("%d screenshots written to %s\n", n, dir.c_str());
+}
+
+// --endlessshots DIR: screenshots of the Endless Depths: the ruins (tier 0), the traps of the second tier, the tombs (tier 2) and the warden's hall
+void endlessShots(Game& g, const std::string& dir) {
+    g.newGame();
+    g.state = ST_PLAY;
+    g.p.hp = g.p.maxhp = 100000.f;
+    g.p.setArmor(8);
+    g.ensureMonsterArt();
+    int n = 0;
+    auto shot = [&](const std::string& name) {
+        stepFrames(g, 20);
+        g.setCam(0, true);
+        g.render();
+        g.saveCanvas((dir + "/" + name + ".png").c_str());
+        n++;
+    };
+    g.p.setArmor(ENDLESS_ARMOR_NEED);
+    auto toFloor = [&](int f) {
+        g.bldCd = 0;
+        if (g.delve != DV_ENDLESS) { g.endlessCheckpoint = 0; g.enterDelve(DV_ENDLESS); }
+        g.endlessFloor = f;
+        g.world.endlessFloor = f;
+        g.delveGo(DV_ENDLESS, true);
+    };
+    for (int f : {1, 11, 21}) {
+        toFloor(f);
+        const std::string tag = "floor" + std::to_string(f) + "_";
+        shot(tag + "a_arrival");
+        standAt(g, g.world.spawn + V2(150, 0));
+        shot(tag + "b_hall");
+        int shown = 0;
+        for (size_t i = 0; i < g.mons.size() && shown < 3; i += 6) {
+            standAt(g, g.mons[i].pos + V2(-40, 12));
+            g.mons[i].awake = true;
+            shot(tag + "c_mon" + std::to_string(shown++));
+        }
+        if (g.world.stairsDn.x > 0) {
+            standAt(g, g.world.stairsDn + V2(-28, 10));
+            shot(tag + "d_stairs");
+        }
+    }
+    for (int f : {2, 21}) {  // the creatures in their tomb dress, side by side
+        toFloor(f);
+        standAt(g, g.world.spawn + V2(150, 0));
+        g.mons.clear();
+        const int kinds[9] = {MK_BAT, MK_SPIDER, MK_GOLEM, MK_CAVEWOLF, MK_ICESKEL, MK_FROSTWOLF, MK_ICEGOLEM, MK_KNIGHT, MK_MAGE};
+        for (int i = 0; i < 9; i++) g.spawnMonster(kinds[i], g.p.pos + V2(-76.f + (i % 5) * 38.f, -30.f + (i / 5) * 46.f), 0.5f, false, -1);
+        shot("bestiary_floor" + std::to_string(f));
+    }
+    toFloor(10);
+    shot("floor10_a_arrival");
+    standAt(g, g.world.bossDoor + V2(0, 20));
+    shot("floor10_b_door");
+    g.bldCd = 0;
+    g.delveInteract();
+    Monster* k = nullptr;
+    for (auto& m : g.mons) if (m.kind == MK_KING) k = &m;
+    if (k) {
+        standAt(g, k->pos + V2(0, 110));
+        k->awake = true;
+        shot("floor10_c_warden_wakes");
+        for (int i = 0; i < 120; i++) g.update(1.f / 60.f);
+        shot("floor10_d_warden_fight");
     }
     printf("%d screenshots written to %s\n", n, dir.c_str());
 }

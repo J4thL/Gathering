@@ -10,11 +10,14 @@
 #include <vector>
 #include "core/audio.hpp"
 #include "core/settings.hpp"
+#include "core/ui_style.hpp"
 #include "items/inventory.hpp"
 #include "animals/mounts.hpp"
 #include "npcs/quests.hpp"
+#include "npcs/chapters.hpp"
 #include "art/sprites.hpp"
 #include "world/world.hpp"
+#include "world/forest_atmos.hpp"
 #include "world/bush_react.hpp"
 #include "gathering/resources.hpp"
 #include "player/skills.hpp"
@@ -60,6 +63,7 @@ struct Villager {
     bool moving = false;
     bool hasTarget = false;
     bool faceLeft = false;
+    int view = 0;        // 0 front (walking down the screen), 1 back (up), 2 side (the picture faces right; faceLeft mirrors it)
 };
 
 // chase limits: an aggressive animal gives up after its chase timer (about 12 s) or CHASE_RANGE pixels from where the chase began, then
@@ -105,6 +109,7 @@ struct Animal {
     int tier = 0;         // 0 common .. 3 legendary (see fauna.hpp)
     float scale = 1.f;    // body scale (tier)
     float air = 0.f;      // height above the ground (flyers)
+    float sub = 0.f;      // 0..1: how far an alligator lies under the murk (drawn only: it surfaces when it hunts, is hurt or leaves the water)
     // ---- animation (only used by species with a full animation set, see animal_anim.hpp)
     Animator anim;
     int face8 = F_E;      // 4-way facing
@@ -125,6 +130,7 @@ struct Animal {
     int bossMove = 0, bossLast = -1, bossStep = 0;  // the attack now playing (BossMove), the one before, and a counter inside it (combo hit, meteor)
     float bossT = 0, bossCd = 3.f, busyT = 0, bossAux = 0;  // seconds left in the phase; wait until the next attack; busyT freezes the ordinary AI while an attack plays
     bool bossHit = false, bossEnr = false;  // the attack has landed already; the boss is enraged
+    float bossHeal = 0.f;              // health a boss that went home to its lair has recovered but not yet been given (whole points are added)
     V2 bossDir, bossTgt;               // where it aimed when the warning began (the hunter can sidestep it); a leap's landing spot
     float stunT = 0, fearT = 0, poisonT = 0, poisonTick = 0;  // status effects (combat/effects.hpp): frozen / bolting from the hunter / losing health
     // ---- daily routine (the home forest's four species, see game_animals.cpp): where it sleeps, drinks, and what it is up to
@@ -219,7 +225,8 @@ struct Player {
     int bagUsed() const { return inv.usedSlots(); }  // slots in use
     int bagCap() const { return inv.capacity(); }   // always 100
     int mountKg = 0;  // extra carrying capacity while riding a mount
-    int carryLimit() const { return (bag >= 0 ? (int)lroundf(PACK_CARRY_KG[bag] * qualityDef(bagQ).stat) : BASE_CARRY_KG) + mountKg + RANK_CARRY_KG * sk.rank() + (has(CG_PORTERBELT) ? 25 : 0); }  // kg (+ the hunter rank)
+    int masteryKg = 0;  // extra carrying capacity from mastered biomes (npcs/chapters.hpp; set from Game::masteryMask)
+    int carryLimit() const { return (bag >= 0 ? (int)lroundf(PACK_CARRY_KG[bag] * qualityDef(bagQ).stat) : BASE_CARRY_KG) + mountKg + RANK_CARRY_KG * sk.rank() + (has(CG_PORTERBELT) ? 25 : 0) + masteryKg; }  // kg (+ the hunter rank)
     void syncPack() { inv.maxWeight = (float)carryLimit(); }  // call after the worn bag changes
     int hotSlotOf(int itemId) const {
         for (int i = 0; i < HOT_N; i++)
@@ -240,6 +247,14 @@ struct Proj {
 };
 // one full day-night cycle in real seconds (dayT / DAY_LEN is the day count; tod() is the fraction through it)
 constexpr float DAY_LEN = 600.f;
+// who asks for an order: the six town buildings (BLD_*), the four market stalls and Elder Holt (the festival order)
+enum OrderClient { CL_SMITH = 0, CL_TANNER, CL_WORKSHOP, CL_STORE, CL_FLOWER, CL_SALON, CL_PRODUCE, CL_CLOTH, CL_BAKERY, CL_HERBS, CL_ELDER, CL_COUNT };
+enum OrderKind { OK_NORMAL = 0, OK_RUSH, OK_FESTIVAL };
+struct FestivalGift { int mat, n; };   // the keepsake Elder Holt gives for the festival order: a rarer thing each week
+FestivalGift festivalGift(int day);
+const char* orderClientName(int c);   // "BLACKSMITH" ... (game_economy.cpp)
+const char* orderClientTag(int c);    // the short form for the order rows ("SMITH", "BAKERY")
+constexpr float RUSH_END = 0.5f;      // a rush order can be filled until the day is this far through (dusk: tod() is 0 at dawn)
 // how long things lie around before they are gone (seconds); the last DESPAWN_WARN seconds they blink
 constexpr float THROWN_LIFE = 300.f;         // a thrown weapon or an arrow
 constexpr float DROP_LIFE = 600.f;           // a stack the hunter dropped (or a baby a kill left)
@@ -272,6 +287,8 @@ struct Part {
 };
 struct Ripple {  // a ring spreading over water; t < 0 is a delay before it begins
     float x, y, t, max;
+    float scale = 1.f;  // 1: a seal's ring; the swamp boss's dive and eruption throw much wider ones
+    bool murk = false;  // drawn in the swamp's olive whatever the ground under it is (the boss's dive opens a pit of murk wherever it is)
 };
 struct FText {
     V2 p;
@@ -499,18 +516,22 @@ struct Game {
     int menuSel = 0;      // the highlighted title-screen button (0 new game, 1 continue, 2 settings, 3 quit)
     float fpsAvg = 60.f;  // smoothed frames per second, for the FPS counter
 
+    bool fixedWorlds = false;  // the self-tests and the other tools: a new game builds the fixed world, never a random one (else every test after the one that starts a game runs on a different world each time)
     uint32_t worldSeed = WORLD_SEED;  // the seed every map of this game is generated from: random per new game, kept in the save
     bool newGameAsk = false;          // the title screen is asking "replace your saved game?"
     int shapeWait = 0;                // frames left before the new world is built: the title shows "SHAPING THE WORLD" meanwhile
     float newGameAskT = 0;            // Enter is ignored for a moment after the question opens, so a double press cannot confirm it
     int kills = 0, sold = 0;
     // ---- town economy (game_economy.cpp): reputation, shop demand and the daily orders board
-    struct Order { int item = -1, q = 0, n = 0, pay = 0, rep = 0; bool done = false; };
+    // an order: who asks for it (a CL_* client: a shop or a market stall) and what kind it is (OK_NORMAL, OK_RUSH: pays double but only until dusk,
+    // OK_FESTIVAL: the big order of every seventh day). `client` -1 (an old save) reads as the general store.
+    struct Order { int item = -1, q = 0, n = 0, pay = 0, rep = 0; bool done = false; int client = -1, kind = 0; };
     int rep = 0, repAcc = 0, lastDay = 1;  // reputation points, coins sold toward the next point, the day the market last moved
     float demand[M_COUNT] = {};               // what the store pays for each material, as a multiplier (0.7 .. 1.3)
     // today's hunt trial (bestiary.cpp): a daily kill goal - a number of one species, or (Warden and up, some days) a legendary animal
     struct Trial { int kind = 0 /*0 species, 1 legendary*/, species = 0, need = 0, got = 0, pay = 0; bool done = false; } trial;
     Order orders[3];                       // today's orders (rebuilt from the day number; only `done` is saved)
+    bool boardMode = false;                // the store panel is showing as the notice board in the street (orders only; npcs/town.cpp)
     int bestMask[A_COUNT] = {};            // bestiary: which tiers (bit per tier 0..3) of each species the hunter has killed
     int trophyMask = 0;           // trophies already paid out (bit per trophy, saved as "trophy <mask>")
     bool trophyOpen = false;      // the TROPHIES list is showing over the bestiary tab
@@ -520,6 +541,10 @@ struct Game {
     int questIdx = 0, questProg = 0;
     bool questActive = false;
     Quest quest;  // cached questAt(questIdx), refreshed whenever questIdx changes
+    // story chapters and biome mastery (game_gates.cpp, npcs/chapters.hpp): checked in the background, saved as "progress <chapter> <mask>"
+    int chapter = 0;       // chapters finished (CHAPTER_N = all of them)
+    int masteryMask = 0;   // biomes mastered (a bit per biome)
+    float masteryCd = 0;   // seconds until the next check
     // biomes
     int curBiome = B_HOME, pendBiome = B_HOME;
     float pendT = 0, bannerT = 0;
@@ -589,6 +614,7 @@ struct Game {
     void bossChoose(Animal& a, float dp);
     void bossEnter(Animal& a, int phase);
     void bossRun(Animal& a, float dt);
+    int bossPose(const Animal& a, const AnimalClips* ac, float& frac) const;  // the attack animation the boss body should be in (-1: the ordinary one)
     void bossStrike(Animal& a, float mul, bool combo = false);
     void updateBossShots(float dt);
     V2 bossLairPos();
@@ -606,6 +632,17 @@ struct Game {
     bool endlessDescend();                                          // take the stairs down to the next floor
     void endlessBossKilled(const Monster& m);
     std::string delveBossName() const;
+    // the Endless Depths are a sunken desert ruin: which sandstone palette the floor wears (0 the ruins, 1 the tombs below), or -1 elsewhere
+    int ruinPal() const { return delve == DV_ENDLESS ? (endlessTier(endlessFloor) >= 2 ? 1 : 0) : -1; }
+    // the Depths' "ice" effects (sparks, puffs, bursts) are sand and sun-fire: the cold colours of the shared code map to sandstone ones there
+    u32 coldFx(u32 c) const {
+        if (ruinPal() < 0) return c;
+        if (c == HEX(0xdff6ff)) return HEX(0xf0dca4);
+        if (c == HEX(0xcdf1ff)) return HEX(0xe8d4a0);
+        if (c == HEX(0x8ecff0)) return HEX(0xc8a468);
+        return c;
+    }
+    const RuinSet* ruinSet() const { const int p = ruinPal(); return p >= 0 ? &A.D.ruin[p] : nullptr; }
     HAnimal* companionAnimal();
     int mountKgNow(const HAnimal& m) const;
     static int bondLevel(int bond);
@@ -648,6 +685,21 @@ struct Game {
     float shadowBoost = 1.f;  // test shots only (--smith): multiplies how dark the shadows are, so their shape is easy to judge
     SDL_Texture* shadowSoftTex = nullptr;  // the same layer at half size: scaling it down and up again softens the shadows' edges
     SDL_Texture* shadowModTex = nullptr;   // half size: the shadow as a colour (white = no shadow) that is multiplied over the picture
+    // the forest's light and air (game_forest_atmos.cpp): the pictures, the baked canopy and wetness of the map, the dampness the rain leaves, and this frame's layers
+    SDL_Texture *faShade = nullptr, *faSpots = nullptr, *faMist = nullptr, *faBeam = nullptr, *faVig = nullptr;
+    fatmos::Fields faFields;
+    fatmos::Layers faLayers;
+    float faDamp = 0.f, faDampT = -1.f, faCanopyHunter = 0.f, faStampT = -1.f;
+    int faStampX = -99999, faStampY = -99999;
+    bool faActive = false;
+    bool forestAtmosCompose();
+    SDL_Texture* faGlow = nullptr;     // the pool of light where a shaft lands
+    bool forestFieldsReady();          // bakes the canopy, wetness and character maps of this map when they are not (the atmosphere, the ground life and the sound all use them)
+    float forestCanopyHere();          // 0..1: how thick the canopy is over the hunter
+    void drawForestGroundLife(int tx0, int ty0, int tx1, int ty1);  // game_forest_ground.cpp: the floor's litter and tufts, ferns, wildflowers, mushrooms and their spores, the shores' reeds, pebbles and glints
+    void drawForestCrowns();           // sunlit leaves on the crowns: a faint shimmer of the sun's coins over the trees
+    void drawForestGround();  // before the darkness: dappled light under the canopy
+    void drawForestAir();     // after the lighting: mist, shafts of light with dust in them, the canopy vignette
     SDL_Texture* cloudTex = nullptr;       // tiling soft noise: the shadows of clouds drifting over the land
     SDL_Texture* darkTex = nullptr;    // the delve darkness (a small alpha grid scaled up)
     int bossIdx = -1;                  // index in mons of the awake boss, -1 = none
@@ -684,6 +736,7 @@ struct Game {
     void updateBiome(float dt);
     void updateWeather(float dt);
     void updateSnowFx(float dt);
+    void updateTownFx(float dt);  // the town's chimney smoke (game_logic.cpp)
     void drawSnowDrift();
     // snowfield ground detail: wind-carved drifts and ripples from FastNoiseLite, sampled in world pixels so they run on across tile borders. Baked in
     // 8 x 8-tile chunks the first time they are seen; only the picture is cached, so tiles that stop being snow simply stop drawing it.
@@ -708,8 +761,39 @@ struct Game {
     SDL_Texture* mesaSurfaceChunk(int cx, int cy);             // a mesa top's bare rock, the washed slope of a ramp and the fan of rubble at its foot, baked per 8 x 8 tiles
     std::unordered_map<uint64_t, Spr> mesaFaceCache;
     uint32_t mesaFaceGen = 0;
+    const Spr* mountainFaceSpr(int tx, int ty, bool cap, int cfg);  // a mountain cliff tile's face, baked by bakeCliff (art/mountain_face.hpp) the first time it is seen
+    std::unordered_map<uint64_t, Spr> mtnFaceCache;
+    uint32_t mtnFaceGen = 0;
     std::unordered_map<int, SDL_Texture*> desDetTex;
     uint32_t desDetGen = 0;
+    // the swamp's shores: where dry ground meets murk, and murk meets bog, a noise-shaped edge in world pixels instead of the straight tile border, baked per 8 x 8 tiles
+    SDL_Texture* swampEdgeChunk(int cx, int cy);  // nullptr where the chunk has no shore, or when this frame's baking budget (swEdBudget) is spent
+    int swEdBudget = 1000;
+    void freeSwampEdge();
+    std::unordered_map<int, SDL_Texture*> swEdTex;
+    uint32_t swEdGen = 0;
+    SDL_Texture* swampDetailChunk(int cx, int cy);  // the swamp's ground detail (puddles, duckweed, pads, roots); nullptr where there is none or the budget (swDetBudget) is spent
+    SDL_Texture* swampPlankChunk(int cx, int cy);   // the boardwalks (World::plank); nullptr where the chunk has none
+    SDL_Texture* swampTrailChunk(int cx, int cy);  // the swamp's trails painted in world pixels (noise edge, sunken rim, soft tones, ruts, puddles); nullptr where there are none or the budget is spent
+    std::unordered_map<int, SDL_Texture*> swTrTex;
+    int swTrBudget = 1000;
+    int swDetBudget = 1000, swWatBudget = 1000;
+    SDL_Texture* swampWaterChunk(int cx, int cy);  // the swamp's water painted in world pixels (depth gradient, algae / silt blotches); nullptr where there is none or the budget is spent
+    void swampFlowInit();                          // the two scrolling surface patterns and the lily pad sprites
+    float swampWetness(float wx, float wy) const;  // 0..1: how much of the ground round a world point is swamp water (the mist pools over it)
+    void drawSwampLife(int tx0, int ty0, int tx1, int ty1);  // pads that bob, bubbles in the bog, a fish rising
+    void drawForestWildlife(int tx0, int ty0, int tx1, int ty1);  // butterflies, songbirds in the oaks and falling leaves (game_forest_wildlife.cpp); they sort with the props through swWild
+    void drawSwampWildlife(int tx0, int ty0, int tx1, int ty1);  // heron, turtles, fish, chorus frogs (game_swamp_wildlife.cpp); the ones that sort with the props are left in swWild
+    void drawSwampBats();                                    // bats at dusk and night, before the darkness
+    struct WildSpr { const Spr* s; float x, y, sortY, alpha; bool flip; };
+    std::vector<WildSpr> swWild;
+    std::unordered_map<int, SDL_Texture*> swWatTex;
+    std::vector<uint8_t> swDist;
+    uint32_t swDistGen = 0;
+    SDL_Texture* swFlow[3] = {nullptr, nullptr, nullptr};  // crests, swells, drifting duckweed
+    int swFlowMode = -1;  // which look (swampTile) the two flow patterns were made in
+    SDL_Texture* swPad[8] = {};
+    std::unordered_map<int, SDL_Texture*> swDetTex, swPlkTex;
     void climateMods(float& drain, float& regen) const;
     int landmarksFound() const;
     void updateCamps();        // walking up to an abandoned camp's cold fire lights it: the camp is found and becomes a checkpoint
@@ -760,6 +844,7 @@ struct Game {
     void updateFootprints(float dt);
     void drawFootprints();
     int footprintsActive(int owner = -1) const;  // how many prints of that walker (or of everyone) are showing
+    float hunterNoiseMul() const;  // 1 = the usual footfalls; above 1 where the hunter's steps carry (splashing through murk, creaking boardwalk planks; louder at a sprint)
     float sightFactor(const Animal& a, V2 tgt, bool hunterTarget) const;  // how much of its notice range an animal keeps against a target (cone, cover, noise)
     int hourOfDay() const;           // H_DAWN / H_DAY / H_DUSK / H_NIGHT
     void chooseAct(Animal& a);       // a routine animal decides what to do next (by species and hour) and where
@@ -794,6 +879,8 @@ struct Game {
     int ambienceFor(float& vol) const;  // the ambient bed (AMB_*) and volume for the current scene
     void updateAmbience();   // picks the ambient sound bed for where the hunter is (audio.hpp: Ambience)
     void playFootstep();     // a footstep sound for the surface under the hunter
+    float brookLevel();      // 0..1: how near the hunter is to the forest's running water (brooks) and lake shores, re-measured a few times a second (the brook layer of the ambient bed)
+    float brookT = -1.f, brookK = 0.f, lakeK = 0.f, faCanT = -1.f;
     void msg(const std::string& s, u32 col = C_TEXT);
     void ftext(V2 p, const std::string& s, u32 col, float life = 1.1f);
     void bloodBurst(V2 p, V2 dir, int n);
@@ -1000,6 +1087,8 @@ struct Game {
     void drawBossBar();
     void drawDelveBanner();
     void ensureMonsterArt();
+    void ensureRuinMonsterArt();
+    const char* monName(int kind) const;  // what a creature is called here (the Depths' have tomb names)
     // ---- maps (maps.cpp)
     bool travelTo(int map, int atx, int aty, bool autosave = true);  // switch the active map; the hunter keeps everything
     void loadMapWorld(int map);        // regenerate the active world as `map` (no game state changes)
@@ -1096,6 +1185,12 @@ struct Game {
     void noteSold(int gain, int mat = -1, int n = 0);  // coins earned from selling: reputation and demand react
     void newDay(int day);
     void makeOrders(int day);
+    bool orderExpired(const Order& o) const;  // a rush order after dusk
+    int boardMark() const;                    // the marker over the notice board: 0 none (every order done), 1 orders are open, 2 the hunter can hand something in
+    void drawOrders(int x0, int y0, int cw);  // the three order rows (the store's ORDERS tab and the notice board)
+    void drawBoard();                         // the notice board panel (game_panels.cpp)
+    bool boardNear(V2* at = nullptr) const;   // the hunter stands by the notice board (npcs/town.cpp)
+    void openBoard();
     bool orderCanFill(const Order& o) const;
     void fillOrder(int i);
     void economyInit();
@@ -1194,7 +1289,15 @@ struct Game {
         gateView = true;
         state = ST_GATE;
     }
-    bool gateMet(const struct GateReq& g, bool* skillOk = nullptr, bool* prereqOk = nullptr) const;
+    bool gateMet(const struct GateReq& g, bool* skillOk = nullptr, bool* prereqOk = nullptr, bool* bossOk = nullptr) const;
+    bool chaptersOn() const { return questIdx >= QUEST_CHAIN_N; }  // the story chapters begin once the first hunts are done
+    void checkChapters();
+    std::string chapterLine() const;  // "CHAPTER 2/8  THE SUN KING"
+    std::string chapterGoal() const;  // "SLAY SANDMANE, THE SUN KING" / "OPEN THE DESERT GATE"
+    MasteryProg masteryProg(int biome) const;
+    bool mastered(int biome) const { return biome >= 0 && biome < B_COUNT && (masteryMask >> biome & 1); }
+    void checkMastery();
+    void progressTick(float dt);
     void openGatePanel(int toMap, int side);
     bool offerAtGate(int toMap);
     void updateGatePanel(float dt);
@@ -1220,6 +1323,7 @@ struct Game {
     void sprS(const Spr& s, int sx, int sy, bool flip = false, float alpha = 1.f, double angle = 0, bool pivot = false);
     // a sprite scaled about its foot (sx wider, sy shorter) and tilted a little: the squash of a bush that was just brushed
     void sprWSquash(const Spr& s, float wx, float wy, float sx, float sy, double angle, float alpha = 1.f);
+    void drawTownAnims(const std::vector<TownAnimSpr>& v, const Spr& base, float wx, float wy);  // a town prop's moving parts over its picture (game_render_world.cpp)
     void sprW(const Spr& s, float wx, float wy, bool flip = false, float alpha = 1.f, double angle = 0, bool pivot = false) {
         sprS(s, (int)floorf(wx) - camX, (int)floorf(wy) - camY, flip, alpha, angle, pivot);
     }
@@ -1259,6 +1363,15 @@ struct Game {
     void textOutlined(int x, int y, const std::string& s, u32 col, float alpha = 1.f);
     int textW(const std::string& s, int sc = 1) const { return (int)s.size() * 4 * sc - sc; }
     void panel(int x, int y, int w, int h, u32 fill = UI_MID);
+    void drawBanner(int cx, int y, const std::string& title, const std::string& sub, u32 col, int glyph, float elapsed);  // the hanging banner of an area or a delve
+    void drawBossFrame(const std::string& name, float f, u32 barCol, int phases, bool enraged, const std::string& hpText);  // a boss's name and health across the top
+    float hudTopAt = -10.f;   // when a banner or the boss bar was last drawn at the top, and the y below it (the message cards move down for it)
+    int hudTopY = 22;
+    void drawGlyph(int x, int y, int glyph, u32 col);  // one of the small 9 x 9 pictures (ui_style.hpp), with a shadow
+    int keyCap(int x, int y, const std::string& k);    // a key cap with the key's name on it; returns its width
+    void keyHints(int cx, int y, const std::vector<std::pair<std::string, std::string>>& hints);  // a centred row of "[KEY] what it does"
+    void titleRibbon(int X, int Y, const std::string& label, int glyph, u32 textCol = C_GOLD, int accent = 0);  // a window's title on a ribbon, with a small picture
+    void titleStrip(int x, int y, int w, int h);  // a window's title strip: dark, with a faint sheen and a brass rule under it
     void qualityFrame(int x, int y, int w, int h, int q);  // 1px coloured border of an item of quality q
     bool inRect(int x, int y, int w, int h) const { return in.mx >= x && in.my >= y && in.mx < x + w && in.my < y + h; }
     bool button(int x, int y, int w, int h, const std::string& label, bool enabled = true, u32 base = UI_BTN);

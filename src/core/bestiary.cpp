@@ -113,32 +113,107 @@ void Game::bestiaryKill(int kind, int tier) {
 }
 
 void Game::drawBestiaryTab(int X, int Y, int W, int H) {
-    const int rowH = 10, colW = (W - 16) / 2, x0 = X + 8, cy = Y + 38, perCol = (A_COUNT + 1) / 2;
+    // ---- a grid of cards, one per species: its portrait in a little wooden niche (a dark silhouette until the first one is hunted),
+    // the number hunted, and three pips for the rewards reached. The one under the mouse walks on the spot and opens a card of details.
+    const int COLS = 10, CW = 37, CH = 50, gx = X + (W - COLS * CW) / 2, gy = Y + 36;
     int hover = -1, found = 0;
+    // an animal's portrait: its side view facing right (the rig species and the crawlers have full animation sets; the others, the older sprites),
+    // fitted into a box and standing on the box's bottom edge; black when it is only a silhouette. Moving = the walk cycle, still = the idle pose.
+    auto portrait = [&](int k, int boxX, int boxY, int boxW, int boxH, int scaleCap, bool silhouette, bool moving) {
+        const Spr* sp = nullptr;
+        if (const AnimalClips* ac = animalClips(k)) {
+            const RichAnimal* rb = A.rich[k].get();
+            if (rb && rb->built[0]) {
+                const int st = moving ? AN_WALK : AN_IDLE, np = std::max(1, ac->poses[st]);
+                const Spr& c = rb->s[0][1][st][moving ? (int)(timeAcc * 6.f) % np : 0];
+                if (c.t) sp = &c;
+            }
+        }
+        if (!sp)
+            if (const AnimalClips* cc = crawlerClips(k)) {
+                const CrawlerBank* cb = A.crawl[k].get();
+                if (cb && cb->built[0]) {
+                    const int st = moving ? AN_WALK : AN_IDLE, np = std::max(1, cc->poses[st]);
+                    const Spr& c = cb->s[0][1][st][moving ? (int)(timeAcc * 6.f) % np : 0];
+                    if (c.t) sp = &c;
+                }
+            }
+        if (!sp) {
+            const Spr& c = A.animal[k][0][moving ? (int)(timeAcc * 6.f) & 3 : 0];
+            if (c.t) sp = &c;
+        }
+        if (!sp) {
+            const Spr& c = A.animalNS[k][0][0][0];
+            if (c.t) sp = &c;
+        }
+        if (!sp || sp->w <= 0 || sp->h <= 0) return;
+        float sc = std::min((float)boxW / sp->w, (float)boxH / sp->h);
+        sc = std::min(sc, (float)scaleCap);
+        if (sc >= 1.f) sc = floorf(sc);  // whole-number scales keep the pixels crisp
+        const int dw = std::max(1, (int)(sp->w * sc)), dh = std::max(1, (int)(sp->h * sc));
+        SDL_Rect d{boxX + (boxW - dw) / 2, boxY + boxH - dh, dw, dh};
+        if (silhouette) {
+            SDL_SetTextureColorMod(sp->t, 0, 0, 0);
+            SDL_SetTextureAlphaMod(sp->t, 170);
+        }
+        SDL_RenderCopy(ren, sp->t, nullptr, &d);
+        if (silhouette) {
+            SDL_SetTextureColorMod(sp->t, 255, 255, 255);
+            SDL_SetTextureAlphaMod(sp->t, 255);
+        }
+    };
     for (int k = 0; k < A_COUNT; k++) {
-        const int col = k / perCol, row = k % perCol;
-        const int x = x0 + col * colW, y = cy + row * rowH;
+        const int col = k % COLS, row = k / COLS;
+        const int x = gx + col * CW, y = gy + row * CH, w = CW - 2, h = CH - 2;
         const int n = bestKills[k];
-        if (n > 0) found++;
-        if (inRect(x - 2, y - 1, colW - 4, rowH)) hover = k;
-        if (hover == k) fillRect(x - 2, y - 1, colW - 4, rowH, skinFill(HEX(0x3f3220)));
-        text(x, y, n > 0 ? std::string(ANIMAL[k].name) : std::string("???"), n > 0 ? C_GOLD : HEX(0x7a6a4a));
-        text(x + 82, y, n > 0 ? "x" + S(n) : std::string("-"), n > 0 ? C_TEXT : C_DIM);
-        for (int s = 0; s < 3; s++)  // one pip per reward reached
-            fillRect(x + 118 + s * 7, y + 1, 5, 5, n >= BEST_STEP[s] ? C_GOLD : HEX(0x4a3a2a));
+        const bool got = n > 0, over = inRect(x, y, w, h), mastered = n >= BEST_STEP[2];
+        if (got) found++;
+        if (over) hover = k;
+        // the card
+        const u32 rim = mastered ? ui::BRASS : over ? ui::BRASS_DARK : ui::PARCH_EDGE;
+        fillRect(x, y, w, h, rim);
+        fillRect(x + 1, y + 1, w - 2, h - 2, got ? ui::PARCH_HI : ui::PARCH_SHADE);
+        fillRect(x + 1, y + h - 2, w - 2, 1, RGBA(0, 0, 0, 30));
+        if (mastered) {  // a brass stud in each corner: all three rewards claimed
+            fillRect(x + 1, y + 1, 2, 2, ui::BRASS_LIGHT);
+            fillRect(x + w - 3, y + 1, 2, 2, ui::BRASS_LIGHT);
+        }
+        // the niche
+        const int nx = x + 2, ny = y + 2, nw = w - 4, nh = 26;
+        if (got) {
+            fillRect(nx, ny, nw, nh, HEX(0x3a2a1c));
+            fillRect(nx, ny + nh / 2, nw, nh - nh / 2, HEX(0x4a3524));
+            fillRect(nx, ny + nh - 5, nw, 5, HEX(0x5c4430));  // the floor
+            fillRect(nx, ny + nh - 5, nw, 1, HEX(0x7a5c3c));
+            if (over) fillRect(nx, ny, nw, nh, RGBA(255, 196, 110, 22));
+        } else
+            fillRect(nx, ny, nw, nh, HEX(0x241a12));
+        portrait(k, nx + 1, ny + 1, nw - 2, nh - 5, 2, !got, over && got);
+        // what is under it: the count, and the three reward pips
+        if (got)
+            textC(x + w / 2, y + 31, "X" + S(n), ui::INK, 1, false);
+        else
+            textC(x + w / 2, y + 31, "?", ui::PARCH_EDGE, 1, false);
+        for (int st = 0; st < 3; st++) fillRect(x + (w - 22) / 2 + st * 8, y + h - 8, 6, 3, got && n >= BEST_STEP[st] ? ui::BRASS : ui::PARCH_SHADE);
     }
-    // the species under the cursor gets a card over the other column: health, temper, tiers killed and what it drops
+    // the species under the mouse opens a card in the other half of the grid: its portrait, health, temper, the tiers killed and what it drops
     if (hover >= 0 && bestKills[hover] > 0) {
         const AnimalDef& D = ANIMAL[hover];
-        const int cardW = colW - 6, cardH = 112;
-        const int cx = (hover / perCol == 0 ? x0 + colW : x0) + 1, cyy = cy;
+        const int cardW = 154, cardH = 112;
+        const int cx = (hover % COLS < COLS / 2) ? gx + COLS * CW - cardW - 2 : gx + 2, cyy = gy;
         panel(cx, cyy, cardW, cardH, HEX(0x2b1d12));
+        // a bigger portrait in its own niche, in the card's top corner
+        fillRect(cx + cardW - 46, cyy + 5, 40, 32, HEX(0x3a2a1c));
+        fillRect(cx + cardW - 46, cyy + 21, 40, 16, HEX(0x4a3524));
+        fillRect(cx + cardW - 46, cyy + 31, 40, 6, HEX(0x5c4430));
+        fillRect(cx + cardW - 46, cyy + 31, 40, 1, HEX(0x7a5c3c));
+        portrait(hover, cx + cardW - 45, cyy + 6, 38, 30, 3, false, true);
         text(cx + 5, cyy + 5, D.name, C_GOLD);
         text(cx + 5, cyy + 15, "HEALTH " + S(D.hp) + (D.aggro ? "  FIGHTS BACK" : "  FLEES"), D.aggro ? HEX(0xff9a7a) : C_GREEN, 1, false);
         text(cx + 5, cyy + 25, "KILLED", C_DIM, 1, false);
         for (int t = 0; t < TR_COUNT; t++) {
             const bool got = (bestMask[hover] >> t) & 1;
-            fillRect(cx + 40 + t * 22, cyy + 25, 18, 6, got ? TIER[t].col : HEX(0x4a3a2a));
+            fillRect(cx + 40 + t * 16, cyy + 25, 12, 6, got ? TIER[t].col : HEX(0x4a3a2a));  // (narrow enough to stay clear of the portrait)
         }
         text(cx + 5, cyy + 35, S(__builtin_popcount(bestMask[hover])) + " OF " + S((int)TR_COUNT) + " TIERS HUNTED", C_DIM, 1, false);
         text(cx + 5, cyy + 47, "DROPS", C_DIM, 1, false);

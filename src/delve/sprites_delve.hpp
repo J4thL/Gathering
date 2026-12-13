@@ -730,15 +730,24 @@ inline Img iconDelveCarry(int c) {  // CG_LANTERN .. CG_HEART (carried gear ids 
     return im;
 }
 
+#include "delve/sprites_ruins.hpp"  // the Endless Depths' sandstone ruins
+
 }  // namespace dart
 
 // ----------------------------------------------------------------- the asset set
+// one palette of the Endless Depths' art (0: the sunken ruins, 1: the tombs below them)
+struct RuinSet {
+    Spr floor[4], wallFace[3], wallTop[3], brick[3], carpet[2];
+    Spr pillar, brazier[3], statue[3], banner, throne, bossDoor[2], stairs[2], exitDoor, sarco, stalac, crystal[3];
+    Spr spike[3], vent[3], sandSpike[3], sandBolt;
+};
 struct DelveAssets {
     Spr cfloor[4], cwallFace[3], cwallTop[3], rail[2], ifloor[4], iwallFace[3], iwallTop[3], brick[3], carpet[2];
     Spr mineGate, frostGate, beamArch, beamSide, cart, torch[3], brazier[3], crystalViolet[3], crystalIce[3], statue[3], pillar;
     Spr chest[4][2], stairs[2], exitDoor[2], bossDoor[2], equip[4], debris[3], sarco, throne, bones[2], banner, icicles;
     Spr spike[3], vent[3], iceSpike[3], iceBolt, rockChunk;
     Spr node[7];
+    RuinSet ruin[2];
 };
 
 inline void buildDelveAssets(SDL_Renderer* r, DelveAssets& d) {
@@ -785,4 +794,32 @@ inline void buildDelveAssets(SDL_Renderer* r, DelveAssets& d) {
     d.iceBolt = makeSpr(r, iceBolt(), 7, 4);
     d.rockChunk = makeSpr(r, rockChunk(), 6, 6);
     for (int i = 0; i < 7; i++) d.node[i] = makeSpr(r, nodeSprite(i), 9, 16);
+    for (int p = 0; p < 2; p++) {  // the Endless Depths' sandstone, in two palettes
+        const SandPal P = sandPal(p);
+        RuinSet& u = d.ruin[p];
+        for (int i = 0; i < 4; i++) u.floor[i] = makeSpr(r, sandFloor(i, P), 0, 0);
+        for (int i = 0; i < 3; i++) {
+            u.wallFace[i] = makeSpr(r, sandWallFace(i, P), 0, 0);
+            u.wallTop[i] = makeSpr(r, sandWallTop(i, P), 0, 0);
+            u.brick[i] = makeSpr(r, tombBrick(i, P), 0, 0);
+            u.brazier[i] = makeSpr(r, ruinBrazier(i, P), 7, 22);
+            u.statue[i] = makeSpr(r, ruinStatue(i, P), 12, 36);
+            u.crystal[i] = makeSpr(r, ruinCrystal(i + 3), 10, 22);
+            u.spike[i] = makeSpr(r, ruinSpike(i, P), 8, 8);
+            u.vent[i] = makeSpr(r, ruinVent(i, P), 8, 8);
+            u.sandSpike[i] = makeSpr(r, sandSpikeFx(i, P), 11, 28);
+        }
+        for (int i = 0; i < 2; i++) {
+            u.carpet[i] = makeSpr(r, sandCarpet(i, P), 0, 0);
+            u.stairs[i] = makeSpr(r, ruinStairs(i == 0, P), 12, 17);
+            u.bossDoor[i] = makeSpr(r, ruinBossDoor(i == 1, P), 26, 48);
+        }
+        u.pillar = makeSpr(r, ruinPillar(P), 8, 42);
+        u.banner = makeSpr(r, ruinBanner(P), 7, 38);
+        u.throne = makeSpr(r, ruinThrone(P), 22, 54);
+        u.exitDoor = makeSpr(r, ruinExitDoor(P), 16, 32);
+        u.sarco = makeSpr(r, ruinSarcophagus(P), 18, 22);
+        u.stalac = makeSpr(r, ruinStalactites(P), 8, 15);
+        u.sandBolt = makeSpr(r, sandBolt(P), 7, 4);
+    }
 }

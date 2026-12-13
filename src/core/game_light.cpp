@@ -229,6 +229,26 @@ void Game::updateLight(float dt) {
         lampList.push_back({lt.x, lt.y, 34.f + 22.f * clampf(lt.r, 0.f, 1.5f), 0.95f, 0, true, true});
         lampList.back().glow = clampf(lt.r, 0.f, 1.5f), lampList.back().glowDay = 0.3f;
     }
+    if (world.gladeX >= 0.f && world.mapId == B_SWAMP) {  // the Wisp Glade: a cold teal light over the stone, night only
+        lampList.push_back({world.gladeX, world.gladeY + 6.f - 18.f * SW_STONE_K, 104.f, 0.8f, 0, false, true});
+        lampList.back().cr = 0.45f, lampList.back().cg = 0.95f, lampList.back().cb = 0.82f;
+    }
+    if (world.mapId == B_SWAMP)  // a witch tree's hollow: a small sickly green light, so its eyes shine through the night
+        for (auto& pr : world.props)
+            if (pr.kind == P_WITCHTREE) {
+                lampList.push_back({pr.x, pr.y - 22.f, 46.f, 0.5f, 0, false, true});
+                lampList.back().cr = 0.55f, lampList.back().cg = 1.0f, lampList.back().cb = 0.5f;
+            }
+    if (SWAMP_NEW_TREES && world.mapId == B_SWAMP)  // bog amber glows from within: a warm pulse in step with its sprite's, strongest at night, a faint bloom by day
+        for (size_t i = 0; i < world.nodes.size(); i++) {
+            const ResNode& n = world.nodes[i];
+            if (n.kind != RN_AMBER || nodeSt[i].gone || nodeSt[i].fade > 0.f || fabsf(n.x - p.pos.x) > 280.f || fabsf(n.y - p.pos.y) > 220.f) continue;
+            const int fr = world.tune.swampAnim > 0.5f ? swFrame(windT, n.ph + n.x * 0.013f) : 0;
+            const float pu = 0.5f + 0.5f * sinf(swlm::swAng(fr) - 0.9f);
+            lampList.push_back({n.x, n.y - 11.f, 30.f + 7.f * pu, 0.40f + 0.22f * pu, 0, false, true});
+            lampList.back().cr = 1.0f, lampList.back().cg = 0.72f, lampList.back().cb = 0.30f;
+            lampList.back().glow = 0.45f + 0.25f * pu, lampList.back().glowDay = 0.30f;
+        }
     for (auto& c : world.camps)  // a lit camp is a fire like any lantern
         if (c.lit && !c.warm) {
             lampList.push_back({c.x, c.y - 8.f, 34.f + 22.f * 1.3f, 0.95f, 0, true, true, false, FIRE_EDGE});
@@ -277,7 +297,9 @@ void Game::drawLightShafts() {
     const float sun = sinf(tod() * 6.2832f);
     const bool rising = cosf(tod() * 6.2832f) > 0;
     const float golden = rising ? smooth01(0.55f, 0.18f, sun) * 0.6f : smooth01(0.5f, 0.2f, sun);
-    const float trees = clampf(bw[B_HOME] + bw[B_HOMESTEAD] + bw[B_SWAMP] * 0.8f + bw[B_MOUNTAIN] * 0.5f, 0.f, 1.f);
+    // (the home forest has its own, canopy-aware shafts now (game_forest_atmos.cpp); this older screen-wide kind stays for it only as far as those are turned down)
+    const float fa = clampf(world.tune.forestAtmos, 0.f, 1.f) * clampf(world.tune.forestShafts, 0.f, 1.f);
+    const float trees = clampf((bw[B_HOME] + bw[B_HOMESTEAD]) * (1.f - fa) + bw[B_SWAMP] * 0.8f + bw[B_MOUNTAIN] * 0.5f, 0.f, 1.f);
     const float k = golden * smooth01(0.f, 0.1f, sun) * (1.f - stormK) * (1.f - 0.5f * skyCover()) * trees;
     if (k < 0.02f) return;
     constexpr float SPACING = 120.f;
@@ -491,7 +513,9 @@ void Game::drawGroundShadows(int pass) {
     float K = clampf(0.42f / std::max(sun, 0.14f), 0.55f, 2.4f) * (1.f + 0.15f * golden) * 0.7f;  // shadow length per px of height
     float aScale = 1.f;  // (and fades each of them by its distance from the light)
     constexpr float SQ = 0.65f;
-    const SDL_Color nearC{10, 8, 30, 255}, farC{10, 8, 30, 115};  // full strength: the layer is faded as a whole below
+    // (the desert's shadows are a warm dark brown, not the cool blue-black of the other maps: on its warm ground the cool one reads as a neutral grey box)
+    const bool warmShade = world.mapId == B_DESERT;
+    const SDL_Color nearC = warmShade ? SDL_Color{30, 15, 8, 255} : SDL_Color{10, 8, 30, 255}, farC = warmShade ? SDL_Color{30, 15, 8, 115} : SDL_Color{10, 8, 30, 115};  // full strength: the layer is faded as a whole below
     static const int idx[6] = {0, 1, 2, 1, 3, 2};
 
     // a fan of triangles from v[0] (the centre) round v[1..nv-1] (the rim), untextured
@@ -743,14 +767,13 @@ void Game::drawGroundShadows(int pass) {
             }
             const float fx = pr.x - camX, fy = pr.y + 1.f - camY;
             if (fx < -200 || fx > LW + 200) continue;
-            auto frame = [&](float fps, int n) { return ((int)(timeAcc * fps + pr.ph * n / 6.2832f) % n + n) % n; };
             const int rs = propRsId[i];
             if (rs >= 0 && (propSt[i].gone || propSt[i].fade > 0)) continue;  // felled or broken: no shadow
             const shadowdef::PropShadow* d = shadowdef::propShadow(pr.kind);  // the table: shadow_casters.hpp
             if (!d) continue;
             Prop spikeNow;  // a growing ice spike casts the shadow of the size it shows
             if (pr.kind == P_ICESPIKE) { spikeNow = pr; spikeNow.ph = (float)(spikeStage((int)i) + ICE_SPIKE_STAGES * (((int)pr.ph / ICE_SPIKE_STAGES) & 1)); }
-            const shadowdef::PropCtx pc{A, pr.kind == P_ICESPIKE ? spikeNow : pr, windT};  // the trees sway by the wind clock, and so do their shadows
+            const shadowdef::PropCtx pc{A, pr.kind == P_ICESPIKE ? spikeNow : pr, windT, SWAMP_NEW_TREES && world.mapId == B_SWAMP};  // the trees sway by the wind clock, and so do their shadows
             if (d->shape == shadowdef::SH_OAK) {
                 const int ov = oakVariantFor((int)(pr.x / TS), (int)(pr.y / TS));
                 const OakVar& V = OAK_VAR[ov];  // the big oaks stand on wide roots: the shadow joins them along the whole footprint
@@ -814,6 +837,20 @@ void Game::drawGroundShadows(int pass) {
             static const int q[6] = {0, 1, 2, 1, 3, 2};
             for (int k = 0; k < 6; k++) pidx.push_back(b + q[k]);
         };
+        // the same, with the strength ramping along the foot: fa at (ax, ay) to fb at (bx, by) (0..1), so the free end of a wall's shadow fades out instead of ending in a hard edge
+        auto quadRamp = [&](float ax, float ay, float bx, float by, float fa, float fb) {
+            const int b = (int)pv.size();
+            SDL_Vertex v[4];
+            const float qx[4] = {ax, bx, ax + sx, bx + sx}, qy[4] = {ay, by, ay + sy, by + sy}, k[4] = {fa, fb, fa, fb};
+            for (int i = 0; i < 4; i++) {
+                v[i].position = SDL_FPoint{qx[i], qy[i]};
+                v[i].color = i < 2 ? SDL_Color{nearC.r, nearC.g, nearC.b, (Uint8)(aN * k[i])} : SDL_Color{farC.r, farC.g, farC.b, (Uint8)(aF * k[i])};
+                v[i].tex_coord = SDL_FPoint{0.f, 0.f};
+                pv.push_back(v[i]);
+            }
+            static const int q[6] = {0, 1, 2, 1, 3, 2};
+            for (int k2 = 0; k2 < 6; k2++) pidx.push_back(b + q[k2]);
+        };
         auto flat = [&](float ax, float ay, float bx, float by) {  // a plain strip at full strength: the foot of the wall itself, under its soft edge
             const int b = (int)pv.size();
             const float qx[4] = {ax, bx, ax, bx}, qy[4] = {ay, ay, by, by};
@@ -834,7 +871,12 @@ void Game::drawGroundShadows(int pass) {
                 const float l = x * (float)TS - camX, r = l + TS, t = y * (float)TS - camY, bt = t + TS;
                 if (!blk(x, y + 1) && world.plat[y + 1][x] != 2 && dy > 0.04f) {  // the wall's foot: swept from the tile's bottom line, so it meets the sweep of a wall's end (east / west side) exactly at the corner; the 3 px of the face
                     flat(l, bt - 3.f, r, bt);  // that melt into the snow are shaded flat, so no light line is left between the wall and its shadow
-                    quad(l, bt, r, bt);
+                    // a wall's shadow ends softly: where the next tile along does not carry on the foot, the outer 5 px ramp up from nothing (a wall of one tile is no hard-edged box)
+                    const bool footL = blk(x - 1, y) && !blk(x - 1, y + 1) && world.plat[y + 1][x - 1] != 2, footR = blk(x + 1, y) && !blk(x + 1, y + 1) && world.plat[y + 1][x + 1] != 2;
+                    const float fe = 5.f, a0 = footL ? l : l + fe, a1 = footR ? r : r - fe;
+                    if (!footL) quadRamp(l, bt, l + fe, bt, 0.f, 1.f);
+                    quad(a0, bt, a1, bt);
+                    if (!footR) quadRamp(r - fe, bt, r, bt, 1.f, 0.f);
                 }
                 if (eastSide && !blk(x + 1, y)) quad(r, t, r, bt);
                 if (westSide && !blk(x - 1, y)) quad(l, t, l, bt);
@@ -953,7 +995,7 @@ void Game::drawGroundShadows(int pass) {
     }
     if (world.mapId == B_HOME)
         for (const Villager& v : villagers)
-            creature(A.T.villager[v.look % 5][v.moving ? ((int)(v.animT * 8.f)) & 3 : 0], floorf(v.pos.x) - camX, floorf(v.pos.y) - camY, v.faceLeft);
+            creature(A.T.villager[v.look % 5][std::max(0, std::min(WALK_VIEWS - 1, v.view))][v.moving ? ((int)(v.animT * 8.f)) & 3 : 4], floorf(v.pos.x) - camX, floorf(v.pos.y) - camY, v.faceLeft);
     {
         const V2& k = world.keeper;
         creature(A.keeper[((int)(timeAcc * 1.6f)) & 1], floorf(k.x) - camX, floorf(k.y) - camY, p.pos.x < k.x);
@@ -1171,10 +1213,11 @@ void Game::drawDelveDark() {
     for (const DLight& l : world.lights)
         if (l.x > camX - l.rad && l.x < camX + LW + l.rad && l.y > camY - l.rad && l.y < camY + LH + l.rad) {
             // every kind shimmers: the flames the most, the crystals only a little
-            const float fl = l.tone == 0 ? 0.88f + 0.12f * sinf(timeAcc * 9.f + l.x * 0.7f) + 0.04f * sinf(timeAcc * 23.f + l.y) : 0.96f + 0.04f * sinf(timeAcc * 2.3f + l.x * 0.7f);
+            const bool fire = l.tone == 0 || (l.tone == 1 && delve == DV_ENDLESS);  // (the ruins' braziers burn)
+            const float fl = fire ? 0.88f + 0.12f * sinf(timeAcc * 9.f + l.x * 0.7f) + 0.04f * sinf(timeAcc * 23.f + l.y) : 0.96f + 0.04f * sinf(timeAcc * 2.3f + l.x * 0.7f);
             LightSrc c{l.x, l.y - 14.f, l.rad * fl, 1.f, 0, true, false};
             c.r0 = l.rad;
-            if (l.tone == 1) cold(c);
+            if (l.tone == 1) { if (delve == DV_ENDLESS) c.cr = 1.f, c.cg = 0.78f, c.cb = 0.42f; else cold(c); }
             else if (l.tone == 2) c.cr = 0.72f, c.cg = 0.45f, c.cb = 1.f;  // violet
             c.glow = GLOWA;
             dl.push_back(c);
@@ -1281,6 +1324,18 @@ void Game::drawLighting(float night) {
         const float afterglow = smooth01(0.02f, -0.18f, sun) * (1.f - smooth01(-0.3f, -0.5f, sun));
         if (afterglow * k > 0.01f && !rising) wash(104, 92, 200, (int)(26 * afterglow * k));
     }
+    // the home forest's own grade: the sun comes down through leaves, so midday has a faint green-gold cast (the spring's fresher, the autumn's warmer), the early morning is
+    // cool and dewy, and a wood that the rain has soaked is a little greener and bluer
+    const float forestK = outdoors && delve < 0 ? clampf(bw[B_HOME] + bw[B_HOMESTEAD], 0.f, 1.f) * clampf(world.tune.forestAtmos, 0.f, 1.f) : 0.f;
+    if (forestK > 0.02f) {
+        const float k = forestK * (1.f - 0.7f * stormK);
+        static const int NOON[SEASON_COUNT][4] = {{170, 232, 120, 13}, {150, 216, 96, 12}, {222, 170, 84, 11}, {178, 204, 224, 6}};
+        const float noon = smooth01(0.3f, 0.85f, sun);
+        if (noon * k > 0.01f) wash(NOON[season()][0], NOON[season()][1], NOON[season()][2], (int)(NOON[season()][3] * noon * k));
+        const float dew = rising ? smooth01(0.55f, 0.02f, sun) * smooth01(-0.25f, 0.f, sun) : 0.f;
+        if (dew * k > 0.01f) wash(150, 196, 214, (int)(10 * dew * k));
+        if (faDamp * forestK > 0.01f) wash(86, 132, 122, (int)(14 * faDamp * forestK * (1.f - 0.4f * noon)));
+    }
     if (washA > 1.f / 255.f)  // all of the above, as one layer: the colour is the premultiplied sum divided back by the alpha
         fillRect(0, 0, LW, LH, RGBA((int)(washC[0] / washA + 0.5f), (int)(washC[1] / washA + 0.5f), (int)(washC[2] / washA + 0.5f), (int)(washA * 255.f + 0.5f)));
     float nr = 14, ng = 22, nb = 70, wsum = bw[B_HOME] + 1e-4f;
@@ -1289,6 +1344,11 @@ void Game::drawLighting(float night) {
     mixNight(B_SWAMP, 8, 40, 46);     // green-black
     mixNight(B_DESERT, 46, 26, 78);   // violet
     mixNight(B_MOUNTAIN, 20, 24, 58); // grey-blue
+    {   // the home forest by night: a little deeper and greener than the plain blue
+        const float fa = clampf(world.tune.forestAtmos, 0.f, 1.f);
+        mixNight(B_HOME, 14.f - 2.f * fa, 22.f + 6.f * fa, 70.f - 4.f * fa);
+        mixNight(B_HOMESTEAD, 14.f - 2.f * fa, 22.f + 6.f * fa, 70.f - 4.f * fa);
+    }
     (void)wsum;
 
     // ---- the lights on screen

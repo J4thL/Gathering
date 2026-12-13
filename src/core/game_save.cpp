@@ -33,6 +33,7 @@ void Game::save() {
         for (int k = 0; k < A_COUNT; k++)
             if (bestKills[k] > 0) f << "bestiary " << k << ' ' << bestKills[k] << ' ' << bestMask[k] << "\n";
         if (trophyMask) f << "trophy " << trophyMask << "\n";
+        if (chapter || masteryMask) f << "progress " << chapter << ' ' << masteryMask << "\n";
         if (fishCaught) f << "fish " << fishCaught << "\n";
         if (kingTier) f << "kingtier " << kingTier << "\n";
         if (endlessBest || endlessCheckpoint) f << "endless " << endlessBest << ' ' << endlessCheckpoint << "\n";
@@ -306,6 +307,13 @@ bool Game::load() {
             long long m = 0;
             if (ss >> m) trophyMask = (int)(m & ((1 << TROPHY_COUNT) - 1));
         }
+        else if (k == "progress") {  // "progress <chapters done> <biomes mastered, a bit per biome>"; older saves lack it
+            int c = 0, m = 0;
+            if (ss >> c >> m) {
+                chapter = std::max(0, std::min(CHAPTER_N, c));
+                masteryMask = m & ((1 << B_COUNT) - 1);
+            }
+        }
         else if (k == "bestiary") {
             long long kind = -1, n = 0, mask = 1;  // (older saves have no tier mask: assume a common one)
             if (ss >> kind >> n && kind >= 0 && kind < A_COUNT) {
@@ -354,6 +362,7 @@ bool Game::load() {
         p.bag = std::min(p.up[U_BAG], (int)PK_EXPLORER + 1) - 1;
     p.up[U_BAG] = 0;
     p.mountKg = 0;  // a ridden mount is not saved: it is back in its pen on load
+    p.masteryKg = masteryKgFor(masteryMask);
     p.syncPack();
     p.inv.clear();
     auto give = [&](int item, int n, int q = 0) {
@@ -425,6 +434,7 @@ bool Game::load() {
     if (p.up[U_ARMOR] > 0 && p.worn[EQ_BODY] < 0) p.worn[EQ_BODY] = itemCarry(CG_ARMOR1 + std::min(8, p.up[U_ARMOR]) - 1), p.wornQ[EQ_BODY] = legacyArmorQ;
     if (p.up[U_BOOTS] > 0 && p.worn[EQ_FEET] < 0) p.worn[EQ_FEET] = itemCarry(CG_BOOTS1 + std::min(3, p.up[U_BOOTS]) - 1), p.wornQ[EQ_FEET] = legacyBootsQ;
     p.up[U_ARMOR] = p.up[U_BOOTS] = p.up[U_TOOL] = 0;
+    p.masteryKg = masteryKgFor(masteryMask);
     p.syncPack();
     for (int t = 0; t < TT_COUNT; t++) p.toolManual[t] = false;
     for (int i = 0; i < 2 && i < (int)gtoolKeys.size(); i++) {

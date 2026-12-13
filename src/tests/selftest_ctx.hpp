@@ -74,6 +74,7 @@ void testWorldRules(SelfTest& t);  // gathering, structures, consumables, gear, 
 void testSkillsAndTrophies(SelfTest& t);  // skill bonuses, skill XP, trophies and skills
 void testTownAndFeedback(SelfTest& t);  // town NPCs, HUD feedback, wildlife and audio
 void testWeather(SelfTest& t);  // the weather schedule, the weather state machine and its effects
+void testSwampStealth(SelfTest& t);  // swamp reeds hide the hunter from an animal's eyes; the lurking alligator is only drawn lower
 void testBushes(SelfTest& t);    // bush reactions: rustle, snow shed, flushed hares, cover
 void testIceSpikes(SelfTest& t);  // ice spikes: placement, break, come back small and grow
 void testSnowLife(SelfTest& t);  // the seal, its breathing holes and the dive, blizzards and the snowfields' hunters

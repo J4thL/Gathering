@@ -38,9 +38,21 @@ void Game::updateStatusFx(float dt) {
     if (!p.dead && interior < 0 && delve < 0) {
         // feet in water or mud: ripples and drops kicked up, a little faster when sprinting
         const uint8_t gt = world.tileAt(p.pos.x, p.pos.y);
-        const bool wet = gt == T_SHALLOW || gt == T_LAKE_SHALLOW, mud = gt == T_MUD || gt == T_MURK;
+        const bool murk = gt == T_MURK;  // the swamp's knee-deep water: ripples and dark silt, not dry clods
+        const bool wet = gt == T_SHALLOW || gt == T_LAKE_SHALLOW, mud = gt == T_MUD || murk;
         if (p.walking && (wet || mud) && every(3, p.sprinting ? 0.17f : 0.28f)) {
-            if (wet) {
+            if (murk) {
+                const int dep = world.murkDepthAtPos(p.pos.x, p.pos.y);  // 1 shallows, 3 deep: the deeper, the bigger the rings and the more is stirred up
+                ripples.push_back({p.pos.x, p.pos.y + 1.f, 0.f, dep == 1 ? 0.55f : dep == 3 ? 1.1f : 0.8f});
+                if (dep == 3) ripples.push_back({p.pos.x + sfxRng.range(-3, 3), p.pos.y + 3.f, -0.12f, 0.9f});
+                // silt and duckweed flung up (olive and tan: blue drops would look like clean water), and now and then a bubble of marsh gas
+                for (int i = 0; i < 4; i++) spawn(p.pos.x + sfxRng.range(-4, 4), p.pos.y, 1, sfxRng.range(-12, 12), sfxRng.range(-4, 4), sfxRng.range(24, 50), 0.5f, i == 0 ? RGBA(176, 196, 150) : (i == 1 ? RGBA(112, 138, 84) : RGBA(70, 90, 56)), i < 2 ? 2 : 1, true);
+                if (sfxRng.range(0, 1) < (dep == 3 ? 0.6f : dep == 1 ? 0.15f : 0.35f)) spawn(p.pos.x + sfxRng.range(-5, 5), p.pos.y + 1, sfxRng.range(0, 4), 0, 0, sfxRng.range(10, 18), 0.8f, RGBA(166, 188, 130), 1, false);
+            } else if (mud && curBiome == B_SWAMP && swampWetness(p.pos.x, p.pos.y) > 0.22f) {
+                // wet mud squelches: a small splash of thin brown water as well as the clods
+                ripples.push_back({p.pos.x, p.pos.y + 1.f, 0.f, 0.5f});
+                for (int i = 0; i < 5; i++) spawn(p.pos.x + sfxRng.range(-5, 5), p.pos.y, 1, sfxRng.range(-16, 16), sfxRng.range(-4, 4), sfxRng.range(30, 62), 0.55f, i % 2 ? RGBA(150, 128, 92) : RGBA(46, 36, 24), i < 2 ? 2 : 1, true);
+            } else if (wet) {
                 ripples.push_back({p.pos.x, p.pos.y + 1.f, 0.f, 0.7f});
                 for (int i = 0; i < 3; i++) spawn(p.pos.x + sfxRng.range(-4, 4), p.pos.y, 1, sfxRng.range(-14, 14), sfxRng.range(-4, 4), sfxRng.range(30, 60), 0.5f, i == 0 ? RGBA(235, 246, 255) : RGBA(130, 190, 230), 1, true);
             } else {

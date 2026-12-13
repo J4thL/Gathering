@@ -104,11 +104,37 @@ bool Game::exitBuilding() {
     return true;
 }
 
+// The notice board in the market (the town prop TP_NOTICE, npcs/town_props_def.hpp): true when the hunter stands next to it; `at` gets its position.
+bool Game::boardNear(V2* at) const {
+    if (interior >= 0 || delve >= 0 || p.dead || world.mapId != B_HOME) return false;
+    auto it = std::lower_bound(world.props.begin(), world.props.end(), p.pos.y - 48.f, [](const Prop& e, float y) { return e.y < y; });
+    for (; it != world.props.end() && it->y <= p.pos.y + 48.f; ++it) {
+        if (it->kind != P_TPOLE || (int)it->ph != TP_NOTICE) continue;
+        if (dist(p.pos, V2(it->x, it->y - 8.f)) > 30.f) continue;
+        if (at) *at = V2(it->x, it->y);
+        return true;
+    }
+    return false;
+}
+
+// E at the notice board: the store's ORDERS list as a panel of its own (nothing to buy or sell here).
+void Game::openBoard() {
+    state = ST_SHOP;
+    boardMode = true;
+    shopTab = 2;
+    audio.play(S_CLICK);
+}
+
 bool Game::townInteract() {
     if (bldCd > 0 || p.dead) return false;
     if (interior < 0) {
         const int k = doorNear();
-        return k >= 0 && enterBuilding(k);
+        if (k >= 0) return enterBuilding(k);
+        if (boardNear()) {
+            openBoard();
+            return true;
+        }
+        return false;
     }
     if (nearExit()) return exitBuilding();
     if (npcNear() >= 0 || stationNear()) {
@@ -121,7 +147,14 @@ bool Game::townInteract() {
 bool Game::townPrompt() {
     if (interior < 0) {
         const int k = doorNear();
-        if (k < 0) return false;
+        if (k < 0) {
+            V2 at;
+            if (!boardNear(&at)) return false;
+            int open = 0;
+            for (const Order& o : orders) open += o.item >= 0 && !o.done;
+            drawPrompt(at.x, at.y - 40, "E", open ? "READ ORDERS (" + S(open) + " OPEN)" : std::string("READ ORDERS"));
+            return true;
+        }
         drawPrompt(bldDoorX(k, COX), bldDoorY(k, COY) - 6, "E", std::string("ENTER ") + BUILDINGS[k].name);
         return true;
     }
@@ -176,6 +209,7 @@ void Game::updateVillagers(float dt) {
         const float dp = dist(v.pos, p.pos);
         if (dp < 34.f && !p.dead) {  // the hunter walks past: stop, turn and say something
             v.faceLeft = p.pos.x < v.pos.x;
+            v.view = fabsf(p.pos.y - v.pos.y) > fabsf(p.pos.x - v.pos.x) * 1.15f ? (p.pos.y > v.pos.y ? 0 : 1) : 2;  // turn to face the hunter
             v.moving = false;
             v.idleT = std::max(v.idleT, 0.4f);
             if (v.chatCd <= 0) {
@@ -221,6 +255,7 @@ void Game::updateVillagers(float dt) {
             if (bump || dist(p.pos, np) < 9.f) continue;
             v.pos = np;
             v.faceLeft = dir.x < -0.05f ? true : dir.x > 0.05f ? false : v.faceLeft;
+            v.view = fabsf(dir.y) > fabsf(dir.x) * 1.15f ? (dir.y > 0 ? 0 : 1) : 2;  // front when walking down the screen, back when up, side otherwise
             moved = true;
         }
         v.moving = moved;
@@ -268,16 +303,59 @@ void Game::drawSpeechBubbles() {
 
 // ---------------------------------------------------------------- Elder Holt
 // He keeps to the cobbles within a few steps of the spot worldgen gave him (the same formula as worldgen.hpp: questGiver on the home map).
+// What is on his mind, in the order of what matters most: the hunt, then the festival and the board, the time of day and the weather, how the town thinks
+// of the hunter. Every time the hunter stops by he says the next thing on the list.
 const char* Game::elderSpeech() const {
     static const char* idle[] = {"A GOOD HUNTER IS A PATIENT ONE.", "THE WILD GIVES TO THOSE WHO LEARN IT.", "MIND THE BEASTS AFTER DARK.", "YOUR PACK IS HEAVY - TRAVEL LIGHT."};
     if (questReady()) return elderLine % 2 ? "WELL DONE! COME, TELL ME ALL." : "THE HUNT IS DONE - COME AND SEE ME.";
-    if (!questActive) return elderLine % 2 ? "I HAVE A NEW HUNT FOR YOU." : "READY FOR ANOTHER HUNT? TALK TO ME.";
-    return elderLine % 3 == 0 ? "HOW GOES THE HUNT?" : idle[elderLine % 4];
+    if (chaptersOn() && chapter < CHAPTER_N && elderLine % 3 == 1) return CHAPTERS[chapter].elder;  // the story chapter in progress
+    std::vector<const char*> L;
+    if (!questActive) {
+        L.push_back("I HAVE A NEW HUNT FOR YOU.");
+        L.push_back("READY FOR ANOTHER HUNT? TALK TO ME.");
+    } else {
+        L.push_back("HOW GOES THE HUNT?");
+    }
+    bool festOpen = false, rushOpen = false, anyOpen = false, anyOrder = false;
+    for (const Order& o : orders) {
+        if (o.item < 0) continue;
+        anyOrder = true;
+        if (o.done || orderExpired(o)) continue;
+        anyOpen = true;
+        rushOpen = rushOpen || o.kind == OK_RUSH;
+        festOpen = festOpen || o.kind == OK_FESTIVAL;
+    }
+    if (lastDay % 7 == 0) {  // festival day
+        if (festOpen) {
+            L.push_back("IT IS FESTIVAL DAY! MY ORDER IS ON THE BOARD.");
+            L.push_back("FILL MY FESTIVAL ORDER, AND TAKE A KEEPSAKE.");
+        } else {
+            L.push_back("WHAT A FESTIVAL! THE TOWN THANKS YOU.");
+        }
+    }
+    if (rushOpen) L.push_back("A RUSH ORDER WAITS - FILL IT BEFORE DUSK!");
+    if (anyOpen) L.push_back("THE BOARD HAS WORK FOR A HUNTER.");
+    else if (anyOrder) L.push_back("THE BOARD IS CLEAR - WELL DONE TODAY.");
+    if (daylight() < 0.25f) {
+        L.push_back("MIND THE BEASTS AFTER DARK.");
+        L.push_back("WARM YOURSELF BY THE FIRE, HUNTER.");
+    } else if (stormK > 0.35f) {
+        L.push_back("A STORM! THE STALLS HOLD, THE TOWN ENDURES.");
+        L.push_back("THE RAIN WILL PASS. HUNT TOMORROW.");
+    }
+    switch (repLevel()) {
+        case 0: L.push_back("THE TOWN IS STILL GETTING TO KNOW YOU."); break;
+        case 1: L.push_back("FOLK ARE BEGINNING TO KNOW YOUR NAME."); break;
+        case 2: L.push_back("YOU HAVE EARNED THIS TOWN'S TRUST."); break;
+        default: L.push_back("THE TOWN HONORS YOU, HUNTER."); break;
+    }
+    if (questActive) L.push_back(idle[elderLine % 4]);
+    return L[(size_t)elderLine % L.size()];
 }
 
 void Game::updateElder(float dt) {
     if (world.mapId != B_HOME || interior >= 0) return;
-    const V2 home((COX + 45.75f) * TS, (COY + 31.6f) * TS);
+    const V2 home((COX + ELDER_HOME_X) * TS, (COY + ELDER_HOME_Y) * TS);
     elderSayT -= dt;
     elderChatCd -= dt;
     const float dp = dist(p.pos, world.questGiver);

@@ -98,24 +98,47 @@ void Game::drawWorldMap() {
     const int mw = MM_W * K, mh = MM_H * K;
     const int px = (LW - mw) / 2 - 2, py = 18;
     fillRect(0, 0, LW, LH, RGBA(0, 0, 0, 150));
+    // a framed chart: a gold rule round the dark panel, with a small diamond at each corner
+    fillRect(px - 3, py - 3, mw + 10, mh + 10, HEX(0x92693a));
+    fillRect(px - 2, py - 2, mw + 8, mh + 8, HEX(0x2b1d12));
     panel(px, py, mw + 4, mh + 4, HEX(0x2b1d12));
+    for (int cxs = 0; cxs < 2; cxs++)
+        for (int cys = 0; cys < 2; cys++) fillRect(px - 5 + cxs * (mw + 10), py - 5 + cys * (mh + 10), 5, 5, C_GOLD);
     const int ox = px + 2, oy = py + 2;
     const BiomeDef& B = BIOME[curBiome];
     textC(LW / 2, 6, std::string(MAPS[world.mapId].name) + " MAP", B.col, 1, true);
     SDL_Rect d{ox, oy, mw, mh};
     SDL_SetTextureAlphaMod(miniTex, 255);
     SDL_RenderCopy(ren, miniTex, nullptr, &d);
-    // fog of war: unexplored cells are covered (runs of cells per row)
+    // a faint chart grid (every 10 cells), under the fog
+    for (int g = 10; g < MM_W; g += 10) fillRect(ox + g * K, oy, 1, mh, RGBA(255, 240, 200, 22));
+    for (int g = 10; g < MM_H; g += 10) fillRect(ox, oy + g * K, mw, 1, RGBA(255, 240, 200, 22));
+    // fog of war: unexplored cells are covered by a dark, softly chequered "unknown" colour (runs of cells per row), and the explored cells that
+    // touch it get a thin shaded rim, so the edge of what you know fades instead of cutting off
     const bool fog = seen.size() == (size_t)MM_W * MM_H;
-    if (fog)
-        for (int cy = 0; cy < MM_H; cy++)
+    if (fog) {
+        auto unseen = [&](int cx, int cy) { return cx >= 0 && cy >= 0 && cx < MM_W && cy < MM_H && seen[(size_t)cy * MM_W + cx] != '1'; };
+        for (int cy = 0; cy < MM_H; cy++) {
             for (int cx = 0; cx < MM_W;) {
                 if (seen[(size_t)cy * MM_W + cx] == '1') { cx++; continue; }
                 int e = cx;
                 while (e < MM_W && seen[(size_t)cy * MM_W + e] == '0') e++;
-                fillRect(ox + cx * K, oy + cy * K, (e - cx) * K, K, HEX(0x1a1410));
+                fillRect(ox + cx * K, oy + cy * K, (e - cx) * K, K, HEX(0x1f1812));
+                for (int c = cx; c < e; c++)
+                    if ((c + cy) & 1) fillRect(ox + c * K, oy + cy * K, K, K, HEX(0x261d15));
                 cx = e;
             }
+            for (int cx = 0; cx < MM_W; cx++) {
+                if (seen[(size_t)cy * MM_W + cx] != '1') continue;
+                const int x = ox + cx * K, y = oy + cy * K;
+                const u32 rim = RGBA(20, 14, 10, 120);
+                if (unseen(cx - 1, cy)) fillRect(x, y, 1, K, rim);
+                if (unseen(cx + 1, cy)) fillRect(x + K - 1, y, 1, K, rim);
+                if (unseen(cx, cy - 1)) fillRect(x, y, K, 1, rim);
+                if (unseen(cx, cy + 1)) fillRect(x, y + K - 1, K, 1, rim);
+            }
+        }
+    }
     auto sx = [&](float wx) { return ox + (int)(wx / TS / MM_DIV * K); };
     auto sy = [&](float wy) { return oy + (int)(wy / TS / MM_DIV * K); };
     // the shop and the elder (home only)
@@ -138,7 +161,7 @@ void Game::drawWorldMap() {
     for (int i = 0; i < MAPS[world.mapId].nPortals; i++) {
         const Portal& pt = MAPS[world.mapId].portals[i];
         const int gx = ox + (pt.zone.x0 + pt.zone.x1) / 2 * K / MM_DIV, gy = oy + (pt.zone.y0 + pt.zone.y1) / 2 * K / MM_DIV;
-        mapIcon(MI_PORTAL, gx, gy, 7, BIOME[pt.toMap].col);
+        mapIcon(MI_PORTAL, gx, gy, 7, gateOpen[pt.toMap] ? BIOME[pt.toMap].col : shadeC(BIOME[pt.toMap].col, 0.55f));  // a sealed gate is drawn dimmer
         const std::string lb = std::string("TO ") + MAPS[pt.toMap].shortName + (gateOpen[pt.toMap] ? "" : " (SEALED)");
         const int lx = std::max(ox + 1, std::min(ox + mw - textW(lb) - 1, gx - textW(lb) / 2));
         text(lx, std::min(oy + mh - 8, gy + 5), lb, BIOME[pt.toMap].col);
@@ -167,10 +190,12 @@ void Game::drawWorldMap() {
         text(lx, sy(c.y) + 3, nm, HEX(0xffb347));
     }
     // the gate shortcut: every gate and whether it is open; click one to see what it asks for
-    text(4, oy + 2, "GATES", C_GOLD);
+    panel(2, py, 74, 14 + GATE_N * 26 + 4, HEX(0x2b1d12));
+    text(6, oy + 2, "GATES", C_GOLD);
+    fillRect(6, oy + 10, 66, 1, HEX(0x6b4a2e));
     for (int gi = 0; gi < GATE_N; gi++) {
         const GateReq& gr = GATES[gi];
-        const int gy2 = oy + 12 + gi * 26;
+        const int gy2 = oy + 14 + gi * 26;
         const bool open = gateOpen[gr.map];
         if (button(4, gy2, 70, 22, std::string(MAPS[gr.map].name) + (open ? " OPEN" : " SEALED"), true, open ? HEX(0x3a5a2e) : HEX(0x5a3a2a))) openGateView(gr.map);
     }
@@ -197,6 +222,18 @@ void Game::drawWorldMap() {
         for (auto& c : world.camps) lit += c.lit ? 1 : 0;
         text(ox + (total > 0 ? textW(cnt) + 12 : 0), oy + mh + 8, "CAMPS " + S(lit) + "/" + S((int)world.camps.size()), HEX(0xffb347));
     }
+    if (hasMastery(world.mapId)) {  // this biome's four mastery goals, in the free column under the gate buttons
+        const int mb = world.mapId;
+        const MasteryProg mp = masteryProg(mb);
+        const bool done = mastered(mb);
+        int my = 140;
+        text(4, my, done ? std::string("MASTERED") : "MASTERY " + S(mp.pips()) + "/4", done ? C_GREEN : B.col);
+        my += 10;
+        text(4, my, "SPECIES " + S(mp.species) + "/" + S(mp.speciesN), done || (mp.speciesN > 0 && mp.species >= mp.speciesN) ? C_GREEN : C_TEXT), my += 9;
+        text(4, my, "HUNTS " + S(mp.kills) + "/" + S(mp.killsN), done || mp.kills >= mp.killsN ? C_GREEN : C_TEXT), my += 9;
+        text(4, my, "LANDMARKS " + S(mp.lm) + "/" + (mp.lmN > 0 ? S(mp.lmN) : std::string("?")), done || (mp.lmN > 0 && mp.lm >= mp.lmN) ? C_GREEN : C_TEXT), my += 9;
+        text(4, my, std::string("GUARDIAN ") + (mp.boss ? "YES" : "NO"), done || mp.boss ? C_GREEN : C_TEXT);
+    }
     const Landmark* near = nullptr;
     float best = 1e9f;
     for (auto& l : world.landmarks) {
@@ -210,4 +247,37 @@ void Game::drawWorldMap() {
     } else if (total > 0)
         text(ox + mw - textW("EVERY LANDMARK FOUND"), oy + mh + 8, "EVERY LANDMARK FOUND", C_GREEN);
     textC(LW / 2, oy + mh + 18, "M / ESC CLOSE   TAB MINIMAP ON / OFF", C_DIM, 1, true);
+    // legend and a compass, in a panel on the right (the gates have the one on the left)
+    {
+        const int lx = px + mw + 8, lw = LW - 2 - lx;
+        const bool lair = inWilds() && bossForBiome(world.mapId) && bossSeen[world.mapId] && bossCool[world.mapId] <= 0;
+        const int rows = 4 + (lair ? 1 : 0);
+        panel(lx, py, lw, 14 + rows * 11 + 34, HEX(0x2b1d12));
+        text(lx + 4, oy + 2, "LEGEND", C_GOLD);
+        fillRect(lx + 4, oy + 10, lw - 8, 1, HEX(0x6b4a2e));
+        int ly = oy + 16;
+        fillRect(lx + 5, ly - 1, 5, 5, HEX(0xffffff));
+        fillRect(lx + 6, ly, 3, 3, HEX(0x2d5e35));
+        text(lx + 15, ly - 2, "YOU", C_TEXT, 1, false);
+        ly += 11;
+        mapIcon(MI_PORTAL, lx + 7, ly + 1, 5, C_BLUE);
+        text(lx + 15, ly - 2, "GATE", C_TEXT, 1, false);
+        ly += 11;
+        fillRect(lx + 6, ly, 3, 3, HEX(0xffb347));
+        text(lx + 15, ly - 2, "CAMP", C_TEXT, 1, false);
+        ly += 11;
+        fillRect(lx + 6, ly, 3, 3, B.col);
+        text(lx + 15, ly - 2, "LANDMARK", C_TEXT, 1, false);
+        ly += 11;
+        if (lair) {
+            mapIcon(MI_LAIR, lx + 7, ly + 1, 5, C_RED);
+            text(lx + 15, ly - 2, "LAIR", C_TEXT, 1, false);
+            ly += 11;
+        }
+        // compass: an arrow pointing up (north is the top of the chart)
+        const int cx2 = lx + lw / 2, cy2 = ly + 6;
+        textC(cx2, cy2 - 1, "N", C_GOLD, 1, false);
+        fillRect(cx2, cy2 + 8, 1, 14, C_DIM);
+        for (int i = 0; i < 3; i++) fillRect(cx2 - i, cy2 + 8 + i, 2 * i + 1, 1, C_DIM);
+    }
 }

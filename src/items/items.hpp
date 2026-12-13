@@ -98,7 +98,7 @@ struct ItemDef {
 constexpr int INV_SLOTS = 100;
 constexpr int MAX_STACK = 999;
 constexpr int STACK_MAT = MAX_STACK, STACK_AMMO = MAX_STACK, STACK_CONS = MAX_STACK, STACK_WPN = MAX_STACK;
-constexpr int STACK_GEAR = MAX_STACK;  // launchers, tools, bags, carried gear and babies stack too (one tier per stack; wearing or using takes one out)
+constexpr int STACK_GEAR = MAX_STACK;  // carried gear and the babies stack (one tier per stack; wearing or using takes one out). Launchers, tools and bags are one to a slot (stack 1)
 constexpr int BASE_CARRY_KG = 50;                              // with no bag
 constexpr int PACK_CARRY_KG[PK_COUNT] = {100, 150, 200, 300};  // satchel, trapper, explorer, expedition
 constexpr int itemPack(int k) { return ITEM_PACK0 + k; }

@@ -409,12 +409,74 @@ void testTownAndFeedback(SelfTest& t) {
             framesDiffer = framesDiffer && mkVillager(v, 0).p != mkVillager(v, 1).p && mkVillager(v, 1).p != mkVillager(v, 3).p && mkVillager(v, 0).p == mkVillager(v, 2).p;
         check(framesDiffer, "every villager has distinct walk frames");
         check(mkNpc(BLD_SMITH, 0).p != mkNpc(BLD_SMITH, 1).p && mkNpc(BLD_FLOWER, 0).p != mkVillager(3, 0).p, "the shopkeepers still have their own look and idle breathing");
+        // the townsfolk walk in all three views: the four walk frames and the standing pose differ, and so do front, back and side
+        bool walkOk = true, viewsOk = true, mirrorOk = true;
+        for (int v = 0; v < 5; v++)
+            for (int w = 0; w < WALK_VIEWS; w++) {
+                for (int a = 0; a < WALK_FRAMES; a++)
+                    for (int b = a + 1; b < WALK_FRAMES; b++) walkOk = walkOk && mkVillagerWalk(v, w, a).p != mkVillagerWalk(v, w, b).p;
+                for (int w2 = w + 1; w2 < WALK_VIEWS; w2++) viewsOk = viewsOk && mkVillagerWalk(v, w, 4).p != mkVillagerWalk(v, w2, 4).p;
+            }
+        for (int v = 0; v < 5; v++) mirrorOk = mirrorOk && mkVillagerWalk(v, 0, 0).p != mkVillagerWalk(v, 0, 2).p && mkVillagerWalk(v, 2, 1).p != mkVillagerWalk(v, 2, 3).p;
+        check(walkOk, "every villager has five distinct poses (four walk frames and standing) in every view");
+        check(viewsOk, "front, back and side views of a villager are different pictures");
+        check(mirrorOk, "the two contact poses (left foot forward, right foot forward) differ");
+        // the paving: every variant is an opaque 16 x 16 tile, and the variants differ
+        bool cobOk = true;
+        Rng cr(1);
+        for (int a = 0; a < COBBLE_VARIANTS; a++) {
+            const Img ca = mkCobble(a, cr);
+            cobOk = cobOk && ca.w == 16 && ca.h == 16;
+            for (u32 px : ca.p) cobOk = cobOk && cA(px) == 255;
+            for (int b = a + 1; b < COBBLE_VARIANTS; b++) cobOk = cobOk && ca.p != mkCobble(b, cr).p;
+        }
+        check(cobOk, "the cobble variants are opaque 16 x 16 tiles and all different");
+        // the market and yard props: every picture has the size its definition says, the overlays animate, and the world places them
+        bool propSize = true, propAnim = true;
+        for (int id = 0; id < TP_COUNT; id++) {
+            const TownPropDef& d = townPropDef(id);
+            const Img im = tprops::paintTownProp(id);
+            propSize = propSize && im.w == d.w && im.h == d.h && d.ax >= 0 && d.ax < d.w + 1 && d.footW >= 0 && d.footH >= 0;
+            if (id <= TP_STALL3 || id == TP_NOTICE || id == TP_TROUGH || id == TP_FLAGPOLE || id == TP_BUNT96 || id == TP_BUNT144 || id == TP_BED || id == TP_FOUNTAIN) {
+                const std::vector<tadv::Anim> an = tprops::townPropAnims(id);
+                propAnim = propAnim && !an.empty();
+                for (const tadv::Anim& a : an) propAnim = propAnim && a.f.size() >= 4 && a.f[0].p != a.f[a.f.size() / 2].p;
+            }
+        }
+        check(propSize, "every town prop's picture has the size its definition gives");
+        check(propAnim, "stalls, notice board, trough, flag and bunting all have overlays that change from frame to frame");
+        {
+            int stalls = 0, notice = 0, flags = 0, bunt = 0, fountain = 0, posts = 0, hedges = 0, beds = 0, blockedOk = 0, blockedAll = 0;
+            for (const Prop& pr : g.world.props) {
+                if (pr.kind != P_TPROP && pr.kind != P_TPOLE && pr.kind != P_TBUNT) continue;
+                const int id = (int)pr.ph;
+                stalls += id >= TP_STALL0 && id <= TP_STALL3;
+                notice += id == TP_NOTICE;
+                flags += id == TP_FLAGPOLE;
+                bunt += id == TP_BUNT96 || id == TP_BUNT144;
+                fountain += id == TP_FOUNTAIN;
+                posts += id == TP_GATEPOST;
+                hedges += id == TP_HEDGE0 || id == TP_HEDGE1;
+                beds += id == TP_BED;
+                const TownPropDef& d = townPropDef(id);
+                if (d.footW) {
+                    blockedAll++;
+                    const int tx0 = (int)floorf((pr.x - d.footW * TS * 0.5f) / TS + 0.01f), ty = (int)((pr.y - 1.f) / TS);
+                    bool all = true;
+                    for (int y = 0; y < d.footH; y++) for (int x = 0; x < d.footW; x++) all = all && g.world.solid[ty - y][tx0 + x];
+                    blockedOk += all;
+                }
+            }
+            check(stalls == 4 && notice == 1 && flags == 2 && bunt == 5 && fountain == 1 && posts == 4 && beds == 4 && hedges > 20,
+                  "the town has its 4 stalls, the notice board, 2 flags, 5 strings of bunting, the fountain, 4 gate posts, 4 flower beds and the garden hedges");
+            check(blockedAll > 0 && blockedOk == blockedAll, "every standing town prop blocks exactly the tiles it stands on");
+        }
     }
     printf("town: Elder Holt\n");
     {
         g.newGame();
         g.state = ST_PLAY;
-        const V2 home((COX + 45.75f) * TS, (COY + 31.6f) * TS);
+        const V2 home((COX + ELDER_HOME_X) * TS, (COY + ELDER_HOME_Y) * TS);
         check(dist(g.world.questGiver, home) < 1.f, "(setup) the elder starts at the spot worldgen gives him");
         g.p.pos = home + V2(260, 0);  // far away: he strolls on his own
         float far = 0;
@@ -441,6 +503,41 @@ void testTownAndFeedback(SelfTest& t) {
         check(std::string(g.elderSpeech()).find("DONE") != std::string::npos, "his words change when a quest is ready to turn in");
         g.questActive = false;
         g.questProg = 0;
+        // what is on his mind: the festival and the board, the night, a storm, how the town thinks of the hunter
+        auto says = [&](const char* word) {
+            for (int i = 0; i < 16; i++) {
+                g.elderLine = i;
+                if (std::string(g.elderSpeech()).find(word) != std::string::npos) return true;
+            }
+            return false;
+        };
+        g.state = ST_PLAY;
+        g.dayT = DAY_LEN * 0.2f;
+        g.stormK = 0;
+        g.rep = 0;
+        g.lastDay = 7;
+        g.makeOrders(7);
+        for (Game::Order& o : g.orders) o.done = false;
+        check(says("FESTIVAL") && says("BOARD"), "on festival day he talks about the festival order and the board");
+        for (Game::Order& o : g.orders) o.done = true;
+        check(!says("RUSH") && says("CLEAR"), "with every order done he says the board is clear");
+        g.lastDay = 3;
+        g.dayT = DAY_LEN * 0.8f;
+        check(says("DARK") && says("FIRE"), "at night he warns about the dark and offers the fire");
+        g.dayT = DAY_LEN * 0.2f;
+        check(!says("DARK"), "...and not by day");
+        g.stormK = 0.8f;
+        check(says("STORM") || says("RAIN"), "in a storm he talks about the weather");
+        g.stormK = 0;
+        g.rep = 0;
+        check(says("GETTING TO KNOW"), "a stranger is told the town is still getting to know them");
+        g.rep = 200;
+        check(says("HONORS"), "an honoured hunter is told so");
+        g.rep = 0;
+        g.elderLine = 0;
+        // the way out of the Homestead Portal leads onto free paving in the garden, right by the portal
+        const V2 arrive((COX + TOWN_PORTAL_TX + 0.5f) * TS, (COY + TOWN_PORTAL_TY + 0.5f) * TS);
+        check(!g.world.blocked(arrive.x, arrive.y, 5.f) && dist(arrive, g.world.hportal) < 60.f, "the hunter steps out of the Homestead Portal onto free ground next to it");
     }
     printf("HUD feedback\n");
     {

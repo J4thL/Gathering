@@ -374,6 +374,17 @@ void testScreensAndSaves(SelfTest& t) {
             check(!g.offerAtGate(B_SWAMP) && !g.gateOpen[B_SWAMP], "a gate cannot be opened before the one it follows in the chain");
             check(g.offerAtGate(B_DESERT) && g.gateOpen[B_DESERT], "the right offering opens the desert gate");
             check(g.p.mat(dg->mats[0].mat) == 1, "the offering takes exactly what the gate asks for");
+            {   // a gate after the first also asks that the boss of the biome before it has fallen
+                const GateReq* sg = gateFor(B_SWAMP);
+                for (int i = 0; i < sg->nMat; i++) g.p.inv.addIgnoringWeight(itemMat(sg->mats[i].mat), sg->mats[i].n);
+                bool skOk = false, prOk = false, boOk = true;
+                g.bossKills[B_DESERT] = 0;
+                check(!g.gateMet(*sg, &skOk, &prOk, &boOk) && skOk && prOk && !boOk, "the swamp gate waits for Sandmane even with level, materials and the desert gate open");
+                check(!g.offerAtGate(B_SWAMP) && !g.gateOpen[B_SWAMP], "the offering is refused while the previous boss still stands");
+                g.bossKills[B_DESERT] = 1;
+                check(g.gateMet(*sg), "with the previous boss slain the swamp gate's requirements are met");
+                g.bossKills[B_DESERT] = 0;
+            }
             g.state = ST_PLAY;
             g.travelCd = 0;
             g.p.pos = V2((east.zone.x0 + 0.5f) * TS, 84.5f * TS);
@@ -382,10 +393,14 @@ void testScreensAndSaves(SelfTest& t) {
             g.travelTo(B_HOME, 40, 30, false);
             g.travelCd = 0;
             // gates stay open over a save, and a save from before the gates existed keeps everything open
+            g.chapter = 3;
+            g.masteryMask = 1 << B_SNOW;
             g.save();
             g.newGame();
             check(!g.gateOpen[B_DESERT], "a new game starts with the gates sealed");
+            check(g.chapter == 0 && g.masteryMask == 0 && g.p.masteryKg == 0, "a new game starts at chapter one with nothing mastered");
             check(g.load() && g.gateOpen[B_DESERT] && !g.gateOpen[B_SWAMP], "open gates are saved and loaded");
+            check(g.chapter == 3 && g.mastered(B_SNOW) && !g.mastered(B_DESERT) && g.p.masteryKg == MASTERY_KG, "the chapter and the mastered biomes are saved and loaded, with the carrying capacity they give");
             removeAll();
             writeFile("version 2\ncoins 5\nup 0 0 0 0\n");
             check(g.load() && g.gateOpen[B_SWAMP] && g.gateOpen[B_MOUNTAIN], "a save from before the gates existed keeps every gate open");
@@ -509,6 +524,99 @@ void testScreensAndSaves(SelfTest& t) {
             g.save();
             g.newGame();
             check(g.load() && g.lastDay == dayO && g.orders[0].item == o.item && g.orders[0].done && g.rep == repO, "reputation, market and orders are saved and loaded");
+        }
+        // the order board: clients, rush and festival orders, the streak bonus, the notice board in the street
+        {
+            bool valid = true, same = true, kinds = true, gatheredQ = true;
+            int rush = 0, fest = 0;
+            for (int day = 1; day <= 28; day++) {
+                g.makeOrders(day);
+                Game::Order a[3] = {g.orders[0], g.orders[1], g.orders[2]};
+                g.makeOrders(day);
+                for (int i = 0; i < 3; i++) {
+                    const Game::Order& x = g.orders[i];
+                    valid = valid && x.item >= 0 && x.n >= 1 && x.pay > 0 && x.client >= 0 && x.client < CL_COUNT && std::string(orderClientName(x.client)).size() > 3;
+                    same = same && x.item == a[i].item && x.n == a[i].n && x.pay == a[i].pay && x.q == a[i].q && x.client == a[i].client && x.kind == a[i].kind;
+                    if (x.kind == OK_RUSH) rush++;
+                    if (x.kind == OK_FESTIVAL) fest++;
+                }
+                kinds = kinds && g.orders[0].kind == (day % 7 == 0 ? OK_FESTIVAL : OK_NORMAL) && g.orders[1].kind != OK_FESTIVAL && g.orders[2].kind == OK_NORMAL && g.orders[0].kind != OK_RUSH;
+                for (int i = 1; i < 3; i++) if (item(g.orders[i].item).kind == IK_MATERIAL) gatheredQ = gatheredQ && g.orders[i].q == Q_NORMAL;
+            }
+            check(valid, "every day has three orders, each from a known client with a price");
+            check(same, "a day's orders are the same every time they are rebuilt");
+            check(kinds && fest == 4 && rush >= 1 && rush <= 27, "every seventh day has a festival order, and some days a rush order in the second row");
+            check(gatheredQ, "gathered goods are asked for at any quality");
+        }
+        {
+            g.newGame();
+            g.makeOrders(1);
+            int day = 1;
+            while (day < 60 && g.orders[1].kind != OK_RUSH) g.makeOrders(++day);
+            check(g.orders[1].kind == OK_RUSH, "a rush order turns up within two months");
+            Game::Order& r = g.orders[1];
+            g.p.inv.addIgnoringWeight(r.item, r.n, r.q);
+            g.dayT = DAY_LEN * 3 + DAY_LEN * 0.20f;
+            check(!g.orderExpired(r) && g.orderCanFill(r), "a rush order can be filled in the morning");
+            g.dayT = DAY_LEN * 3 + DAY_LEN * 0.80f;
+            check(g.orderExpired(r) && !g.orderCanFill(r), "a rush order cannot be filled after dusk");
+            g.dayT = DAY_LEN * 3 + DAY_LEN * 0.20f;
+            // all three filled: the streak bonus
+            g.rep = 0; g.repAcc = 0;
+            int sum = 0;
+            for (int i = 0; i < 3; i++) { g.p.inv.addIgnoringWeight(g.orders[i].item, g.orders[i].n, g.orders[i].q); sum += g.orders[i].rep; }
+            for (int i = 0; i < 3; i++) g.fillOrder(i);
+            check(g.orders[0].done && g.orders[1].done && g.orders[2].done && g.rep == sum + 8, "filling all three orders adds a bonus of 8 reputation");
+            const int dayS = g.lastDay;
+            const int cl = g.orders[1].client, kd = g.orders[1].kind;
+            g.save();
+            g.newGame();
+            check(g.load() && g.lastDay == dayS && g.orders[1].client == cl && g.orders[1].kind == kd, "who asked and the order's kind are saved and loaded");
+        }
+        {   // the festival order is Elder Holt's: he thanks the hunter with a keepsake
+            g.newGame();
+            g.lastDay = 7;
+            g.makeOrders(7);
+            const Game::Order f = g.orders[0];
+            check(f.kind == OK_FESTIVAL && f.client == CL_ELDER && std::string(orderClientName(f.client)).find("HOLT") != std::string::npos, "the festival order is Elder Holt's");
+            const FestivalGift gf = festivalGift(7);
+            check(gf.n >= 1 && gf.mat >= 0 && gf.mat < M_COUNT && festivalGift(7).mat == gf.mat && festivalGift(14).mat != gf.mat, "the keepsake is fixed for the week and changes the next one");
+            g.p.inv.addIgnoringWeight(f.item, f.n, f.q);
+            g.dayT = DAY_LEN * 7 + DAY_LEN * 0.2f;
+            const int have0 = g.p.inv.count(itemMat(gf.mat)), coins0 = g.p.coins;
+            g.fillOrder(0);
+            check(g.orders[0].done && g.p.inv.count(itemMat(gf.mat)) == have0 + gf.n && g.p.coins >= coins0 + f.pay / 2, "filling it pays and hands over the keepsake");
+            g.makeOrders(8);
+            check(g.orders[0].kind == OK_NORMAL && g.orders[0].client != CL_ELDER, "an ordinary day's first order is not the Elder's");
+        }
+        {   // the notice board in the market: E next to it opens the orders (only the orders), E or ESC closes it, the store opens as the store
+            g.newGame();
+            g.interior = -1;
+            Prop board{};
+            bool found = false;
+            for (const Prop& pr : g.world.props) if (pr.kind == P_TPOLE && (int)pr.ph == TP_NOTICE) { board = pr; found = true; }
+            check(found, "the town has a notice board");
+            {   // the marker over the board: none when every order is done, gold when some are open, green when one can be handed in
+                g.makeOrders(3);
+                for (Game::Order& o : g.orders) o.done = true;
+                check(g.boardMark() == 0, "no marker over the board when every order is done");
+                for (Game::Order& o : g.orders) { o.done = false; o.kind = OK_NORMAL; o.n = 999; }
+                check(g.boardMark() == 1, "a gold marker over the board while orders are open");
+                g.makeOrders(3);
+                g.p.inv.addIgnoringWeight(g.orders[0].item, g.orders[0].n, g.orders[0].q);
+                check(g.boardMark() == 2, "a green marker when the hunter can hand an order in");
+                bool markOk = true;
+                for (int st = 0; st < 2; st++) for (int f = 0; f < 4; f++) markOk = markOk && tprops::boardMarker(st, f).w == 18 && tprops::boardMarker(st, f).p != tprops::boardMarker(1 - st, f).p;
+                check(markOk, "both marker pictures exist in every pulse frame and differ");
+            }
+            g.p.pos = V2(board.x, board.y + 12.f);
+            g.bldCd = 0;
+            check(g.boardNear() && g.townInteract() && g.state == ST_SHOP && g.boardMode && g.shopTab == 2, "E at the notice board opens the orders panel");
+            g.p.pos = V2(board.x + 140.f, board.y + 12.f);
+            check(!g.boardNear(), "far from the board there is nothing to read");
+            g.openService(BLD_SHOP);
+            check(g.state == ST_SHOP && !g.boardMode && g.shopTab == 0, "the General Store opens as the store (SELL), not as the board");
+            g.state = ST_PLAY;
         }
         removeAll();
     }

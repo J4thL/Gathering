@@ -35,8 +35,8 @@ void Game::openSalon() {
 void Game::drawSalon() {
     const int X = 36, Y = 12, W = 328, H = 201;
     panel(X, Y, W, H, HEX(0x4a3524));
-    fillRect(X + 3, Y + 3, W - 6, 14, UI_BG);
-    text(X + 8, Y + 7, "SALON", C_GOLD);
+    titleStrip(X + 3, Y + 3, W - 6, 14);
+    titleRibbon(X, Y, "SALON", ui::G_SCISSORS, C_GOLD, ui::ACC_BLUE);
     {
         std::string c = S(p.coins);
         const int cw = textW(c);

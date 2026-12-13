@@ -24,7 +24,8 @@ void Game::drawBiomeFx() {
         int cr = (int)((170 * bw[B_SWAMP] + 215 * bw[B_MOUNTAIN] + 228 * bw[B_SNOW]) / tw);
         int cg = (int)((205 * bw[B_SWAMP] + 218 * bw[B_MOUNTAIN] + 238 * bw[B_SNOW]) / tw);
         int cb = (int)((170 * bw[B_SWAMP] + 232 * bw[B_MOUNTAIN] + 252 * bw[B_SNOW]) / tw);
-        SDL_SetTextureColorMod(A.B.fog.t, (Uint8)cr, (Uint8)cg, (Uint8)cb);
+        const Spr& fogS = world.mapId == B_SWAMP && world.tune.swampDither > 0.5f && A.B.fogD.t ? A.B.fogD : A.B.fog;  // the swamp's mist is dithered when its water is
+        SDL_SetTextureColorMod(fogS.t, (Uint8)cr, (Uint8)cg, (Uint8)cb);
         const int cell = 88;
         int gx0 = (camX - 60) / cell - 1, gy0 = (camY - 40) / cell - 1, gx1 = (camX + LW + 60) / cell + 1, gy1 = (camY + LH + 40) / cell + 1;
         for (int gy = gy0; gy <= gy1; gy++)
@@ -35,10 +36,12 @@ void Game::drawBiomeFx() {
                 float py = gy * cell + (int)((h >> 6) & 31) + cosf(timeAcc * 0.09f + (h >> 4 & 255) * 0.05f) * 6.f;
                 float pulse = 0.65f + 0.35f * sinf(timeAcc * 0.25f + (h >> 12 & 255) * 0.1f);
                 float a = clampf(fogK * pulse * (0.55f + 0.45f * (1.f - 0.5f * day)), 0, 1);
-                SDL_SetTextureAlphaMod(A.B.fog.t, (Uint8)(a * 255));
-                sprS(A.B.fog, (int)px - camX, (int)py - camY);
+                if (world.mapId == B_SWAMP && world.tune.swampMist > 0.01f)  // the mist pools over the water and thins out over the dry ground
+                    a = clampf(a * (1.f + world.tune.swampMist * (2.1f * swampWetness(px, py - 14.f) - 0.55f)), 0.f, 1.f);
+                SDL_SetTextureAlphaMod(fogS.t, (Uint8)(a * 255));
+                sprS(fogS, (int)px - camX, (int)py - camY);
             }
-        SDL_SetTextureAlphaMod(A.B.fog.t, 255);
+        SDL_SetTextureAlphaMod(fogS.t, 255);
     }
 
     // weather particles (more of them in a sandstorm / blizzard)
@@ -60,12 +63,10 @@ void Game::drawBiomeBanner() {
     if (out < 0.35f) return;
     const BiomeDef& B = BIOME[bannerBiome];
     std::string name = bannerBiome == B_HOME ? "THE WILDWOOD" : B.name;
-    int w = std::max(textW(name, 2), textW(bannerSub)) + 24, h = bannerSub.empty() ? 22 : 33;
-    int x = LW / 2 - w / 2, y = 14 - (int)((1.f - k) * 40);
-    panel(x, y, w, h, HEX(0x2b1d12));
-    fillRect(x + 2, y + 2, w - 4, 2, B.col);
-    textC(LW / 2, y + 8, name, B.col, 2);
-    if (!bannerSub.empty()) textC(LW / 2, y + 22, bannerSub, C_DIM);
+    const int y = 21 - (int)((1.f - k) * 50);
+    // each area has its own picture on the banner's medallion
+    const int glyph = bannerBiome == B_DESERT ? ui::G_SUN : bannerBiome == B_SWAMP ? ui::G_DROP : bannerBiome == B_SNOW ? ui::G_SNOW : bannerBiome == B_MOUNTAIN ? ui::G_PEAK : ui::G_LEAF;
+    drawBanner(LW / 2, y, name, bannerSub, B.col, glyph, 3.2f - bannerT);
 }
 
 void Game::drawPrompt(float wx, float wy, const std::string& key, const std::string& label) {
@@ -166,6 +167,7 @@ void Game::drawMinimap() {
 
 void Game::drawHud() {
     if (state == ST_TITLE) return;
+    const bool book = state == ST_INVENTORY;  // the pack's book fills the screen: vitals, clock and minimap would only peek out over its tabs
     // ---- floating marker over the elder: "!" = quest available, "?" = ready to turn in
     if (!questActive || questReady()) {
         int qx = (int)world.questGiver.x - camX, qy = (int)world.questGiver.y - camY - 38 + (int)(sinf(timeAcc * 4.f) * 1.5f);
@@ -225,15 +227,92 @@ void Game::drawHud() {
         }
     }
     // ---- top-left vitals
-    panel(4, 4, 98, 40, HEX(0x33241a));
-    icon(A.heart, 12, 12, 11);
+    if (!book) {
+    // ---- the portrait: the hunter as they are right now (the same pose as in the world, front on), in a little frame whose colour follows how they feel
+    {
+        const int pw = 30, ph = 40, ix = 6, iy = 6, iw = 26, ih = 36;
+        panel(4, 4, pw, ph, HEX(0x33241a));
+        const float hf0 = p.hp / p.maxhp;
+        const bool hurtNow = p.sinceHurt < 0.3f, poisoned = pPoisonT > 0, frosty = pSlowT > 0 || pColdT > 0, weak = hf0 < 0.25f;
+        const float beat = 0.5f + 0.5f * sinf(timeAcc * 6.f);
+        // the backdrop: warm by default, green when poisoned, blue when frozen or slowed, and a red pulse when badly hurt
+        u32 top = HEX(0x4a3a2a), low = HEX(0x5c4630), accent = HEX(0x92693a);
+        if (poisoned) top = HEX(0x2f4a2a), low = HEX(0x3c5e30), accent = HEX(0x6aa84a);
+        else if (frosty) top = HEX(0x2c4358), low = HEX(0x3a5a74), accent = HEX(0x7ab8e0);
+        else if (weak) top = HEX(0x4e2420), low = HEX(0x6a2e28), accent = HEX(0xd8443f);
+        fillRect(ix, iy, iw, ih / 2, top);
+        fillRect(ix, iy + ih / 2, iw, ih - ih / 2, low);
+        for (int r = 0; r < 3; r++) fillRect(ix, iy + ih - 4 + r, iw, 1, shadeC(low, 0.9f - r * 0.1f));
+        if (weak && !poisoned && !frosty) fillRect(ix, iy, iw, ih, RGBA(216, 68, 63, (int)(30 + 50 * beat)));
+        // the hunter, 2x, cropped to the frame
+        {
+            int st = std::max(0, std::min((int)HS_COUNT - 1, p.anim.state));
+            if (riddenMount() && !p.dead && (st == HS_WALK || st == HS_RUN)) st = HS_IDLE;
+            const int pose = std::min(p.anim.frame(), hunterPoseCount(st) - 1);
+            const Spr& hs = A.hunter[0][st][pose];  // the front view
+            if (hs.t) {
+                int tw = 0, th = 0;
+                SDL_QueryTexture(hs.t, nullptr, nullptr, &tw, &th);
+                const float k = tw / (float)std::max(1, hs.w);  // texture pixels per sprite pixel (more in hi-res)
+                const int feetY = iy + ih - 3, cxp = ix + iw / 2;
+                int sx0 = std::max(0, hs.ax - 6), sw = std::min(13, hs.w - sx0), dy = feetY + 1 - hs.ay * 2, sy0 = 0, sh = hs.h;
+                if (dy < iy) {  // taller than the frame: the top of the head is trimmed
+                    const int cut = (iy - dy + 1) / 2;
+                    sy0 += cut, sh -= cut, dy += cut * 2;
+                }
+                const SDL_Rect src{(int)(sx0 * k), (int)(sy0 * k), (int)(sw * k), (int)(sh * k)};
+                const SDL_Rect dst{cxp - (hs.ax - sx0) * 2, dy, sw * 2, sh * 2};
+                SDL_RenderCopy(ren, hs.t, &src, &dst);
+            }
+        }
+        if (hurtNow) fillRect(ix, iy, iw, ih, RGBA(255, 255, 255, (int)(120 * (1.f - p.sinceHurt / 0.3f))));  // a white flash on a hit
+        if (p.exhausted) {  // out of breath: a few drops of sweat
+            const int t = (int)(timeAcc * 5.f) % 3;
+            fillRect(ix + 3, iy + 4 + t * 2, 1, 2, HEX(0xcfe4f4));
+            fillRect(ix + iw - 4, iy + 6 + ((t + 1) % 3) * 2, 1, 2, HEX(0xcfe4f4));
+        }
+        // the hunting level on a dark strip at the foot of the frame
+        fillRect(ix, iy + ih - 8, iw, 8, RGBA(10, 6, 4, 150));
+        textC(ix + iw / 2, iy + ih - 7, "LV " + S(p.sk.level(SK_HUNTING)), C_TEXT, 1, false);
+        // the frame's accent line
+        fillRect(ix - 1, iy - 1, iw + 2, 1, accent);
+        fillRect(ix - 1, iy + ih, iw + 2, 1, accent);
+        fillRect(ix - 1, iy, 1, ih, accent);
+        fillRect(ix + iw, iy, 1, ih, accent);
+        // a golden "!" badge when a skill perk is waiting to be picked
+        bool perk = false;
+        for (int k2 = 0; k2 < SK_COUNT; k2++) perk = perk || p.sk.pending(k2) > 0;
+        if (perk) {
+            const int bx = 4 + pw - 8, by = 2;
+            fillRect(bx, by, 9, 9, HEX(0x1c130c));
+            fillRect(bx + 1, by + 1, 7, 7, beat > 0.5f ? C_GOLD : HEX(0xd8a830));
+            text(bx + 3, by + 2, "!", HEX(0x3a2616), 1, false);
+        }
+    }
+    // ---- vitals (beside the portrait)
+    panel(36, 4, 90, 40, HEX(0x33241a));
+    icon(A.heart, 44, 12, 11);
     float hf = p.hp / p.maxhp;
-    bar(21, 9, 74, 7, hf, hf > 0.5f ? HEX(0x59b543) : hf > 0.25f ? HEX(0xe0a93a) : HEX(0xd8443f));
-    text(23, 10, S((int)ceilf(p.hp)) + "/" + S((int)p.maxhp), C_TEXT, 1, true);
-    icon(A.bolt, 12, 24, 9);
-    bar(21, 21, 74, 4, p.stamina / 100.f, p.exhausted ? HEX(0xa86a2a) : HEX(0xe0c43a));
-    icon(A.coin, 12, 35, 10);
-    text(21, 33, S(p.coins), C_GOLD);
+    bar(53, 9, 66, 7, hf, hf > 0.5f ? HEX(0x59b543) : hf > 0.25f ? HEX(0xe0a93a) : HEX(0xd8443f));
+    text(55, 10, S((int)ceilf(p.hp)) + "/" + S((int)p.maxhp), C_TEXT, 1, true);
+    icon(A.bolt, 44, 24, 9);
+    bar(53, 21, 66, 4, p.stamina / 100.f, p.exhausted ? HEX(0xa86a2a) : HEX(0xe0c43a));
+    {  // the coin counter rolls up to a new amount, and the coin gives a little hop (and the number a flash) when you earn some
+        static float coinShown = -1.f, coinPop = -10.f;
+        static int coinLast = -1;
+        if (coinShown < 0.f || coinLast < 0) coinShown = (float)(coinLast = p.coins);
+        if (p.coins != coinLast) {
+            if (p.coins > coinLast) coinPop = timeAcc;
+            coinLast = p.coins;
+        }
+        coinShown += ((float)p.coins - coinShown) * 0.18f;
+        if (fabsf((float)p.coins - coinShown) < 0.6f) coinShown = (float)p.coins;
+        const float pop = timeAcc - coinPop;
+        const bool popping = pop >= 0.f && pop < 0.3f;
+        const int hop = popping ? (int)(sinf(pop / 0.3f * 3.14159f) * 2.f) : 0;
+        icon(A.coin, 44, 35 - hop, 10);
+        text(53, 33, S((int)lroundf(coinShown)), popping ? mixc(C_GOLD, HEX(0xffffff), 1.f - pop / 0.3f) : C_GOLD);
+    }
 
     // ---- clock
     {
@@ -264,17 +343,42 @@ void Game::drawHud() {
                 }
         }
     }
-    // ---- messages
+    }  // !book
+    // ---- messages: small cards under the clock. Each slides down as it arrives, wears its kind's colour on a left edge with a little sign
+    // (a star for rewards, a tick for good news, a "!" for trouble, an "i" for the rest), and fades out in its last half second.
+    // The same message again does not stack: its card gets a brass "X3" badge.
     {
-        int y = 21;
+        static const char* const SIGN[4][5] = {{"..#..", ".###.", "#####", ".###.", ".#.#."},   // star
+                                               {".....", "....#", "#..#.", ".##..", "..#.."},   // tick
+                                               {"..#..", "..#..", "..#..", ".....", "..#.."},   // !
+                                               {"..#..", ".....", "..#..", "..#..", "..#.."}};  // i
+        int y = timeAcc - hudTopAt < 0.25f ? hudTopY : 22;  // (the cards sit below a banner or the boss bar while one is showing)
         for (auto& m : msgs) {
-            float a = std::min(1.f, m.t / 0.6f);
-            textC(LW / 2 - 8, y, m.n > 1 ? m.s + " X" + S(m.n) : m.s, m.col, 1, true);
-            (void)a;
-            y += 8;
+            const float age = 4.2f - m.t, inA = std::min(1.f, age / 0.18f), outA = std::min(1.f, m.t / 0.5f), a = std::max(0.f, std::min(inA, outA));
+            const int al = (int)(a * 255);
+            if (al <= 0) continue;
+            const int kind = m.col == C_GOLD ? 0 : m.col == C_GREEN ? 1 : (m.col == C_RED || m.col == C_ORANGE) ? 2 : 3;
+            const std::string badge = m.n > 1 ? "X" + S(m.n) : "";
+            const int tw = textW(m.s), bw = badge.empty() ? 0 : textW(badge) + 7;
+            const int w = 12 + tw + 5 + bw, h = 11;
+            const int x = LW / 2 - 8 - w / 2, yy = y - (int)((1.f - inA) * 5.f);
+            fillRect(x + 1, yy + h, w - 1, 1, RGBA(0, 0, 0, (int)(a * 70)));      // the card's shadow
+            fillRect(x, yy, w, h, RGBA(26, 18, 12, (int)(a * 220)));              // the card
+            fillRect(x + 2, yy, w - 2, 1, RGBA(255, 235, 190, (int)(a * 36)));    // a faint highlight along its top
+            fillRect(x, yy, 2, h, withA(m.col, al));                              // the coloured edge
+            for (int r = 0; r < 5; r++)
+                for (int c = 0; c < 5; c++)
+                    if (SIGN[kind][r][c] == '#') fillRect(x + 5 + c, yy + 3 + r, 1, 1, withA(m.col, al));
+            text(x + 12, yy + 3, m.s, m.col, 1, true, a);
+            if (bw) {
+                const int bx = x + 12 + tw + 4;
+                fillRect(bx, yy + 2, bw, h - 4, RGBA(201, 151, 58, al));
+                text(bx + 3, yy + 3, badge, ui::INK, 1, false, a);
+            }
+            y += h + 2;
         }
     }
-    if (showMap && interior < 0 && delve < 0) drawMinimap();
+    if (!book && showMap && interior < 0 && delve < 0) drawMinimap();
     drawBiomeBanner();
     drawWildBossBar();
     if (state == ST_PLAY && interior < 0 && delve < 0) drawPortalLabels();
@@ -286,7 +390,7 @@ void Game::drawHud() {
         // what is hurting or holding the hunter comes first (each with its icon, its colour and the seconds left: see status_fx.hpp), then the brews and the weather
         auto secs = [](float t) { return S((int)std::ceil(t)) + "S"; };
         if (pPoisonT > 0) statusChip(6, ty, ICON_DROP, SC_POISON, "POISONED " + secs(pPoisonT)), ty += 8;
-        if (pSlowT > 0) statusChip(6, ty, ICON_SNOW, SC_FROST, "CHILLED " + secs(pSlowT)), ty += 8;
+        if (pSlowT > 0) statusChip(6, ty, ICON_SNOW, SC_FROST, std::string(ruinSet() ? "SLOWED " : "CHILLED ") + secs(pSlowT)), ty += 8;
         if (pWeakT > 0) statusChip(6, ty, ICON_DOWN, SC_WEAK, "WEAKENED " + secs(pWeakT)), ty += 8;
         if (pRootT > 0) statusChip(6, ty, ICON_RING, SC_HELD, "HELD"), ty += 8;
         if (p.warmT > 0) statusChip(6, ty, ICON_FLAME, C_ORANGE, "WARM BREW " + S((int)p.warmT) + "S"), ty += 8;
@@ -297,6 +401,16 @@ void Game::drawHud() {
     }
     // ---- weight meter (the material counters are gone from the screen: materials live in the pack, press I)
     const int stripY = LH - 4;
+    // ---- the story chapter in progress (above the quest tracker)
+    if (chaptersOn() && chapter < CHAPTER_N) {  // two short lines (the hotbar starts at x=102): "CH 3/8 THE BOG ROAD" and "OPEN THE SWAMP GATE"
+        const std::string c1 = "CH " + S(chapter + 1) + "/" + S(CHAPTER_N) + " " + CHAPTERS[chapter].title;
+        std::string c2 = chapterGoal();
+        if (const size_t cm = c2.find(','); cm != std::string::npos) c2.resize(cm);  // "SLAY SANDMANE" (the whole name is in the journal)
+        const int top = stripY - (questActive ? 34 : 22) - 8;
+        panel(4, top, std::max(textW(c1), textW(c2)) + 8, 19, HEX(0x1f2a33));
+        text(8, top + 3, c1, C_GOLD, 1, false);
+        text(8, top + 11, c2, C_TEXT, 1, false);
+    }
     // ---- active quest tracker (bottom-left, above the weight meter)
     if (questActive) {
         bool ready = questReady();
@@ -309,7 +423,8 @@ void Game::drawHud() {
         const float fr = mw > 0 ? std::min(1.f, tw / mw) : 1.f;
         const bool over = tw > mw + 1e-3f;
         const u32 col = over ? C_RED : fr >= 0.85f ? C_ORANGE : C_TEXT;
-        text(5, stripY - 9, "CARRY " + kgNum(tw) + "/" + kgNum(mw) + " KG" + (over ? "  SLOW" : ""), col);
+        // (when over the limit the word SLOW replaces CARRY, so the label stays short and never runs into the first hotbar slot)
+        text(5, stripY - 9, std::string(over ? "SLOW " : "CARRY ") + kgNum(tw) + "/" + kgNum(mw) + " KG", col);
         bar(5, stripY - 1, 72, 2, fr, over ? HEX(0xd8443f) : fr >= 0.85f ? HEX(0xe88a3a) : HEX(0x8ec2f0));
     }
     // ---- a farm tool in hand: outline the tile under the cursor (green = in reach, red = too far)
@@ -341,7 +456,11 @@ void Game::drawHud() {
                 fillRect(x + 1, yy, sw - 2, 1, C_GOLD);
                 fillRect(x + 1, yy + sw - 1, sw - 2, 1, C_GOLD);
             }
-            text(x + 2, yy + 2, S(i + 1), C_DIM, 1, false);
+            if (id < 0) text(x + 2, yy + 2, S(i + 1), C_DIM, 1, false);  // (an empty slot keeps its number quiet)
+            else {  // a filled slot: its key number sits on a small dark tab, in the bright text colour
+                fillRect(x + 1, yy + 1, 7, 7, RGBA(0, 0, 0, 150));
+                text(x + 2, yy + 2, S(i + 1), C_TEXT, 1, false);
+            }
             if (id < 0) continue;
             // launchers show how much ammunition is left instead of how many you own
             const int shown = isWpn && item(id).kind == IK_LAUNCHER ? p.ammo(WPN[item(id).ref].ammo) : p.inv.count(id);
@@ -353,6 +472,12 @@ void Game::drawHud() {
                 text(x + sw - 3 - textW(n), yy + sw - 8, n, have ? C_TEXT : C_RED);
             }
             if (sel && p.cd > 0) bar(x + 3, yy + sw - 3, sw - 6, 1, 1.f - p.cd / WPN[item(id).ref].cd, C_GOLD);
+            if (state == ST_PLAY && !sel && inRect(x, yy, sw, sw)) {  // the mouse is on a slot (the one in hand already shows its name): say what is in it
+                const std::string nm = item(id).name;
+                const int tw = textW(nm) + 8, tx = std::max(2, std::min(LW - tw - 2, x + sw / 2 - tw / 2));
+                panel(tx, yy - 24, tw, 12, HEX(0x33241a));
+                text(tx + 4, yy - 21, nm, C_TEXT, 1, false);
+            }
         }
         if (p.hand >= 0 && p.hotSel >= 0 && p.hot[p.hotSel] >= 0) {
             const int hid = p.hot[p.hotSel];

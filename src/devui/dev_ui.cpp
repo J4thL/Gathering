@@ -144,7 +144,20 @@ void tabWorld(Game& g) {
         g_dirty = true;
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("the oasis, the arch and the bone field stand where the seed puts them (off = the old fixed places, and no outposts)");
+    { bool tiles = t.desertTiles > 0.5f; if (ImGui::Checkbox("desert from tile pieces (off: the baked layer)", &tiles)) t.desertTiles = tiles ? 1.f : 0.f; }  // drawn only: no regeneration
     ImGui::SliderFloat("dune light", &t.desertDetail, 0.f, 1.f, "%.2f");  // drawn only: no regeneration
+    ImGui::SliderFloat("swamp trails", &t.swampTrail, 0.f, 1.f, "%.2f");  // drawn only: noise edge, sunken rim, ruts and puddles (below 0.5 = the old dirt tiles; regenerate to apply)
+    ImGui::SliderFloat("swamp water", &t.swampWater, 0.f, 1.f, "%.2f");  // drawn only: depth gradient, flowing surface, bobbing pads, bubbles (0 = the old flat tiles)
+    ImGui::SliderFloat("swamp ground detail", &t.swampDetail, 0.f, 1.f, "%.2f");  // drawn only: puddles, duckweed, lily pads, roots (0 = off; boardwalks stay)
+    ImGui::SliderFloat("swamp tile look", &t.swampTile, 0.f, 1.f, "%.2f");  // drawn only: above 0.5 the noise on 2 x 2 pixel cells (chunkier, like the tile art), below it the finer per-pixel wobble
+    ImGui::SliderFloat("swamp dithering", &t.swampDither, 0.f, 1.f, "%.2f");  // drawn only: above 0.5 retro Bayer-dithered gradients, below it flat bands
+    ImGui::SliderFloat("swamp reflections", &t.swampReflect, 0.f, 1.f, "%.2f");  // drawn only: trees and the stilt hut mirrored in the water (0 = off)
+    ImGui::SliderFloat("swamp mist pooling", &t.swampMist, 0.f, 1.f, "%.2f");  // drawn only: the mist gathers over the water (0 = even everywhere)
+    ImGui::SliderFloat("foot decor", &t.footDecor, 0.f, 1.f, "%.2f");  // live: the mud / sand / earth / frost skirt, reeds, tufts, pebbles and stone rings round the foot of props (0 = off)
+    ImGui::SliderFloat("swamp wildlife", &t.swampWildlife, 0.f, 1.f, "%.2f");  // live: heron, turtles, leaping fish, bats and a frog chorus that react to the hunter's noise (0 = none)
+    ImGui::SliderFloat("swamp dragonflies", &t.swampDragonflies, 0.f, 1.f, "%.2f");  // live: dragonflies over the water by day (0 = none)
+    ImGui::SliderFloat("swamp grass tint", &t.swampGrass, 0.f, 1.f, "%.2f");  // drawn only: the grass tile and the moss/fern bushes toward olive (0 = the forest green); the damp moss on the grass follows "swamp ground detail"
+    ImGui::SliderFloat("shore edges", &t.swampEdge, 0.f, 1.f, "%.2f");    // drawn only: the swamp's noise-shaped shores (0 = the old hard tile edges)
     ImGui::SliderFloat("ground colour", &t.desertTint, 0.f, 1.f, "%.2f");  // drawn only: patches of bleached, rust and gold
     ImGui::SliderFloat("ground detail", &t.desertGround, 0.f, 1.f, "%.2f");  // drawn only: wind ripples, cracked hardpan, pebbles
     slider("sandstone mesas", &t.dMesaAmt, 0.f, 2.f, "%.2f", "how many mesas (0 = none); they gather in the badlands");
@@ -176,9 +189,27 @@ void tabWorld(Game& g) {
     ImGui::BeginDisabled(!wv2);
     slider("zone size##swamp", &t.wZoneFreq, 0.012f, 0.06f, "%.3f", "frequency of the lagoon / hummock forest / open mire zones: lower = bigger zones");
     slider("zone warp##swamp", &t.wZoneWarp, 0.f, 30.f, "%.1f", "how far the zones are bent, in tiles");
+    bool wseeded = (w.genOff & GEN_FIXED_LANDMARKS) == 0;
+    if (ImGui::Checkbox("seeded landmark places##swamp", &wseeded)) {
+        w.genOff = wseeded ? (w.genOff & ~(uint32_t)GEN_FIXED_LANDMARKS) : (w.genOff | GEN_FIXED_LANDMARKS);
+        g_dirty = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("the witch tree (in the hummock forest) and the sunken graves (on a lagoon shore) stand where the seed puts them (off = the old fixed places)");
+    slider("swamp regions", &t.wRegions, 0.f, 2.f, "%.2f", "each seed gets a character (drowned / balanced / dry) and the map wet and dry parts (~100 tiles across); 0 = the same mix everywhere");
+    slider("gator ambush", &t.gatorAmbush, 0.f, 1.f, "%.2f", "swamp alligators lie in wait: a warning hiss, a strike only when you are almost on top of them, one lunge and a bite, then they slide back under the water; below 0.5 = they charge and keep after the hunter (live)");
+    slider("swamp noise", &t.swampNoise, 0.f, 2.f, "%.2f", "splashing through murk and creaking boardwalk planks carry further, so animals hear the hunter from further off (louder at a sprint); 0 = same as dry ground (live)");
+    slider("water level", &t.wWater, -1.f, 1.f, "%.2f", "the swamp's water level: down drains the lagoons and pools, up floods them and thins the hummock forest; 0 = the usual water (regenerate)");
+    slider("swamp animation", &t.swampAnim, 0.f, 1.f, "%.2f", "the swamp's sprites move (chapel bell and ivy, the rune stone's pulse, the shed's lantern, the gator den, the punt, reeds, ferns, glow caps, the witch tree, the stilt hut, bog bubbles); 0 = each stays on its first frame (drawn only)");
+    slider("gator lurking", &t.swampLurk, 0.f, 1.f, "%.2f", "alligators in the murk lie low (only eyes and back show, with a ring) and surface with a splash when they hunt or are hurt; 0 = always fully drawn (drawn only)");
+    slider("reed cover", &t.wReedCover, 0.f, 1.5f, "%.2f", "swamp reeds hide the hunter from animals' eyes like a bush does: a few stems together give up to 65% cover; 0 = reeds hide nobody (live, no regenerate)");
+    slider("cypress trees", &t.wCypress, 0.f, 2.f, "%.2f", "bald cypresses with moss and knees: they replace many of the dead trees in the hummock forest and the murk and stand a few more in the forest zone; 0 = dead trees only (regenerate)");
+    slider("water depth", &t.wDepth, 0.f, 1.5f, "%.2f", "murk near the shore is shallow (faster), murk three or more tiles out is deep (slower, bigger rings); 0 = all murk alike");
     slider("lagoon cut", &t.wBogCut, 0.55f, 0.78f, "%.2f", "the cut on the lagoon field: higher = fewer, smaller deep bogs");
-    slider("channels", &t.wChanAmt, 0.f, 2.f, "%.2f", "winding murk streams (0 = none)");
-    slider("channel width", &t.wChanW, 0.02f, 0.12f, "%.3f", "how wide the streams are, in noise units");
+    slider("lagoon size", &t.wLagScale, 0.3f, 1.f, "%.2f", "the lagoon field's frequency against the other zones: lower = fewer, bigger lagoons");
+    slider("tidy passes", &t.wSmooth, 0.f, 4.f, "%.0f", "clean-up of single-tile specks and one-tile slivers in the ground (0 = the raw noise)");
+    slider("min bog", &t.wBogMin, 0.f, 60.f, "%.0f", "a deep bog smaller than this many tiles fills in as murk");
+    slider("streams", &t.wStreamN, 0.f, 24.f, "%.0f", "how many of the biggest lagoons the meandering streams join (0 = none)");
+    slider("stream width", &t.wStreamW, 0.6f, 2.5f, "%.2f", "half width of the streams, in tiles");
     slider("stand size##swamp", &t.wStandFreq, 0.04f, 0.16f, "%.3f", "frequency of the dead-wood / reed-bed / fungus / mud cells: lower = bigger stands");
     slider("clumping##swamp", &t.wStandAmt, 0.f, 1.f, "%.2f", "how strongly the plants gather in their stands: 0 = an even scatter");
     ImGui::EndDisabled();
@@ -193,6 +224,12 @@ void tabWorld(Game& g) {
         g_dirty = true;
     }
     ImGui::BeginDisabled(!mv2);
+    bool mseeded = (w.genOff & GEN_FIXED_LANDMARKS) == 0;
+    if (ImGui::Checkbox("seeded landmark places##mountain", &mseeded)) {
+        w.genOff = mseeded ? (w.genOff & ~(uint32_t)GEN_FIXED_LANDMARKS) : (w.genOff | GEN_FIXED_LANDMARKS);
+        g_dirty = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("the Echo Cave, the Abandoned Mine and the Summit Cairn stand where the seed puts them (off = the old fixed places)");
     slider("zone size##mountain", &t.mZoneFreq, 0.012f, 0.06f, "%.3f", "frequency of the meadow / scree / crag zones: lower = bigger zones");
     slider("zone warp##mountain", &t.mZoneWarp, 0.f, 30.f, "%.1f", "how far the zones are bent, in tiles");
     slider("massif cut", &t.mMassifCut, 0.56f, 0.80f, "%.2f", "the cut on the massif field: higher = fewer cliff masses");
@@ -200,7 +237,68 @@ void tabWorld(Game& g) {
     slider("ridge wander", &t.mRidgeWarp, 0.f, 20.f, "%.1f", "how far the ridge lines meander, in tiles");
     slider("stand size##mountain", &t.mStandFreq, 0.04f, 0.16f, "%.3f", "frequency of the pine-grove / boulder-field / scree / flower cells: lower = bigger stands");
     slider("clumping##mountain", &t.mStandAmt, 0.f, 1.f, "%.2f", "how strongly the plants gather in their stands: 0 = an even scatter");
+    ImGui::SeparatorText("altitude and lines##mountain");
+    slider("tree line starts##mountain", &t.mTreeLo, 0.20f, 0.90f, "%.2f", "the altitude (0 = the valley by the gate, 1 = the summit) where the pines start to thin; the trail cairns start above it");
+    slider("tree line ends##mountain", &t.mTreeHi, 0.30f, 1.00f, "%.2f", "the altitude where the pines are gone; wind-bare trees stand where they give out");
+    slider("snow line##mountain", &t.mSnowLine, 0.50f, 1.10f, "%.2f", "snow lies where altitude + wobble passes this (above 1.0 there is hardly any)");
+    slider("snow packed margin##mountain", &t.mSnowPack, 0.02f, 0.20f, "%.2f", "packed snow in the band this far below the snow line");
+    slider("snow line wobble##mountain", &t.mSnowWobble, 0.f, 0.80f, "%.2f", "how far the snow line wanders with the noise: 0 = a clean contour, more = ragged patches");
+    slider("lean to the west##mountain", &t.mAltLean, 0.f, 0.90f, "%.2f", "how much higher the west is than the valley by the gate");
+    slider("swells##mountain", &t.mAltNoise, 0.f, 0.60f, "%.2f", "how much the broad noise swells add to the altitude");
+    slider("summit dome height##mountain", &t.mDomeAmp, 0.f, 0.80f, "%.2f", "how much the dome round the Summit Cairn adds");
+    slider("summit dome size##mountain", &t.mDomeSize, 10.f, 70.f, "%.0f", "how wide the summit dome is, in tiles");
+    slider("swell size##mountain", &t.mAltFreq, 0.008f, 0.050f, "%.3f", "frequency of the altitude swells: lower = broader");
+    slider("swell octaves##mountain", &t.mAltOct, 1.f, 6.f, "%.0f", "octaves of the swell noise (fractal Brownian motion)");
+    slider("swell gain##mountain", &t.mAltGain, 0.20f, 0.80f, "%.2f", "gain of the swell noise: lower = smoother, higher = more small bumps");
+    if (map == B_MOUNTAIN && mv2) {
+        // the overlay: the generated map, 2 x 2 tiles to a 3 px square; rock and water as they are, everything else coloured by the altitude BAND the sliders above give now
+        // (live: drag a line and the bands move at once; the map follows when the slider is let go). The summit is marked.
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float cs = 3.f;
+        const ImVec2 o = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(MW / 2 * cs, MH / 2 * cs));
+        for (int cy = 0; cy < MH / 2; cy++)
+            for (int cx = 0; cx < MW / 2; cx++) {
+                const int x = cx * 2, y = cy * 2;
+                const uint8_t tt = w.tile[y][x];
+                const float a = w.mtAlt[y][x] / 255.f;
+                ImU32 col;
+                if (tt == T_CLIFF) col = IM_COL32(48, 50, 64, 255);
+                else if (tileLake(tt) || tt == T_SHALLOW) col = IM_COL32(70, 130, 230, 255);
+                else if (tt == T_ICE) col = IM_COL32(170, 215, 240, 255);
+                else if (a > t.mSnowLine) col = IM_COL32(246, 249, 255, 255);
+                else if (a > t.mSnowLine - t.mSnowPack) col = IM_COL32(200, 218, 240, 255);
+                else if (a > t.mTreeHi) col = IM_COL32(150, 152, 165, 255);
+                else if (a > t.mTreeLo) col = IM_COL32(120, 150, 90, 255);
+                else col = IM_COL32(60, 120, 60, 255);
+                dl->AddRectFilled(ImVec2(o.x + cx * cs, o.y + cy * cs), ImVec2(o.x + (cx + 1) * cs, o.y + (cy + 1) * cs), col);
+            }
+        for (const Landmark& l : w.landmarks)
+            if (!strcmp(l.name, "SUMMIT CAIRN")) {
+                const float px = o.x + (l.x / TS) / 2.f * cs, py = o.y + (l.y / TS) / 2.f * cs;
+                dl->AddLine(ImVec2(px - 5, py), ImVec2(px + 5, py), IM_COL32(255, 60, 60, 255), 2.f);
+                dl->AddLine(ImVec2(px, py - 5), ImVec2(px, py + 5), IM_COL32(255, 60, 60, 255), 2.f);
+            }
+        ImGui::TextDisabled("forest | thinning | bare rock | packed snow | snow;  dark = cliff, blue = water, cross = summit");
+    }
+    bool mranges = t.mRanges > 0.5f;
+    if (ImGui::Checkbox("cliffs as ranges##mountain", &mranges)) {
+        t.mRanges = mranges ? 1.f : 0.f;
+        g_dirty = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("long spines and broad massifs that run one way and swell with the altitude, with passes and clean edges (off = the first v2's blobs and thin wandering lines)");
+    slider("range direction##mountain", &t.mRangeDir, 0.f, 180.f, "%.0f", "the way the ranges run, in degrees: 0 = east-west, 90 = north-south (needs cliffs as ranges)");
+    bool mledges = t.mLedges > 0.5f;
+    if (ImGui::Checkbox("ledges (raised ground)##mountain", &mledges)) {
+        t.mLedges = mledges ? 1.f : 0.f;
+        g_dirty = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("the snowfield's plateau pass on the mountains' stone and meadow: raised tops with a rock face along the south edge, a rim of rock clumps, and ramps up. OFF by default: look at them in game first");
+    slider("ledge cut##mountain", &t.mLedgeCut, 0.36f, 0.70f, "%.2f", "the cut on the ledge shape field: higher = fewer, smaller ledges (needs ledges on)");
     ImGui::EndDisabled();
+    bool mfaces = t.mFaces > 0.5f;
+    if (ImGui::Checkbox("baked rock faces##mountain", &mfaces)) t.mFaces = mfaces ? 1.f : 0.f;  // drawn only: no regeneration
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("the cliffs get rounded, ragged ends, a lit top and a foot that melts into the ground, like the snow plateaus and mesas (off = the old plain block)");
     ImGui::EndDisabled();
     if (map != B_MOUNTAIN) ImGui::TextDisabled("(go to the mountains to see these)");
 
@@ -250,6 +348,14 @@ void tabWorld(Game& g) {
     if (map != B_SNOW) ImGui::TextDisabled("(go to the snowfields to see these)");
 
     ImGui::SeparatorText("Home forest");
+    ImGui::SliderFloat("forest atmosphere", &t.forestAtmos, 0.f, 1.f, "%.2f");   // live: the master of the three below, the forest's night colour and its colour grade (0 = the old forest)
+    ImGui::SliderFloat("dappled light", &t.forestDapple, 0.f, 1.f, "%.2f");      // live: leaf shade and the sun's coins under the canopy, the shimmer in the wind
+    ImGui::SliderFloat("mist", &t.forestMist, 0.f, 1.f, "%.2f");                 // live: morning and after-rain mist, thickest by the water
+    ImGui::SliderFloat("forest character", &t.forestCharacter, 0.f, 1.f, "%.2f");  // live: how far the wood's character (pine, mossy dell, oak, meadow) tints the light and mist and picks what lies on the floor
+    ImGui::SliderFloat("forest floor", &t.forestGround, 0.f, 1.5f, "%.2f");        // live: fallen leaves, twigs, cones, needles, clover, wildflowers, tiny mushrooms, ferns (0 = none)
+    ImGui::SliderFloat("shores", &t.forestBanks, 0.f, 1.5f, "%.2f");               // live: reeds, cattails, sedge and wet pebbles along brooks and lakes, glints on the water (0 = none)
+    ImGui::SliderFloat("light shafts", &t.forestShafts, 0.f, 1.f, "%.2f");       // live: sun (or full moon) through gaps in the crowns, with dust in the beams
+    ImGui::SliderFloat("forest wildlife", &t.forestWildlife, 0.f, 1.f, "%.2f");  // live: butterflies over the meadows, songbirds in the oaks (they sing and fly off when the hunter nears), falling leaves (0 = none)
     ImGui::BeginDisabled(map != B_HOME);
     bool v2 = (w.genOff & GEN_V2) != 0;
     if (ImGui::Checkbox("v2 terrain (FastNoiseLite)", &v2)) {

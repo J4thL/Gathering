@@ -1,8 +1,10 @@
 // selftest_world.cpp - `--selftest`: gathering, structures, consumables, gear, maps and travel.
 #include <array>
+#include <functional>
 #include <set>
 #include <tuple>
 #include "tests/selftest_ctx.hpp"
+#include "art/forest_ground_art.hpp"
 #include "world/gates.hpp"
 
 void testWorldRules(SelfTest& t) {
@@ -891,7 +893,7 @@ void testWorldRules(SelfTest& t) {
                     deadDark += sw.tile[ty][tx] == T_DARK;
                     deadMud += sw.tile[ty][tx] == T_MUD;
                 }
-                swDead = swDead && deadDark > 0 && deadMud > 0 && (double)deadDark / std::max(1L, dark) > 1.2 * (double)deadMud / std::max(1L, mud);
+                swDead = swDead && deadDark > 0 && deadMud > 0 && (double)deadDark / std::max(1L, dark) > 1.1 * (double)deadMud / std::max(1L, mud);  // (the glade and the landmarks clear a little of the forest floor of trees)
                 long reeds = 0;
                 for (const Decor& d : sw.decor) reeds += d.kind == D_REEDS0 || d.kind == D_REEDS1;
                 swReeds = swReeds && reeds > 400;
@@ -899,8 +901,8 @@ void testWorldRules(SelfTest& t) {
                 long thin = 0, pine = 0, boulder = 0, gravel = 0;
                 for (int y = 2; y < MH - 2; y++)
                     for (int x = 2; x < MW - 2; x++)
-                        if (mt.tile[y][x] == T_CLIFF && mt.tile[y - 1][x] != T_CLIFF && mt.tile[y + 1][x] != T_CLIFF) thin++;
-                mtRidges = mtRidges && thin > 40;
+                        if (mt.tile[y][x] == T_CLIFF && ((mt.tile[y - 1][x] != T_CLIFF && mt.tile[y + 1][x] != T_CLIFF) || (mt.tile[y][x - 1] != T_CLIFF && mt.tile[y][x + 1] != T_CLIFF))) thin++;  // (thin either way: the ranges run mostly north-south)
+                mtRidges = mtRidges && thin > 50;
                 for (const Prop& p : mt.props) {
                     pine += p.kind == P_PINE;
                     boulder += p.kind == P_BOULDER;
@@ -921,6 +923,684 @@ void testWorldRules(SelfTest& t) {
             check(mtSeam && mtOffSeam, "the v2 meadow thins out with a ragged edge instead of stopping on one straight line");
             check(mtRidges, "the v2 mountains have thin ridge lines as well as big massifs");
             check(mtPlants, "the v2 mountains have pines, boulders and scree in numbers");
+        }
+        // ---- the v2 mountains' tidy-up, seeded landmarks and winding trails
+        {
+            bool tidy = true, outcrops = true, fixedBack = true, winds = true, higher = true, snowOk = true, treeline = true, waterOk = true, wadeOk = true, dryOk = true, placesOk = true, circleOk = true, cairnsOk = true, shoresOk = true, reachLm = true, oldOk = true, ledgesOff = true, ledgesOn = true, ledgeWalk = true, cleanEdges = true, massifs = true, scree = true, signsOk = true, linesOk = true, altMapOk = true, towerArt = true, fordOk = true, iceOk = true, anyIce = false, signsSide = true, streamClear = true;
+            long pinesBandDefault = 0, pinesBandNoTree = 0;  // pines in the treeline's altitude band, over all the seeds: with the tree line out of reach there are more
+            std::set<std::pair<int, int>> echoAt, cairnAt;
+            for (uint32_t sd : {WORLD_SEED, 12345u, 777u, 4242u, 99999u}) {
+                World mt, fx;
+                mt.genOff = GEN_DEFAULT | GEN_V2_MOUNTAIN;
+                mt.generate(sd, B_MOUNTAIN);
+                fx.genOff = GEN_DEFAULT | GEN_V2_MOUNTAIN | GEN_FIXED_LANDMARKS;
+                fx.generate(sd, B_MOUNTAIN);
+                // no stray bits: a piece of cliff (diagonals count) smaller than 16 tiles, clear of the edge wall; no ground cut off from the hub
+                std::vector<char> seen((size_t)MW * MH, 0), reach((size_t)MW * MH, 0);
+                for (int y = 5; y < MH - 5; y++)
+                    for (int x = 5; x < MW - 5; x++) {
+                        if (mt.tile[y][x] != T_CLIFF || seen[(size_t)y * MW + x]) continue;
+                        std::vector<int> cells{y * MW + x};
+                        seen[(size_t)y * MW + x] = 1;
+                        bool edge = false;
+                        for (size_t h = 0; h < cells.size(); h++) {
+                            const int cx = cells[h] % MW, cy = cells[h] / MW;
+                            edge = edge || cx < 5 || cy < 5 || cx >= MW - 5 || cy >= MH - 5;
+                            for (int dy = -1; dy <= 1; dy++)
+                                for (int dx = -1; dx <= 1; dx++) {
+                                    const int nx = cx + dx, ny = cy + dy;
+                                    if (nx < 0 || ny < 0 || nx >= MW || ny >= MH || mt.tile[ny][nx] != T_CLIFF || seen[(size_t)ny * MW + nx]) continue;
+                                    seen[(size_t)ny * MW + nx] = 1;
+                                    cells.push_back(ny * MW + nx);
+                                }
+                        }
+                        tidy = tidy && (cells.size() >= 16 || edge);
+                    }
+                {
+                    std::vector<int> st{MAPS[B_MOUNTAIN].hubTy * MW + MAPS[B_MOUNTAIN].hubTx};
+                    reach[st[0]] = 1;
+                    while (!st.empty()) {
+                        const int c = st.back();
+                        st.pop_back();
+                        const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                        for (auto& o : d4) {
+                            const int nx = c % MW + o[0], ny = c / MW + o[1];
+                            if (nx < 0 || ny < 0 || nx >= MW || ny >= MH || tileSolid(mt.tile[ny][nx]) || reach[(size_t)ny * MW + nx]) continue;
+                            reach[(size_t)ny * MW + nx] = 1;
+                            st.push_back(ny * MW + nx);
+                        }
+                    }
+                    for (int y = 3; y < MH - 3; y++)
+                        for (int x = 3; x < MW - 3; x++) tidy = tidy && (tileSolid(mt.tile[y][x]) || reach[(size_t)y * MW + x]);
+                }
+                // landmarks: the caves keep their whole rock face (a trail never eats it); the places come from the seed, and GEN_FIXED_LANDMARKS brings the old ones back
+                int cairnX = 0, cairnY = 0;
+                for (const Landmark& l : mt.landmarks) {
+                    const int lx = (int)(l.x / TS), ly = (int)(l.y / TS);
+                    if (!strcmp(l.name, "ECHO CAVE") || !strcmp(l.name, "ABANDONED MINE")) {
+                        int n = 0;
+                        for (int y = ly - 5; y <= ly - 2; y++)
+                            for (int x = lx - 4; x <= lx + 4; x++) n += mt.tile[y][x] == T_CLIFF;
+                        outcrops = outcrops && n >= 34;
+                    }
+                    if (!strcmp(l.name, "ECHO CAVE")) echoAt.insert({lx, ly});
+                    if (!strcmp(l.name, "SUMMIT CAIRN")) cairnAt.insert({lx, ly}), cairnX = lx, cairnY = ly;
+                }
+                int fixedHits = 0;
+                for (const Landmark& l : fx.landmarks) {
+                    const int lx = (int)(l.x / TS), ly = (int)(l.y / TS);
+                    fixedHits += (!strcmp(l.name, "ECHO CAVE") && lx == 130 && ly == 42) || (!strcmp(l.name, "ABANDONED MINE") && lx == 130 && ly == 130) ||
+                                 (!strcmp(l.name, "SUMMIT CAIRN") && lx == 30 && ly == 86);
+                }
+                fixedBack = fixedBack && fixedHits == 3;
+                // the summit trail bends: between the cairn and x = 86 the trail strays at least 5 tiles from the straight line hub -> cairn
+                {
+                    const float hx = (float)MAPS[B_MOUNTAIN].hubTx, hy = (float)MAPS[B_MOUNTAIN].hubTy;
+                    float dev = 0.f;
+                    for (int x = cairnX + 10; x < 86; x++)
+                        for (int y = 0; y < MH; y++) {
+                            if (mt.tile[y][x] != T_DIRT) continue;
+                            const float yl = hy + ((float)(cairnY - 2) - hy) * (hx - x) / (hx - cairnX);
+                            dev = std::max(dev, fabsf(y - yl));
+                        }
+                    winds = winds && dev >= 5.f;
+                }
+                // altitude: the west stands higher (more cliff than the east third), snow lies in the west only, no pine stands on snow, and wind-bare trees mark the treeline
+                {
+                    long cw = 0, ce = 0, snow = 0, snowEast = 0, pinesOnSnow = 0, bare = 0;
+                    for (int y = 0; y < MH; y++)
+                        for (int x = 0; x < MW; x++) {
+                            const uint8_t t = mt.tile[y][x];
+                            if (x < 80) cw += t == T_CLIFF;
+                            if (x >= 160) ce += t == T_CLIFF;
+                            if (t == T_SNOW || t == T_SNOWP) snow++, snowEast += x >= MW / 2;
+                        }
+                    for (const Prop& pr : mt.props) {
+                        const int px = (int)(pr.x / TS), py = (int)((pr.y - 1.f) / TS);
+                        if (pr.kind == P_BARETREE) bare++;
+                        if (pr.kind == P_PINE && px >= 6 && py >= 6 && px < MW - 6 && py < MH - 6 && (mt.tile[py][px] == T_SNOW || mt.tile[py][px] == T_SNOWP)) pinesOnSnow++;
+                    }
+                    higher = higher && (double)cw / (80.0 * MH) > (double)ce / (80.0 * MH) + 0.08;
+                    snowOk = snowOk && snow >= 150 && snowEast == 0;
+                    treeline = treeline && pinesOnSnow == 0 && bare >= 10;
+                }
+                // water: two or more pools (each with deep water in the middle) that the hub can walk to the edge of, a wadeable stream, and nothing standing on any of it
+                {
+                    long deep = 0, stream = 0, reachShore = 0, onWater = 0;
+                    std::vector<char> lakeSeen((size_t)MW * MH, 0);
+                    int pools = 0;
+                    auto wet = [&](int x, int y) { return mt.tile[y][x] == T_WATER || mt.tile[y][x] == T_LAKE_MID || mt.tile[y][x] == T_LAKE_SHALLOW || mt.tile[y][x] == T_SHALLOW; };
+                    for (int y = 0; y < MH; y++)
+                        for (int x = 0; x < MW; x++) {
+                            deep += mt.tile[y][x] == T_WATER;
+                            stream += mt.tile[y][x] == T_SHALLOW;
+                            reachShore += mt.tile[y][x] == T_LAKE_SHALLOW && reach[(size_t)y * MW + x];
+                            if (mt.tile[y][x] != T_WATER || lakeSeen[(size_t)y * MW + x]) continue;
+                            pools++;  // (a pool: the lake tiles touching, of any depth)
+                            std::vector<int> st{y * MW + x};
+                            lakeSeen[(size_t)y * MW + x] = 1;
+                            while (!st.empty()) {
+                                const int c = st.back();
+                                st.pop_back();
+                                for (int dy = -1; dy <= 1; dy++)
+                                    for (int dx = -1; dx <= 1; dx++) {
+                                        const int nx = c % MW + dx, ny = c / MW + dy;
+                                        if (nx < 0 || ny < 0 || nx >= MW || ny >= MH || lakeSeen[(size_t)ny * MW + nx] || !tileLake(mt.tile[ny][nx])) continue;
+                                        lakeSeen[(size_t)ny * MW + nx] = 1;
+                                        st.push_back(ny * MW + nx);
+                                    }
+                            }
+                        }
+                    for (const Prop& pr : mt.props) onWater += wet((int)(pr.x / TS), (int)((pr.y - 1.f) / TS));
+                    for (const Decor& d : mt.decor) {  // (reeds, lily pads and pebbles are the shore's own; nothing at all stands in deep or mid water)
+                        const int dx = (int)(d.x / TS), dy = (int)((d.y - 1.f) / TS);
+                        const bool shoreKind = d.kind == D_REEDS0 || d.kind == D_REEDS1 || d.kind == D_LILY || d.kind == D_PEBBLES;
+                        onWater += (mt.tile[dy][dx] == T_WATER || mt.tile[dy][dx] == T_LAKE_MID) || (wet(dx, dy) && !shoreKind);
+                    }
+                    for (const ResNode& n : mt.nodes) onWater += wet((int)(n.x / TS), (int)(n.y / TS));
+                    waterOk = waterOk && pools >= 2 && deep >= 20 && reachShore >= 20;
+                    wadeOk = wadeOk && stream >= 40;
+                    dryOk = dryOk && onWater == 0;
+                }
+                // places: the four old landmarks keep their numbers (saves), the Watchtower, the Stone Circle and the three pools come after them, every one of them can be
+                // walked to; the circle is eight standing stones; trails are marked with cairns above the treeline; the shores have reeds. v2 off: the old four and no water
+                {
+                    static const char* const OLD4[4] = {"MOUNTAIN PASS", "ECHO CAVE", "ABANDONED MINE", "SUMMIT CAIRN"};
+                    bool first4 = mt.landmarks.size() >= 7;
+                    for (int i = 0; i < 4 && i < (int)mt.landmarks.size(); i++) first4 = first4 && !strcmp(mt.landmarks[i].name, OLD4[i]);
+                    int tower = 0, circle = 0, tarn = 0, pond = 0, cx = -1, cy = -1;
+                    for (const Landmark& l : mt.landmarks) {
+                        const int lx = (int)(l.x / TS), ly = (int)(l.y / TS);
+                        reachLm = reachLm && reach[(size_t)ly * MW + lx];
+                        tower += !strcmp(l.name, "WATCHTOWER");
+                        pond += !strcmp(l.name, "MELTWATER POND");
+                        tarn += !strcmp(l.name, "HIGH TARN");
+                        if (!strcmp(l.name, "STONE CIRCLE")) circle++, cx = lx, cy = ly;
+                    }
+                    placesOk = placesOk && first4 && tower == 1 && circle == 1 && pond == 1 && tarn == 1;
+                    int stones = 0, cairns = 0, reeds = 0, summits = 0;
+                    for (const Prop& pr : mt.props) {
+                        const int px = (int)(pr.x / TS), py = (int)((pr.y - 1.f) / TS);
+                        stones += pr.kind == P_STANDING && abs(px - cx) <= 6 && abs(py - cy) <= 6;
+                        cairns += pr.kind == P_MTCAIRN;
+                        summits += pr.kind == P_MTSUMMIT;
+                    }
+                    for (const Decor& d : mt.decor) reeds += d.kind == D_REEDS0 || d.kind == D_REEDS1;
+                    circleOk = circleOk && stones == 8;
+                    cairnsOk = cairnsOk && cairns >= 3 && summits == 1;  // (the small trail cairns, and the one summit marker)
+                    shoresOk = shoresOk && reeds >= 20;
+                    World ov;
+                    ov.genOff = GEN_DEFAULT & ~(uint32_t)GEN_V2_MOUNTAIN;
+                    ov.generate(sd, B_MOUNTAIN);
+                    long ovWater = 0;
+                    for (int y = 0; y < MH; y++)
+                        for (int x = 0; x < MW; x++) ovWater += tileLake(ov.tile[y][x]) || ov.tile[y][x] == T_SHALLOW;
+                    oldOk = oldOk && ov.landmarks.size() == 4 && ovWater == 0;
+                }
+                // the cliffs as ranges: clean outlines (few cliff tiles hanging off with at most one cliff neighbour), broad massifs (a good share of the rock three or more tiles deep)
+                // and scree lying at the foot of the walls (most gravel within two tiles of a cliff is not needed, but some of it must be there)
+                {
+                    long dangling = 0, cliffN = 0, deep3 = 0, screeNear = 0;
+                    for (int y = 4; y < MH - 4; y++)
+                        for (int x = 4; x < MW - 4; x++) {
+                            if (mt.tile[y][x] != T_CLIFF) continue;
+                            cliffN++;
+                            const int c4 = (mt.tile[y][x + 1] == T_CLIFF) + (mt.tile[y][x - 1] == T_CLIFF) + (mt.tile[y + 1][x] == T_CLIFF) + (mt.tile[y - 1][x] == T_CLIFF);
+                            dangling += c4 <= 1 && !mt.solid[y][x];
+                            bool deep = true;
+                            for (int dy = -3; dy <= 3 && deep; dy++)
+                                for (int dx = -3; dx <= 3; dx++) deep = deep && mt.tile[y + dy][x + dx] == T_CLIFF;
+                            deep3 += deep;
+                        }
+                    for (const Decor& d : mt.decor) {
+                        if (d.kind != D_GRAVEL) continue;
+                        const int gx = (int)(d.x / TS), gy = (int)((d.y - 1.f) / TS);
+                        bool near = false;
+                        for (int dy = -2; dy <= 2 && !near; dy++)
+                            for (int dx = -2; dx <= 2; dx++) near = near || (gx + dx >= 0 && gy + dy >= 0 && gx + dx < MW && gy + dy < MH && mt.tile[gy + dy][gx + dx] == T_CLIFF);
+                        screeNear += near;
+                    }
+                    cleanEdges = cleanEdges && dangling <= 110;
+                    massifs = massifs && cliffN > 0 && deep3 * 100 >= cliffN * 4;
+                    scree = scree && screeNear >= 300;
+                }
+                // the lines are tune parameters (the dev UI's sliders): a snow line above reach means no snow, a lower one more; with the tree line pushed out of reach the pines climb
+                // (more of them in the high west); the altitude the generator keeps for the dev UI's overlay runs from low in the east to high in the west
+                {
+                    auto snowTiles = [](const World& w) { long n = 0; for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) n += w.tile[y][x] == T_SNOW || w.tile[y][x] == T_SNOWP; return n; };
+                    auto pinesBand = [](const World& w) {
+                        long n = 0;
+                        for (const Prop& pr : w.props) {
+                            const int px = (int)(pr.x / TS), py = (int)((pr.y - 1.f) / TS);
+                            n += pr.kind == P_PINE && px >= 0 && py >= 0 && px < MW && py < MH && w.mtAlt[py][px] > (int)(0.58 * 255) && w.mtAlt[py][px] < (int)(0.80 * 255);
+                        }
+                        return n;
+                    };
+                    World hi, lo, noTree;
+                    for (World* w : {&hi, &lo, &noTree}) w->genOff = GEN_DEFAULT | GEN_V2_MOUNTAIN;
+                    hi.tune.mSnowLine = 2.f;
+                    lo.tune.mSnowLine = 0.62f;
+                    noTree.tune.mTreeLo = noTree.tune.mTreeHi = 2.f;
+                    hi.generate(sd, B_MOUNTAIN), lo.generate(sd, B_MOUNTAIN), noTree.generate(sd, B_MOUNTAIN);
+                    linesOk = linesOk && snowTiles(hi) == 0 && snowTiles(lo) > snowTiles(mt);
+                    pinesBandDefault += pinesBand(mt), pinesBandNoTree += pinesBand(noTree);
+                    long westSum = 0, eastSum = 0;
+                    for (int y = 0; y < MH; y++)
+                        for (int x = 0; x < 60; x++) westSum += mt.mtAlt[y][x], eastSum += mt.mtAlt[y][MW - 1 - x];
+                    altMapOk = altMapOk && westSum > eastSum + (long)(0.25 * 255.0 * 60 * MH);
+                }
+                // the Watchtower is drawn bare (ph 1) unless there is snow within four tiles; high tarns are frozen round the rim only (ice always next to deep water); the stream
+                // wades across a trail at a ford (a stream tile touching a trail tile, or a ford tile where a trail was)
+                {
+                    for (const Prop& pr : mt.props) {
+                        if (pr.kind != P_LOOKOUT) continue;
+                        const int px = (int)(pr.x / TS), py = (int)((pr.y - 1.f) / TS);
+                        bool snowNear = false;
+                        for (int dy = -4; dy <= 4; dy++)
+                            for (int dx = -4; dx <= 4; dx++) snowNear = snowNear || mt.tileIs(px + dx, py + dy, T_SNOW) || mt.tileIs(px + dx, py + dy, T_SNOWP);
+                        towerArt = towerArt && (pr.ph == 0.f || pr.ph == 1.f) && !(pr.ph == 1.f && snowNear);
+                    }
+                    bool fordHere = false;
+                    for (int y = 3; y < MH - 3; y++)
+                        for (int x = 3; x < MW - 3; x++) {
+                            if (mt.tile[y][x] == T_ICE) {
+                                anyIce = true;
+                                bool deepNear = false;
+                                for (int dy = -5; dy <= 5 && !deepNear; dy++)
+                                    for (int dx = -5; dx <= 5; dx++) deepNear = deepNear || (y + dy >= 0 && x + dx >= 0 && y + dy < MH && x + dx < MW && mt.tile[y + dy][x + dx] == T_WATER);
+                                iceOk = iceOk && deepNear;
+                            }
+                            if (mt.tile[y][x] == T_SHALLOW)
+                                for (int dy = -1; dy <= 1; dy++)
+                                    for (int dx = -1; dx <= 1; dx++) fordHere = fordHere || mt.tile[y + dy][x + dx] == T_DIRT;
+                        }
+                    fordOk = fordOk && fordHere;
+                }
+                // signposts: one at (nearly) every landmark with a text, each on plain ground within twelve tiles of a landmark, with a valid code (text | direction << 3 | snow << 4)
+                {
+                    int signs = 0;
+                    for (const Prop& pr : mt.props) {
+                        if (pr.kind != P_MTSIGN) continue;
+                        signs++;
+                        const int px = (int)(pr.x / TS), py = (int)((pr.y - 1.f) / TS), code = (int)pr.ph;
+                        const uint8_t t = mt.tile[py][px];
+                        bool nearLm = false;
+                        for (const Landmark& l : mt.landmarks) nearLm = nearLm || hypotf(px - (float)(l.x / TS), py - (float)(l.y / TS)) <= 12.f;
+                        signsOk = signsOk && code >= 0 && code < 32 && nearLm && (t == T_STONE || t == T_GRASS || t == T_DARK || t == T_SNOW || t == T_SNOWP);
+                    }
+                    signsOk = signsOk && signs >= 7;
+                    // the arrow tells the truth: a sign stands to the side of its landmark (horizontal offset at least the vertical one) for most of them
+                    int sideOk = 0;
+                    for (const Prop& pr : mt.props) {
+                        if (pr.kind != P_MTSIGN) continue;
+                        float bd = 1e30f, bdx = 0.f, bdy = 0.f;
+                        for (const Landmark& l : mt.landmarks) {
+                            const float dx = (float)(l.x / TS) - pr.x / TS, dy = (float)(l.y / TS) - pr.y / TS, d = hypotf(dx, dy);
+                            if (d < bd) bd = d, bdx = dx, bdy = dy;
+                        }
+                        sideOk += fabsf(bdx) >= fabsf(bdy);
+                    }
+                    signsSide = signsSide && sideOk * 4 >= signs * 3;
+                    // the stream (and the pools) keep three tiles clear of the objects of a landmark
+                    for (const Prop& pr : mt.props) {
+                        if (pr.kind != P_LOOKOUT && pr.kind != P_MTSUMMIT && pr.kind != P_STANDING) continue;
+                        const int px = (int)(pr.x / TS), py = (int)((pr.y - 1.f) / TS);
+                        for (int dy = -2; dy <= 2; dy++)
+                            for (int dx = -2; dx <= 2; dx++) streamClear = streamClear && !mt.tileIs(px + dx, py + dy, T_SHALLOW) && !(tileLake(mt.tile[std::max(0, std::min(MH - 1, py + dy))][std::max(0, std::min(MW - 1, px + dx))]));
+                    }
+                }
+                // ledges (the plateau pass on the mountains, tune.mLedges, off by default): none by default; with them on there are raised tops with a rock face two tiles tall
+                // under every bottom edge, a ramp up to every top, and the hunter can walk (8 px cells, a 4 px body) from the hub to every cell of every top and to every landmark
+                {
+                    long tops = 0;
+                    for (int y = 0; y < MH; y++)
+                        for (int x = 0; x < MW; x++) tops += mt.plat[y][x] != 0;
+                    ledgesOff = ledgesOff && tops == 0;
+                    World ld;
+                    ld.genOff = GEN_DEFAULT | GEN_V2_MOUNTAIN;
+                    ld.tune.mLedges = 1.f;
+                    ld.generate(sd, B_MOUNTAIN);
+                    long top1 = 0, ramps = 0, faceMiss = 0;
+                    for (int y = 0; y < MH - 3; y++)
+                        for (int x = 0; x < MW; x++) {
+                            top1 += ld.plat[y][x] == 1;
+                            ramps += ld.plat[y][x] == 2;
+                            if (ld.plat[y][x] == 1 && ld.plat[y + 1][x] == 0 && !(ld.plat[y + 1][x] == 2)) faceMiss += !(ld.tile[y + 1][x] == T_CLIFF && ld.tile[y + 2][x] == T_CLIFF);
+                        }
+                    ledgesOn = ledgesOn && top1 >= 200 && ramps >= 4 && faceMiss <= 2 && ld.repairLeft == 0;  // (the repair pass may open one notch in a face's lower row on its way to a ramp)
+                    const int CELLW = 8, gw = MW * TS / CELLW, gh = MH * TS / CELLW;
+                    std::vector<char> sn((size_t)gw * gh, 0);
+                    std::vector<int> qq;
+                    auto pas = [&](int cx, int cy) { return cx >= 0 && cy >= 0 && cx < gw && cy < gh && !ld.blocked(cx * CELLW + CELLW / 2.f, cy * CELLW + CELLW / 2.f, 4.f); };
+                    const int hcx = MAPS[B_MOUNTAIN].hubTx * 2, hcy = MAPS[B_MOUNTAIN].hubTy * 2;
+                    if (pas(hcx, hcy)) sn[(size_t)hcy * gw + hcx] = 1, qq.push_back(hcy * gw + hcx);
+                    for (size_t h = 0; h < qq.size(); h++) {
+                        const int cx = qq[h] % gw, cy = qq[h] / gw;
+                        const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                        for (auto& o : d4) {
+                            const int nx = cx + o[0], ny = cy + o[1];
+                            if (pas(nx, ny) && !sn[(size_t)ny * gw + nx]) sn[(size_t)ny * gw + nx] = 1, qq.push_back(ny * gw + nx);
+                        }
+                    }
+                    for (int y = 0; y < MH; y++)
+                        for (int x = 0; x < MW; x++) {
+                            if (ld.plat[y][x] != 1) continue;
+                            for (int a2 = 0; a2 < 2; a2++)
+                                for (int b2 = 0; b2 < 2; b2++) ledgeWalk = ledgeWalk && (!pas(x * 2 + a2, y * 2 + b2) || sn[(size_t)(y * 2 + b2) * gw + x * 2 + a2]);
+                        }
+                    for (const Landmark& l : ld.landmarks) {
+                        const int cx = (int)(l.x / CELLW), cy = (int)(l.y / CELLW);
+                        bool near = false;
+                        for (int dy = -2; dy <= 2 && !near; dy++)
+                            for (int dx = -2; dx <= 2; dx++) near = near || (cx + dx >= 0 && cy + dy >= 0 && cx + dx < gw && cy + dy < gh && sn[(size_t)(cy + dy) * gw + cx + dx]);
+                        ledgeWalk = ledgeWalk && near;
+                    }
+                }
+            }
+            check(tidy, "the v2 mountains have no stray cliff bits and no ground cut off from the hub");
+            check(outcrops, "the winding trails leave the Echo Cave's and the mine's rock faces whole");
+            check(echoAt.size() > 1 && cairnAt.size() > 1, "the v2 mountains' landmarks come from the seed");
+            check(fixedBack, "GEN_FIXED_LANDMARKS puts the Echo Cave, the mine and the Summit Cairn back in their old places");
+            check(winds, "the summit trail winds instead of running straight");
+            check(higher, "the v2 mountains stand higher in the west: clearly more cliff there than in the east third");
+            check(snowOk, "the v2 mountains' snow lies on the high west ground only");
+            check(treeline, "the v2 mountains have a treeline: no pine on the snow, wind-bare trees where the pines give out");
+            check(waterOk, "the v2 mountains have two or more pools with deep water that can be walked up to (the mountains' trout, pike and char need them)");
+            check(wadeOk, "the v2 mountains have a wadeable meltwater stream");
+            check(dryOk, "nothing is placed on the mountains' water");
+            check(placesOk, "the v2 mountains' four old landmarks keep their numbers; the Watchtower, the Stone Circle and the pools come after them");
+            check(reachLm, "every landmark of the v2 mountains can be walked to");
+            check(circleOk, "the Stone Circle is eight standing stones");
+            check(cairnsOk, "the v2 mountains' trails are marked with cairns above the treeline");
+            check(shoresOk, "the v2 mountains' shores have reeds");
+            check(oldOk, "with v2 off the mountains have their old four landmarks and no water");
+            check(cleanEdges, "the v2 mountains' cliffs have clean outlines: no dust of single tiles hanging off the spines");
+            check(massifs, "the v2 mountains have broad massifs as well as spines: a share of the rock lies three or more tiles deep");
+            check(scree, "the v2 mountains' walls have scree at their foot");
+            {
+                bool spawnSnow = false, spawnHare = false;
+                for (const SpawnDef& d : SPAWNS[B_MOUNTAIN]) {
+                    spawnSnow = spawnSnow || ((d.kind == A_GOAT || d.kind == A_BIGHORN || d.kind == A_EAGLE) && (d.terrain & (TM(T_SNOW) | TM(T_SNOWP))));
+                    spawnHare = spawnHare || (d.kind == A_SNOWHARE && (d.terrain & TM(T_SNOW)));
+                }
+                check(spawnSnow && spawnHare, "the mountains' animals live on the snow too: goats, bighorns and eagles on it, the white hare on it");
+                check(tileNoise(T_SNOW) < tileNoise(T_GRASS) && tileNoise(T_GRASS) < tileNoise(T_STONE) && tileNoise(T_STONE) < tileNoise(T_SHALLOW), "a footstep is quietest on snow, louder on grass, louder on rock, loudest in water (tileNoise)");
+            }
+            check(signsSide, "most signposts of the v2 mountains stand to the side of their landmark, so the board's point tells the truth");
+            check(streamClear, "the stream and the pools keep clear of the Watchtower, the summit marker and the standing stones");
+            check(towerArt, "the Watchtower is drawn without snow unless there is snow within four tiles");
+            check(fordOk, "the v2 mountains' stream wades across a trail at a ford");
+            for (uint32_t sd2 = 1; sd2 <= 16 && !anyIce; sd2++) {  // (about half the maps have a frozen tarn; the seeds above may all be without one: look further)
+                World w2;
+                w2.genOff = GEN_DEFAULT | GEN_V2_MOUNTAIN;
+                w2.generate(sd2, B_MOUNTAIN);
+                for (int y = 5; y < MH - 5; y++)
+                    for (int x = 5; x < MW - 5; x++) {
+                        if (w2.tile[y][x] != T_ICE) continue;
+                        anyIce = true;
+                        bool deepNear = false;
+                        for (int dy = -5; dy <= 5 && !deepNear; dy++)
+                            for (int dx = -5; dx <= 5; dx++) deepNear = deepNear || w2.tile[y + dy][x + dx] == T_WATER;
+                        iceOk = iceOk && deepNear;
+                    }
+            }
+            check(iceOk && anyIce, "the high tarns of the v2 mountains are frozen round the rim, the ice always within five tiles of deep water, on some maps");
+            check(linesOk && pinesBandNoTree > pinesBandDefault + pinesBandDefault / 20, "the v2 mountains' snow line and tree line are tune parameters that move the snow and the pines");
+            check(altMapOk, "the v2 mountains keep their altitude map (west high, east low) for the dev UI's overlay");
+            check(signsOk, "the v2 mountains have a signpost at their landmarks, on plain ground, with a text, a direction and snow where it is high");
+            check(ledgesOff, "the mountains have no ledges unless tune.mLedges is switched on");
+            check(ledgesOn, "with the ledges on the mountains have raised tops, a two-tile face under every bottom edge, and a ramp up");
+            check(ledgeWalk, "with the ledges on the hunter can walk to every top and to every landmark of the mountains");
+        }
+        // ---- the v2 swamp, second pass: tidy ground, big lagoons, real streams, no sealed islands, landmarks dealt out by the seed
+        {
+            bool tidy = true, big = true, streams = true, islands = true, lmMove = true, lmFixed = true, lmFar = true, planksOk = true, planksOff = true, regionsOk = true, depthOk = true, cypOk = true;
+    int seedsDone = 0; long wetLo = 0, wetMid = 0, wetHi = 0;
+    int elderSeeds = 0, denSeeds = 0, chapelSeeds = 0, dockSeeds = 0, gladeSeeds = 0, islandSeeds = 0;
+    bool lmNew = true, lmShore = true, lmInland = true;
+            int seedsWithDeck = 0, seedsWithDeep = 0, seedsWithCyp = 0;
+            std::set<std::pair<int, int>> witchSpots;
+            auto specks = [](const World& w) {
+                long n = 0;
+                for (int y = 2; y < MH - 2; y++)
+                    for (int x = 2; x < MW - 2; x++) {
+                        const uint8_t c = w.tile[y][x];
+                        if (c == T_DIRT) continue;
+                        int d = 0;
+                        d += w.tile[y][x + 1] != c; d += w.tile[y][x - 1] != c; d += w.tile[y + 1][x] != c; d += w.tile[y - 1][x] != c;
+                        n += d >= 3;
+                    }
+                return n;
+            };
+            auto biggestBog = [](const World& w) {
+                static std::vector<int> seen;
+                seen.assign((size_t)MW * MH, 0);
+                int best = 0;
+                for (int y = 0; y < MH; y++)
+                    for (int x = 0; x < MW; x++) {
+                        if (w.tile[y][x] != T_BOG || seen[(size_t)y * MW + x]) continue;
+                        std::vector<int> comp{y * MW + x};
+                        seen[(size_t)y * MW + x] = 1;
+                        for (size_t qi = 0; qi < comp.size(); qi++) {
+                            const int cx = comp[qi] % MW, cy = comp[qi] / MW;
+                            const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                            for (auto& d : d4) {
+                                const int nx = cx + d[0], ny = cy + d[1];
+                                if (nx < 0 || ny < 0 || nx >= MW || ny >= MH || w.tile[ny][nx] != T_BOG || seen[(size_t)ny * MW + nx]) continue;
+                                seen[(size_t)ny * MW + nx] = 1;
+                                comp.push_back(ny * MW + nx);
+                            }
+                        }
+                        best = std::max(best, (int)comp.size());
+                    }
+                return best;
+            };
+            for (uint32_t sd : {WORLD_SEED, 12345u, 777u, 4242u}) {
+                World a, raw, none, fixedL;
+                a.genOff = GEN_DEFAULT | GEN_V2_SWAMP;
+                a.generate(sd, B_SWAMP);
+                raw.genOff = a.genOff;
+                raw.tune.wSmooth = 0.f;
+                raw.tune.wBogMin = 0.f;
+                raw.generate(sd, B_SWAMP);
+                none.genOff = a.genOff;
+                none.tune.wStreamN = 0.f;
+                none.generate(sd, B_SWAMP);
+                fixedL.genOff = a.genOff | GEN_FIXED_LANDMARKS;
+                fixedL.generate(sd, B_SWAMP);
+                {  // boardwalks: only on trail ground, with water close by, none in the old swamp, and the same walking either way
+                    World old;
+                    old.genOff = GEN_DEFAULT & ~(uint32_t)GEN_V2_SWAMP;
+                    old.generate(sd, B_SWAMP);
+                    long planks = 0;
+                    for (int y = 2; y < MH - 2; y++)
+                        for (int x = 2; x < MW - 2; x++) {
+                            planksOff = planksOff && old.plank[y][x] == 0;
+                            if (!a.plank[y][x]) continue;
+                            planks++;
+                            int wet = 0;
+                            for (int dy = -2; dy <= 2; dy++)
+                                for (int dx = -2; dx <= 2; dx++) wet += a.tile[y + dy][x + dx] == T_MURK || a.tile[y + dy][x + dx] == T_BOG;
+                            const bool pier = std::find(a.pierTiles.begin(), a.pierTiles.end(), y * MW + x) != a.pierTiles.end();  // (a causeway's end tile can stand among dry ground)
+                            planksOk = planksOk && a.tile[y][x] == T_DIRT && !a.solid[y][x] && (wet >= 4 || pier) && a.plankAt((x + 0.5f) * TS, (y + 0.5f) * TS) && !old.plankAt((x + 0.5f) * TS, (y + 0.5f) * TS);  // (plankAt is what the footsteps and prints ask)
+                        }
+                    seedsWithDeck += planks >= 6;
+                }
+                {  // regions: the wet and dry parts and the seed's character change the layout; depth: shallows are quicker than plain murk, deep murk slower, the setting at 0 makes them alike
+                    World off;
+                    off.genOff = a.genOff;
+                    off.tune.wRegions = 0.f;
+                    off.generate(sd, B_SWAMP);
+                    long diff = 0;
+                    bool s1 = false, s3 = false;
+                    for (int y = 2; y < MH - 2; y++)
+                        for (int x = 2; x < MW - 2; x++) {
+                            diff += off.tile[y][x] != a.tile[y][x];
+                            const int d = a.murkDepthAt(x, y);
+                            const float m = a.murkSpeedMul((x + 0.5f) * TS, (y + 0.5f) * TS);
+                            if (d == 1) { s1 = true; depthOk = depthOk && m > 1.1f; }
+                            if (d == 3) { s3 = true; depthOk = depthOk && m < 0.8f; }
+                            if (d == 2) depthOk = depthOk && m > 0.99f && m < 1.01f;
+                            if (d == 0) depthOk = depthOk && a.tile[y][x] != T_MURK;
+                        }
+                    regionsOk = regionsOk && diff > 1500;
+                    depthOk = depthOk && s1 && s3;
+                    seedsWithDeep += s3;
+                    a.tune.wDepth = 0.f;
+                    for (int y = 2; y < MH - 2; y++)
+                        for (int x = 2; x < MW - 2; x++)
+                            if (a.tile[y][x] == T_MURK) depthOk = depthOk && a.murkSpeedMul((x + 0.5f) * TS, (y + 0.5f) * TS) == 1.f;
+                    a.tune.wDepth = 1.f;
+                }
+                {  // bald cypresses: they stand in the swamp, the setting at 0 has none and no knees, and every knee stands at a cypress's foot
+                    int nc = 0;
+                    for (const Prop& pr : a.props) nc += pr.kind == P_CYPRESS0 || pr.kind == P_CYPRESS1;
+                    seedsWithCyp += nc >= 15;
+                    for (const Decor& d : a.decor) {
+                        if (d.kind < D_CYPKNEE0 || d.kind > D_CYPKNEE2) continue;
+                        bool near = false;
+                        for (const Prop& pr : a.props)
+                            if (((pr.kind == P_CYPRESS0 || pr.kind == P_CYPRESS1) && fabsf(pr.x - d.x) < 22.f && fabsf(pr.y - d.y) < 14.f) ||
+                                (pr.kind == P_ELDERCYPRESS && fabsf(pr.x - d.x) < 100.f && fabsf(pr.y - d.y) < 80.f)) { near = true; break; }  // (the Elder Cypress has its own knees, spread wider)
+                        cypOk = cypOk && near;
+                    }
+                    if (seedsDone < 4) {  // the water level: flooded has more water than the usual, drained has less
+                        auto wet = [&](const World& w) { long n = 0; for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) { const int t = w.tileAt(x * TS + 1.f, y * TS + 1.f); n += t == T_MURK || t == T_BOG; } return n; };
+                        World lo, hi;
+                        lo.genOff = a.genOff; hi.genOff = a.genOff;
+                        lo.tune.wWater = -1.f; hi.tune.wWater = 1.f;
+                        lo.generate(sd, B_SWAMP); hi.generate(sd, B_SWAMP);
+                        wetLo += wet(lo); wetMid += wet(a); wetHi += wet(hi);
+                        seedsDone++;
+                    }
+                    World nocyp;
+                    nocyp.genOff = a.genOff;
+                    nocyp.tune.wCypress = 0.f;
+                    nocyp.generate(sd, B_SWAMP);
+                    for (const Prop& pr : nocyp.props) cypOk = cypOk && pr.kind != P_CYPRESS0 && pr.kind != P_CYPRESS1;
+                    for (const Decor& d : nocyp.decor) cypOk = cypOk && (d.kind < D_CYPKNEE0 || d.kind > D_CYPKNEE2);
+                }
+                tidy = tidy && specks(a) * 100 < specks(raw) * 55;  // the clean-up takes out nearly half of the single-tile specks (about 0.5 on the wetter default: more water means more shoreline to speckle)
+                big = big && biggestBog(a) >= 600;
+                long carved = 0;
+                for (int y = 0; y < MH; y++)
+                    for (int x = 0; x < MW; x++) carved += a.tile[y][x] != none.tile[y][x] && a.tile[y][x] == T_MURK;
+                streams = streams && carved >= 150;
+                // no walkable island of ten tiles or more that is cut off from the mainland by deep bog (the map's edge band does not count)
+                std::vector<int> cid((size_t)MW * MH, -1);
+                std::vector<int> sizes;
+                for (int y = 3; y < MH - 3; y++)
+                    for (int x = 3; x < MW - 3; x++) {
+                        if (a.tile[y][x] == T_BOG || cid[(size_t)y * MW + x] >= 0) continue;
+                        std::vector<int> comp{y * MW + x};
+                        cid[(size_t)y * MW + x] = (int)sizes.size();
+                        for (size_t qi = 0; qi < comp.size(); qi++) {
+                            const int cx = comp[qi] % MW, cy = comp[qi] / MW;
+                            const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                            for (auto& d : d4) {
+                                const int nx = cx + d[0], ny = cy + d[1];
+                                if (nx < 3 || ny < 3 || nx >= MW - 3 || ny >= MH - 3 || a.tile[ny][nx] == T_BOG || cid[(size_t)ny * MW + nx] >= 0) continue;
+                                cid[(size_t)ny * MW + nx] = (int)sizes.size();
+                                comp.push_back(ny * MW + nx);
+                            }
+                        }
+                        sizes.push_back((int)comp.size());
+                    }
+                int bigC = 0, other10 = 0;
+                for (size_t i = 0; i < sizes.size(); i++) if (sizes[i] > sizes[bigC]) bigC = (int)i;
+                for (size_t i = 0; i < sizes.size(); i++) other10 += (int)i != bigC && sizes[i] >= 10;
+                islands = islands && other10 == 0;
+                // the landmarks: the witch tree and the graves are far from the hub and from each other; the fixed switch puts them back at the old places
+                V2 wt{}, gr{};
+                for (const Landmark& l : a.landmarks) {
+                    if (!strcmp(l.name, "WITCH TREE")) wt = V2(l.x, l.y);
+                    if (!strcmp(l.name, "SUNKEN GRAVES")) gr = V2(l.x, l.y);
+                }
+                const V2 hubP(MAPS[B_SWAMP].hubTx * (float)TS, MAPS[B_SWAMP].hubTy * (float)TS);
+                lmFar = lmFar && dist(wt, hubP) >= 38.f * TS && dist(gr, hubP) >= 38.f * TS && dist(wt, gr) >= 45.f * TS;
+                {  // the Elder Cypress and the gator den: each stands far from the hub and the others, the tree has its camp, the den has the boss's lair at its front on open ground
+                    V2 el{}, den{};
+                    bool hasEl = false, hasDen = false;
+                    for (const Landmark& l : a.landmarks) {
+                        if (!strcmp(l.name, "ELDER CYPRESS")) el = V2(l.x, l.y), hasEl = true;
+                        if (!strcmp(l.name, "GATOR DEN")) den = V2(l.x, l.y), hasDen = true;
+                    }
+                    elderSeeds += hasEl;
+                    denSeeds += hasDen;
+                    if (hasEl) lmNew = lmNew && dist(el, hubP) >= 40.f * TS && dist(el, wt) >= 35.f * TS && dist(el, gr) >= 35.f * TS;
+                    if (hasDen) {
+                        lmNew = lmNew && dist(den, hubP) >= 45.f * TS && dist(den, wt) >= 35.f * TS && dist(den, gr) >= 40.f * TS
+                                && a.lairX > 0.f && fabsf(a.lairX - den.x) < 3.f * TS && fabsf(a.lairY - den.y) < 3.f * TS
+                                && !a.solidTile((int)(a.lairX / TS), (int)(a.lairY / TS)) && !a.water((int)(a.lairX / TS), (int)(a.lairY / TS));
+                        bool prop = false;
+                        for (const Prop& pr : a.props) prop = prop || pr.kind == P_GATORDEN;
+                        lmNew = lmNew && prop;
+                    }
+                    if (hasEl) {
+                        bool prop = false;
+                        for (const Prop& pr : a.props) prop = prop || pr.kind == P_ELDERCYPRESS;
+                        lmNew = lmNew && prop;
+                    }
+                }
+                {  // the drowned chapel and the Trapper's dock: far from the hub and from each other, the chapel has its flooded front, the dock a walkable pier of planks with a shed and a punt
+                    V2 ch{}, dk{};
+                    bool hasCh = false, hasDk = false;
+                    for (const Landmark& l : a.landmarks) {
+                        if (!strcmp(l.name, "DROWNED CHAPEL")) ch = V2(l.x, l.y), hasCh = true;
+                        if (!strcmp(l.name, "TRAPPER'S DOCK")) dk = V2(l.x, l.y), hasDk = true;
+                    }
+                    for (int c : a.pierTiles) lmShore = lmShore && a.plank[c / MW][c % MW] && !a.solidTile(c % MW, c / MW);  // (the dock's pier and the island's causeway)
+                    chapelSeeds += hasCh;
+                    dockSeeds += hasDk;
+                    if (hasCh) {
+                        lmShore = lmShore && dist(ch, hubP) >= 40.f * TS && dist(ch, wt) >= 30.f * TS && dist(ch, gr) >= 30.f * TS;
+                        bool prop = false, pool = false;
+                        for (const Prop& pr : a.props) prop = prop || pr.kind == P_DROWNEDCHAPEL;
+                        for (int y = (int)(ch.y / TS) - 6; y <= (int)(ch.y / TS) - 2; y++)
+                            for (int x = (int)(ch.x / TS) - 5; x <= (int)(ch.x / TS) + 5; x++) pool = pool || a.tile[y][x] == T_MURK;
+                        lmShore = lmShore && prop && pool;
+                    }
+                    if (hasDk) {
+                        lmShore = lmShore && dist(dk, hubP) >= 40.f * TS && dist(dk, wt) >= 30.f * TS && dist(dk, gr) >= 30.f * TS && (!hasCh || dist(dk, ch) >= 30.f * TS);
+                        bool shed = false, punt = false;
+                        for (const Prop& pr : a.props) shed = shed || pr.kind == P_TRAPPERSHED, punt = punt || pr.kind == P_PUNT;
+                        lmShore = lmShore && shed && punt && a.pierTiles.size() >= 12;
+                        for (int c : a.pierTiles) lmShore = lmShore && a.plank[c / MW][c % MW] && !a.solidTile(c % MW, c / MW) && a.tile[c / MW][c % MW] == T_DIRT;
+                    }
+                }
+                {  // the wisp glade (a stone, toadstools, a light for the wisps to drift round) and the herb island (dry ground in the lagoon thick with herbs, a causeway of planks to it)
+                    V2 gl{}, hi{};
+                    bool hasGl = false, hasHi = false;
+                    for (const Landmark& l : a.landmarks) {
+                        if (!strcmp(l.name, "WISP GLADE")) gl = V2(l.x, l.y), hasGl = true;
+                        if (!strcmp(l.name, "HERB ISLAND")) hi = V2(l.x, l.y), hasHi = true;
+                    }
+                    gladeSeeds += hasGl;
+                    islandSeeds += hasHi;
+                    lmInland = lmInland && (a.gladeX >= 0.f) == hasGl;
+                    if (hasGl) {
+                        int caps = 0;
+                        bool stone = false;
+                        for (const Prop& pr : a.props) caps += pr.kind == P_GLOWCAP, stone = stone || pr.kind == P_WISPSTONE;
+                        lmInland = lmInland && stone && caps >= 4 && (int)a.glowCaps.size() == caps && dist(gl, hubP) >= 40.f * TS;
+                    }
+                    if (hasHi) {
+                        int herbs = 0;
+                        for (const ResNode& n : a.nodes) herbs += hypotf(n.x - hi.x, n.y - hi.y) < 5.f * TS && (n.kind == RN_BOGWORT || n.kind == RN_NIGHTSHADE || n.kind == RN_AMBER);
+                        const int tx = (int)(hi.x / TS), ty = (int)(hi.y / TS);
+                        lmInland = lmInland && herbs >= 8 && !a.solidTile(tx, ty) && a.tile[ty][tx] != T_MURK && a.tile[ty][tx] != T_BOG && dist(hi, hubP) >= 40.f * TS;
+                    }
+                }
+                witchSpots.insert({(int)(wt.x / TS), (int)(wt.y / TS)});
+                for (const Landmark& l : fixedL.landmarks) {
+                    if (!strcmp(l.name, "ELDER CYPRESS") || !strcmp(l.name, "GATOR DEN") || !strcmp(l.name, "DROWNED CHAPEL") || !strcmp(l.name, "TRAPPER'S DOCK") || !strcmp(l.name, "WISP GLADE") || !strcmp(l.name, "HERB ISLAND")) lmFixed = false;  // (the old layout has neither)
+                    if (!strcmp(l.name, "WITCH TREE")) lmFixed = lmFixed && (int)(l.x / TS) == 50 && (int)(l.y / TS) == 113;
+                    if (!strcmp(l.name, "SUNKEN GRAVES")) lmFixed = lmFixed && (int)(l.x / TS) == 190 && (int)(l.y / TS) == 120;
+                }
+            }
+            lmMove = witchSpots.size() >= 3;
+            check(tidy, "the v2 swamp's ground is tidied: the clean-up takes the single-tile specks of the raw noise down to 55% or less");
+            check(big, "the v2 swamp has at least one big lagoon (600 tiles or more) on every seed");
+            check(streams, "the v2 swamp's streams cut real murk through the dry ground (the setting at 0 has none)");
+            check(islands, "no walkable island of ten tiles or more in the v2 swamp is closed in by deep bog");
+            check(lmMove && lmFar, "the witch tree and the sunken graves stand at places of the seed's own, far from the hub and from each other");
+            check(lmNew && elderSeeds >= 3 && denSeeds >= 3, "the Elder Cypress and the gator den stand far from the hub and the other landmarks on most seeds, and the boss's lair is on open ground at the den");
+            check(lmShore && chapelSeeds >= 3 && dockSeeds >= 3, "the drowned chapel (flooded front) and the Trapper's dock (a walkable plank pier, a shed, a punt) stand far from the hub and the other landmarks on most seeds");
+            {   // a seed whose random tries find no chapel shore still gets one (seed 79203 had none before the fallback scan); 16 seeds, each with a chapel far from the hub
+                int withChapel = 0, far = 0;
+                for (uint32_t k = 1; k <= 16; k++) {
+                    World a;
+                    a.genOff = GEN_DEFAULT | GEN_V2_SWAMP;
+                    a.generate(k * 7919u + 13u, B_SWAMP);
+                    for (const Landmark& l : a.landmarks)
+                        if (!strcmp(l.name, "DROWNED CHAPEL")) {
+                            withChapel++;
+                            const V2 hubP2(MAPS[B_SWAMP].hubTx * (float)TS, MAPS[B_SWAMP].hubTy * (float)TS);
+                            far += hypotf(l.x - hubP2.x, l.y - hubP2.y) >= 40.f * TS;
+                        }
+                }
+                check(withChapel == 16 && far == 16, "the drowned chapel stands on every one of 16 swamp seeds, far from the hub (a scan fills in where the random tries found no shore)");
+            }
+            {   // the swamp's usual water is wetter than the first generator's (water level 0): clearly more deep water over 8 seeds, and the herb island turns up more often
+                long bogDef = 0, bogOld = 0; int herbDef = 0, herbOld = 0;
+                for (uint32_t k = 1; k <= 8; k++) {
+                    World d, o;
+                    d.genOff = o.genOff = GEN_DEFAULT | GEN_V2_SWAMP;
+                    o.tune.wWater = 0.f;
+                    d.generate(k * 7919u + 13u, B_SWAMP); o.generate(k * 7919u + 13u, B_SWAMP);
+                    for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) bogDef += d.tile[y][x] == T_BOG, bogOld += o.tile[y][x] == T_BOG;
+                    for (const Landmark& l : d.landmarks) herbDef += !strcmp(l.name, "HERB ISLAND");
+                    for (const Landmark& l : o.landmarks) herbOld += !strcmp(l.name, "HERB ISLAND");
+                }
+                if (SWAMP_WATER_DEFAULT > 0.f) check(bogDef * 100 >= bogOld * 125 && herbDef >= herbOld, "the usual swamp is wetter: at least a quarter more deep water than at water level 0, and no fewer herb islands");
+            }
+            check(lmInland && gladeSeeds >= 3 && islandSeeds >= 1, "the wisp glade (stone, toadstools, a light) and the herb island (dry ground thick with herbs) stand far from the hub on most seeds");
+            check(lmFixed, "the fixed-landmark switch puts the witch tree and the sunken graves back where they always stood");
+            check(wetLo < wetMid && wetMid < wetHi, "the water level: a drained swamp has less water than the usual one and a flooded one has more");
+            check(cypOk && seedsWithCyp >= 3, "bald cypresses stand in the swamp, their knees stand at their feet, and the setting at 0 has neither");
+            check(regionsOk, "the swamp's regions and seed character change the layout (the setting at 0 gives a different map on every seed)");
+            check(depthOk && seedsWithDeep >= 3, "murk has three depths: shallows near the shore are quicker, murk three tiles out is slower, the middle is plain, and the setting at 0 makes them alike");
+            check(planksOk && planksOff && seedsWithDeck >= 3, "boardwalks lie only on walkable trail ground beside water, none in the old swamp, and most seeds have at least one");
         }
         // ---- the v2 desert: dune seas with a crest line and a lee, badland rock, and plants and ore that follow the zones
         {
@@ -1723,5 +2403,513 @@ void testWorldRules(SelfTest& t) {
         }
         removeAll();
         g.loadMapWorld(B_HOME);  // the tests after this one expect the home map
+    }
+
+    {  // the swamp's animated sprites: each loop has frames of one size, really moves, comes back round without a jump, and is drawn the same every time
+        using Mk = std::function<Img(int)>;
+        const std::pair<const char*, Mk> ART[] = {
+            {"chapel", [](int f) { return swlm::mkChapelFrame(f); }}, {"rune stone", [](int f) { return swlm::mkWispStoneFrame(f); }},
+            {"trapper's shed", [](int f) { return swlm::mkShedFrame(f); }}, {"gator den", [](int f) { return swlm::mkGatorDenFrame(f); }},
+            {"punt", [](int f) { return swlm::mkPuntFrame(f); }}, {"glow cap", [](int f) { return swlm::mkGlowCapFrame(1, f); }},
+            {"reeds", [](int f) { return swlm::mkReedsFrame(0, f); }}, {"reeds (second look)", [](int f) { return swlm::mkReedsFrame(1, f); }},
+            {"swamp fern", [](int f) { return swlm::mkFernFrame(f); }}, {"bog bubbles", [](int f) { return swlm::mkBubblesFrame(f); }},
+            {"witch tree", [](int f) { return swlm::mkWitchFrame(f); }}, {"stilt hut", [](int f) { return swlm::mkStiltFrame(f); }},
+            {"bald cypress", [](int f) { return swlm::mkCypressFrame(0, 1, f); }}, {"young cypress", [](int f) { return swlm::mkCypressFrame(1, 0, f); }},
+            {"drowned snag", [](int f) { return swlm::mkSnagFrame(0, f); }}, {"drowned snag (mirrored)", [](int f) { return swlm::mkSnagFrame(1, f); }},
+            {"reed node", [](int f) { return swlm::mkSwNodeFrame(0, f); }}, {"bogwort node", [](int f) { return swlm::mkSwNodeFrame(1, f); }}, {"nightshade node", [](int f) { return swlm::mkSwNodeFrame(2, f); }},
+            {"moss bush", [](int f) { return swlm::mkMossBushFrame(f); }}, {"bog amber", [](int f) { static const Img rock = mkOreRock(OREM_AMBER, B_SWAMP); return swlm::mkAmberFrame(rock, f); }}};
+        auto diff = [](const Img& a, const Img& b) { int n = 0; for (int y = 0; y < a.h; y++) for (int x = 0; x < a.w; x++) if (a.get(x, y) != b.get(x, y)) n++; return n; };
+        bool allSize = true, allMove = true, allLoop = true, allSame = true;
+        std::string why;
+        for (const auto& [nm, mk] : ART) {
+            std::vector<Img> F;
+            for (int f = 0; f < SW_FRAMES; f++) F.push_back(mk(f));
+            bool sz = true;
+            for (const Img& im : F) sz = sz && im.w == F[0].w && im.h == F[0].h;
+            int far = 0;
+            for (int f = 1; f < SW_FRAMES; f++) far = std::max(far, diff(F[0], F[f]));
+            int step = 0;
+            for (int f = 0; f + 1 < SW_FRAMES; f++) step += diff(F[f], F[f + 1]);
+            const float avg = (float)step / (SW_FRAMES - 1);
+            const bool loop = (float)diff(F[SW_FRAMES - 1], F[0]) <= 2.5f * avg + 12.f;
+            const bool same = diff(mk(3), F[3]) == 0;
+            if (!sz || far < 6 || !loop || !same) why += std::string(" ") + nm;
+            allSize = allSize && sz; allMove = allMove && far >= 6; allLoop = allLoop && loop; allSame = allSame && same;
+        }
+        if (!why.empty()) printf("    (swamp art problems:%s)\n", why.c_str());
+        check(allSize, "the swamp's animated sprites: all frames of a loop have one size");
+        check(allMove, "the swamp's animated sprites: every loop really moves (some frame differs from the first by at least 6 pixels)");
+        check(allLoop, "the swamp's animated sprites: the last frame leads back into the first (no bigger a jump than the loop's own steps)");
+        check(allSame, "the swamp's animated sprites: a frame is drawn the same every time (nothing depends on call order)");
+        {   // the cypress's pictures keep the size and the foot of the ones they replace (the crowding rules and shadows are laid out by them)
+            bool ok = true;
+            for (int sz = 0; sz < CYPRESS_SIZES; sz++)
+                for (int lk = 0; lk < CYPRESS_LOOKS; lk++) {
+                    const Img im = swlm::mkCypressFrame(sz, lk, 3);
+                    ok = ok && im.w == cypress::dim(sz).w && im.h == cypress::dim(sz).h;
+                }
+            const Img sn = swlm::mkSnagFrame(0, 0);
+            ok = ok && sn.w == swlm::SNAG_W && sn.h == swlm::SNAG_H;
+            check(ok, "the cypress and the snag are drawn on canvases of the size the code expects");
+        }
+        {   // the foot decor (art/foot_decor_art.hpp): every theme and size has a back patch and 12 front frames of one size each, nothing painted on the left, right or top
+            // edge of a canvas (no clipped blades or tails), the tufts really sway, and a frame is drawn the same every time
+            bool size = true, filled = true, edge = true, moves = true, same = true;
+            std::string why;
+            for (int th = 0; th < fd::FT_COUNT; th++)
+                for (int c = 0; c < fd::builtClasses(th); c++)
+                    for (int v = 0; v < fd::FD_VAR; v++) {
+                        const Img b = fd::mkBack(th, c, v);
+                        std::vector<Img> F;
+                        for (int f = 0; f < fd::FD_FRAMES; f++) F.push_back(fd::mkFront(th, c, v, f));
+                        bool okS = b.w == fd::canvasW(c) && b.h == fd::backH(c), okF = true, okE = true, okM = false;
+                        auto scan = [&](const Img& im, bool& ok) {
+                            int opaque = 0;
+                            for (int y = 0; y < im.h; y++) for (int x = 0; x < im.w; x++) {
+                                if (im.get(x, y) >> 24 == 0) continue;
+                                opaque++;
+                                if (x == 0 || y == 0 || x == im.w - 1) okE = false;
+                            }
+                            if (opaque < 12) ok = false;
+                        };
+                        scan(b, okF);
+                        for (const Img& im : F) { okS = okS && im.w == fd::canvasW(c) && im.h == fd::frontH(c); scan(im, okF); }
+                        for (int f = 1; f < fd::FD_FRAMES; f++) okM = okM || diff(F[0], F[f]) >= 2;
+                        const bool okR = diff(fd::mkFront(th, c, v, 5), F[5]) == 0 && diff(fd::mkBack(th, c, v), b) == 0;
+                        if (!(okS && okF && okE && okM && okR)) why += " " + std::to_string(th) + "/" + std::to_string(c) + "/" + std::to_string(v);
+                        size = size && okS; filled = filled && okF; edge = edge && okE; moves = moves && okM; same = same && okR;
+                    }
+            if (!why.empty()) printf("    (foot decor problems at theme/size/variant:%s)\n", why.c_str());
+            check(size && filled, "the foot decor: every theme and size has a back patch and 12 front frames of one size, none empty");
+            check(edge, "the foot decor: nothing is painted on the left, right or top edge of a canvas (no clipped tufts or drift tails)");
+            check(moves && same, "the foot decor: the tufts, glints and embers really move, and a frame is drawn the same every time");
+        }
+        {   // the swamp animals' sizes: the frogs about a duck's half, the heron under a deer's height, the bat narrower than a panther, the gator long but not huge
+            auto bbox = [](const Img& im, int& bw, int& bh) {
+                int x0 = im.w, x1 = -1, y0 = im.h, y1 = -1;
+                for (int y = 0; y < im.h; y++) for (int x = 0; x < im.w; x++) if (cA(im.get(x, y)) > 0) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+                bw = x1 - x0 + 1; bh = y1 - y0 + 1;
+            };
+            int fw = 0, fh = 0, gw = 0, gh = 0, hw = 0, hh = 0, bw = 0, bh = 0, cw = 0, ch = 0;
+            bbox(paintCrawlerArt(A_FROG, fauSpec(A_FROG, 0, 0), 1, 0, 0).im, fw, fh);
+            bbox(paintCrawlerArt(A_GATOR, fauSpec(A_GATOR, 0, 0), 1, 0, 0).im, gw, gh);
+            bbox(swlm::wl::mkHeronFrame(swlm::wl::HE_STAND, 0), hw, hh);
+            bbox(swlm::wl::mkBatFrame(0), bw, bh);
+            bbox(swlm::wl::mkChorusFrogFrame(0, swlm::wl::CF_IDLE, 0), cw, ch);
+#ifndef WW_CLASSIC_ANIMALS
+            check(fw <= 15 && fh <= 11, "the marsh frog is about 13 pixels long (was 19)");
+            check(cw <= 15 && ch <= 11, "the calling frog is no bigger than the marsh frog");
+            check(hh <= 40 && hh >= 30, "the heron stands about 37 pixels tall (was 53)");
+            check(bw <= 28, "the bat is under 28 pixels wide (was 35)");
+            check(gw >= 52 && gw <= 62, "the gator is about 59 pixels long (was 70), still the longest animal");
+#else
+            (void)fw; (void)fh; (void)gw; (void)gh; (void)hw; (void)hh; (void)bw; (void)bh; (void)cw; (void)ch;
+#endif
+        }
+        {   // the swamp landmarks, redrawn smaller: the Elder Cypress under the Frost Fortress, the shed and chapel near a house, the rune stone near the mountains' standing stone
+            auto sized = [](std::vector<Img> v, float k, int ax, int ay, int& w, int& h, int& diffs) {
+                shrinkFrames(v, k, ax, ay);
+                w = v[0].w; h = v[0].h; diffs = 0;
+                for (size_t f = 1; f < v.size(); f++) {
+                    bool d = false;
+                    for (int y = 0; y < v[0].h && !d; y++) for (int x = 0; x < v[0].w && !d; x++) d = v[f].get(x, y) != v[0].get(x, y);
+                    diffs += d ? 1 : 0;
+                }
+            };
+            auto frames = [](int n, std::function<Img(int)> mk) { std::vector<Img> v; for (int f = 0; f < n; f++) v.push_back(mk(f)); return v; };
+            int ew, eh, ed, cw2, ch2, cd, sw2, sh2, sd, pw, ph, pd, rw, rh, rd;
+            sized(frames(CYPRESS_FRAMES, [](int f) { return mkElderCypress(f); }), SW_ELDER_K, ELDER_AX, ELDER_AY, ew, eh, ed);
+            sized(frames(SW_FRAMES, [](int f) { return swlm::mkChapelFrame(f); }), SW_CHAPEL_K, CHAPEL_AX, CHAPEL_AY, cw2, ch2, cd);
+            sized(frames(SW_FRAMES, [](int f) { return swlm::mkShedFrame(f); }), SW_SHED_K, SHED_AX, SHED_AY, sw2, sh2, sd);
+            sized(frames(SW_FRAMES, [](int f) { return swlm::mkPuntFrame(f); }), SW_PUNT_K, PUNT_AX, PUNT_AY, pw, ph, pd);
+            sized(frames(SW_FRAMES, [](int f) { return swlm::mkWispStoneFrame(f); }), SW_STONE_K, WISPSTONE_AX, WISPSTONE_AY + swlm::STONE_PAD, rw, rh, rd);
+#ifndef WW_CLASSIC_SWAMP_SIZES
+            check(ew <= 125 && eh <= 145, "the Elder Cypress is under the Frost Fortress's size (was 150 wide)");
+            check(cw2 <= 108 && ch2 <= 78 && sw2 <= 90 && sh2 <= 64, "the chapel and the trapper's shed are about a house's size");
+            check(pw <= 68 && rw <= 42 && rh <= 50, "the punt is shorter than a hut and the rune stone no longer towers over the mountains' stone");
+            check(ed > 0 && cd > 0 && sd > 0 && pd > 0 && rd > 0, "the shrunken landmarks still animate (moss, lantern, glow, ripples all still move between frames)");
+            {   // the hand-placed detail pass paints something on every shrunken landmark, keeps the size, and keeps the loop moving
+                int changed = 0, same = 0, moves = 0;
+                const struct { swdet::Kind kind; float k; int ax, ay; std::function<Img(int)> mk; int n; } L[] = {
+                    {swdet::CHAPEL, SW_CHAPEL_K, CHAPEL_AX, CHAPEL_AY, [](int f) { return swlm::mkChapelFrame(f); }, SW_FRAMES},
+                    {swdet::SHED, SW_SHED_K, SHED_AX, SHED_AY, [](int f) { return swlm::mkShedFrame(f); }, SW_FRAMES},
+                    {swdet::ELDER, SW_ELDER_K, ELDER_AX, ELDER_AY, [](int f) { return mkElderCypress(f); }, CYPRESS_FRAMES},
+                    {swdet::STONE, SW_STONE_K, WISPSTONE_AX, WISPSTONE_AY + swlm::STONE_PAD, [](int f) { return swlm::mkWispStoneFrame(f); }, SW_FRAMES},
+                    {swdet::PUNT, SW_PUNT_K, PUNT_AX, PUNT_AY, [](int f) { return swlm::mkPuntFrame(f); }, SW_FRAMES}};
+                for (auto& l : L) {
+                    auto a = frames(l.n, l.mk); int ax = l.ax, ay = l.ay;
+                    shrinkFrames(a, l.k, ax, ay);
+                    auto b = a;
+                    for (Img& im : b) swdet::paint(l.kind, im, ax, ay);
+                    int d0 = 0;
+                    for (int y = 0; y < a[0].h; y++) for (int x = 0; x < a[0].w; x++) d0 += a[0].get(x, y) != b[0].get(x, y);
+                    changed += d0 >= 12; same += (a[0].w == b[0].w && a[0].h == b[0].h);
+                    bool mv = false;
+                    for (size_t f = 1; f < b.size() && !mv; f++)
+                        for (int y = 0; y < b[0].h && !mv; y++) for (int x = 0; x < b[0].w && !mv; x++) mv = b[f].get(x, y) != b[0].get(x, y);
+                    moves += mv;
+                }
+#ifndef WW_CLASSIC_SWAMP_SIZES
+                check(changed == 5 && same == 5, "the hand-placed detail (tracery, tool rack, trap lattice, bark, runes, planks) is painted on all five landmarks without changing their size");
+                check(moves == 5, "...and they still animate with the detail on");
+#else
+                (void)changed; (void)same; (void)moves;
+#endif
+            }
+#else
+            (void)ew; (void)eh; (void)cw2; (void)ch2; (void)sw2; (void)sh2; (void)pw; (void)ph; (void)rw; (void)rh; (void)ed; (void)cd; (void)sd; (void)pd; (void)rd;
+#endif
+        }
+        {   // the ambient wildlife (heron, turtles, fish, bats, chorus frogs): one canvas size per loop, never empty, nothing painted on the canvas edge, calling/flying loops really move
+            using Mk2 = std::function<Img(int)>;
+            struct WA { const char* nm; Mk2 mk; bool moves; bool air; };   // air: nothing touches the bottom row either (ground-anchored ones stand on it)
+            const WA W[] = {
+                {"heron standing", [](int f) { return swlm::wl::mkHeronFrame(swlm::wl::HE_STAND, f); }, true, false},
+                {"heron wading", [](int f) { return swlm::wl::mkHeronFrame(swlm::wl::HE_WADE, f); }, true, false},
+                {"heron striking", [](int f) { return swlm::wl::mkHeronFrame(swlm::wl::HE_STRIKE, f); }, true, false},
+                {"heron flying", [](int f) { return swlm::wl::mkHeronFrame(swlm::wl::HE_FLY, f); }, true, true},
+                {"turtles basking", [](int f) { return swlm::wl::mkTurtleFrame(0, swlm::wl::TU_BASK, f); }, true, false},
+                {"turtles basking (second)", [](int f) { return swlm::wl::mkTurtleFrame(1, swlm::wl::TU_BASK, f); }, true, false},
+                {"turtles diving", [](int f) { return swlm::wl::mkTurtleFrame(0, swlm::wl::TU_DIVE, f); }, true, false},
+                {"empty log", [](int f) { return swlm::wl::mkTurtleFrame(0, swlm::wl::TU_EMPTY, f); }, false, false},
+                {"fish leap", [](int f) { return swlm::wl::mkFishLeapFrame(f); }, true, true},
+                {"fish shadow", [](int f) { return swlm::wl::mkFishShadeFrame(f); }, true, false},
+                {"bat", [](int f) { return swlm::wl::mkBatFrame(f); }, true, true},
+                {"frog idle", [](int f) { return swlm::wl::mkChorusFrogFrame(0, swlm::wl::CF_IDLE, f); }, true, false},
+                {"frog calling", [](int f) { return swlm::wl::mkChorusFrogFrame(1, swlm::wl::CF_CALL, f); }, true, false}};
+            bool size = true, filled = true, edge = true, mov = true, same = true;
+            std::string why;
+            for (const WA& w : W) {
+                std::vector<Img> F;
+                for (int f = 0; f < SW_FRAMES; f++) F.push_back(w.mk(f));
+                bool okS = true, okF = true, okE = true;
+                int far = 0;
+                for (const Img& im : F) {
+                    okS = okS && im.w == F[0].w && im.h == F[0].h;
+                    int opaque = 0;
+                    for (int y = 0; y < im.h; y++) for (int x = 0; x < im.w; x++) {
+                        if (im.get(x, y) >> 24 == 0) continue;
+                        opaque++;
+                        if (x == 0 || y == 0 || x == im.w - 1 || (w.air && y == im.h - 1)) okE = false;
+                    }
+                    okF = okF && opaque >= 20;
+                }
+                for (int f = 1; f < SW_FRAMES; f++) far = std::max(far, diff(F[0], F[f]));
+                const bool okM = !w.moves || far >= 4;
+                const bool okR = diff(w.mk(5), F[5]) == 0;
+                if (!(okS && okF && okE && okM && okR)) why += std::string(" ") + w.nm;
+                size = size && okS; filled = filled && okF; edge = edge && okE; mov = mov && okM; same = same && okR;
+            }
+            if (!why.empty()) printf("    (wildlife art problems:%s)\n", why.c_str());
+            check(size && filled, "the swamp wildlife: every loop has frames of one size and none is empty");
+            check(edge, "the swamp wildlife: nothing is painted on the outermost row or column of a canvas (no clipped limbs)");
+            check(mov && same, "the swamp wildlife: moving loops really move, and a frame is drawn the same every time");
+        }
+        {   // the home forest's ambient life (butterflies, songbirds, falling leaves): one canvas per kind, never empty, nothing on the canvas edge, loops really move
+            using Mk3 = std::function<Img(int)>;
+            struct FA { const char* nm; Mk3 mk; int frames; bool moves; };
+            const FA FW[] = {
+                {"butterfly orange", [](int f) { return fwl::mkButterflyFrame(0, f); }, fwl::BFLY_FR, true},
+                {"butterfly blue", [](int f) { return fwl::mkButterflyFrame(1, f); }, fwl::BFLY_FR, true},
+                {"butterfly yellow", [](int f) { return fwl::mkButterflyFrame(2, f); }, fwl::BFLY_FR, true},
+                {"robin", [](int f) { return fwl::mkBirdFrame(0, f); }, fwl::BIRD_FR, true},
+                {"bluebird", [](int f) { return fwl::mkBirdFrame(1, f); }, fwl::BIRD_FR, true},
+                {"goldfinch", [](int f) { return fwl::mkBirdFrame(2, f); }, fwl::BIRD_FR, true},
+                {"leaf green", [](int f) { return fwl::mkLeafFrame(0, f); }, fwl::LEAF_FR, true},
+                {"leaf gold", [](int f) { return fwl::mkLeafFrame(1, f); }, fwl::LEAF_FR, true},
+                {"leaf russet", [](int f) { return fwl::mkLeafFrame(2, f); }, fwl::LEAF_FR, true}};
+            bool size = true, filled = true, edge = true, mov = true, same = true;
+            std::string why;
+            for (const FA& w : FW) {
+                std::vector<Img> F;
+                for (int f = 0; f < w.frames; f++) F.push_back(w.mk(f));
+                bool okS = true, okF = true, okE = true;
+                int far = 0;
+                for (const Img& im : F) {
+                    okS = okS && im.w == F[0].w && im.h == F[0].h;
+                    int opaque = 0;
+                    for (int y = 0; y < im.h; y++) for (int x = 0; x < im.w; x++) {
+                        if (im.get(x, y) >> 24 == 0) continue;
+                        opaque++;
+                        if (x == 0 || y == 0 || x == im.w - 1 || y == im.h - 1) okE = false;
+                    }
+                    okF = okF && opaque >= 8;
+                }
+                for (int f = 1; f < w.frames; f++) far = std::max(far, diff(F[0], F[f]));
+                const bool okM = !w.moves || far >= 4;
+                const bool okR = diff(w.mk(w.frames - 1), F[w.frames - 1]) == 0;
+                if (!(okS && okF && okE && okM && okR)) why += std::string(" ") + w.nm;
+                size = size && okS; filled = filled && okF; edge = edge && okE; mov = mov && okM; same = same && okR;
+            }
+            if (!why.empty()) printf("    (forest wildlife art problems:%s)\n", why.c_str());
+            check(size && filled, "the forest wildlife: every kind has frames of one size and none is empty");
+            check(edge, "the forest wildlife: nothing is painted on the outermost row or column of a canvas (no clipped wings)");
+            check(mov && same, "the forest wildlife: the wing beats and tumbles really move, and a frame is drawn the same every time");
+            check(fwl::BIRD_PERCH == 0 && fwl::BIRD_CHIRP == 1 && fwl::BIRD_FLY0 + fwl::BIRD_FLYN == fwl::BIRD_FR, "the songbird's frames: perched, chirping, then the flight loop to the end");
+            WorldTune dt;
+            check(dt.forestWildlife > 0.f && dt.forestWildlife <= 1.f, "the forest wildlife is on by default (a slider scales it, 0 = none)");
+        }
+        {   // the home forest's light and air (world/forest_atmos.hpp)
+            using namespace fatmos;
+            World fw;
+            fw.generate(WORLD_SEED, B_HOME);
+            Fields F;
+            buildFields(fw, F);
+            check(F.ok() && F.canopy.w == (MW * TS + CELL - 1) / CELL && F.wet.w == F.canopy.w && F.canopy.h == F.wet.h, "forest atmosphere: the canopy and wetness maps cover the whole map");
+            float cmax = 0.f, wmax = 0.f, cmean = 0.f;
+            for (float v : F.canopy.v) cmax = std::max(cmax, v), cmean += v;
+            for (float v : F.wet.v) wmax = std::max(wmax, v);
+            cmean /= (float)F.canopy.v.size();
+            check(cmax <= 1.0001f && wmax <= 1.0001f && cmax > 0.8f && wmax > 0.8f && cmean > 0.03f && cmean < 0.8f, "forest atmosphere: both maps stay within 0..1 and have real thick and thin places");
+            // under an oak is shadier than open grass; beside a brook is wetter than far from the water
+            float under = 0.f, openG = 1.f, nearW = 0.f, farW = 1.f;
+            int oaks = 0;
+            for (const Prop& pr : fw.props)
+                if ((pr.kind == P_OAK0 || pr.kind == P_OAK1) && oaks < 60) { under += F.canopy.at(pr.x, pr.y - 20.f); oaks++; }
+            under /= (float)std::max(1, oaks);
+            for (int ty = 6; ty < MH - 6; ty += 3)
+                for (int tx = 6; tx < MW - 6; tx += 3) {
+                    const uint8_t t = fw.tile[ty][tx];
+                    if (t == T_SHALLOW) nearW = std::max(nearW, F.wet.at(tx * TS + 8.f, ty * TS + 8.f));
+                    if (t == T_GRASS) openG = std::min(openG, F.canopy.at(tx * TS + 8.f, ty * TS + 8.f));
+                    if (t == T_GRASS || t == T_DARK) farW = std::min(farW, F.wet.at(tx * TS + 8.f, ty * TS + 8.f));
+                }
+            check(under > 0.35f && openG < 0.15f, "forest atmosphere: the canopy is thick under the oaks and thin on open grass");
+            check(nearW > 0.6f && farW < 0.15f, "forest atmosphere: the air is wet beside a brook and dry far from the water");
+            Fields F2;
+            buildFields(fw, F2);
+            check(F2.canopy.v == F.canopy.v && F2.wet.v == F.wet.v, "forest atmosphere: the maps are the same every time");
+            // ---- the curves
+            check(dappleStrength(-0.5f, 0.f, 0.f) == 0.f && dappleStrength(0.9f, 0.f, 0.f) > 0.95f && dappleStrength(0.9f, 1.f, 0.f) < 0.6f && dappleStrength(0.9f, 0.f, 1.f) == 0.f,
+                  "forest atmosphere: dappled light is none at night, full in a clear noon, thin under cloud and gone in rain");
+            check(mistAmount(0.05f, true, 0.f, 0.f, 0.f) > 0.7f && mistAmount(0.9f, true, 0.f, 0.f, 0.f) < 0.05f && mistAmount(0.9f, true, 0.9f, 0.f, 0.f) > 0.15f &&
+                      mistAmount(-0.9f, true, 0.f, 0.f, 0.f) < mistAmount(-0.1f, true, 0.f, 0.f, 0.f),
+                  "forest atmosphere: mist is thickest at dawn, burns off by midday, comes back when the wood is damp, and builds through the small hours");
+            check(shaftStrength(0.3f, 0.f, 0.f, 0.f) > shaftStrength(1.f, 0.f, 0.f, 0.f) && shaftStrength(0.3f, 0.f, 0.f, 0.8f) > shaftStrength(0.3f, 0.f, 0.f, 0.f) &&
+                      shaftStrength(0.3f, 0.f, 1.f, 0.f) == 0.f && shaftStrength(-0.3f, 0.f, 0.f, 0.f) == 0.f,
+                  "forest atmosphere: shafts are best with a low sun and show more in mist, and are gone in rain and at night");
+            check(beamSlope(0.08f) < -0.3f && beamSlope(0.42f) > 0.3f && std::fabs(beamSlope(0.25f)) < 0.02f, "forest atmosphere: shafts lean one way in the morning, the other at dusk and stand upright at noon");
+            // ---- the pictures repeat without a seam: the border holds the wrapped neighbours
+            const int N = 128;
+            const Img shade = bakeShade(N), spots = bakeSpots(N), mist = bakeMist(N);
+            bool seam = shade.w == N + 2 && spots.w == N + 2 && mist.w == N + 2;
+            for (int k = 0; k < N + 2 && seam; k++) {
+                for (const Img* im : {&shade, &spots, &mist}) {
+                    seam = seam && im->get(0, k) == im->get(N, k) && im->get(N + 1, k) == im->get(1, k) && im->get(k, 0) == im->get(k, N) && im->get(k, N + 1) == im->get(k, 1);
+                }
+            }
+            check(seam, "forest atmosphere: the shade, coin and mist pictures wrap around with no seam");
+            int sClear = 0, sDark = 0, spotsInShade = 0, spotsLit = 0;
+            for (int y = 1; y <= N; y++)
+                for (int x = 1; x <= N; x++) {
+                    const int sa = (int)(shade.get(x, y) >> 24), pa = (int)(spots.get(x, y) >> 24);
+                    if (sa < 40) sClear++;
+                    if (sa > 215) sDark++;
+                    if (sa > 215 && pa > 100) spotsInShade++;
+                    if (sa < 40 && pa > 100) spotsLit++;
+                }
+            const float cover = (float)sDark / (float)(N * N);
+            check(sClear > N * N / 8 && sDark > N * N / 8 && cover < 0.7f, "forest atmosphere: the shade picture has real gaps and real leaf");
+            check(spotsLit > 40 && spotsInShade * 20 < spotsLit, "forest atmosphere: the sun's coins fall in the shade's gaps and not under the leaves");
+            // ---- the mesh: the layer covers the screen exactly, no cell crosses a repeat of the picture, and the picture is continuous across the cuts
+            bool cover1 = true, uvok = true, sized = true;
+            for (int trial = 0; trial < 6 && cover1 && uvok && sized; trial++) {
+                const float camX = 37.f + trial * 113.f, camY = 18.f + trial * 71.f, W = 400.f, H = 225.f;
+                TileMap tm{176.f - 20.f * (trial % 3), 12.3f + 41.7f * trial, 5.9f + 23.1f * trial, 128};
+                Mesh m;
+                buildTiled(m, camX, camY, W, H, 16.f, tm, [](float, float, uint8_t* c) { c[0] = c[1] = c[2] = 255; c[3] = 200; });
+                double area = 0.0;
+                const float lo = 1.f / (float)(tm.N + 2) - 1e-4f, hi = (float)(tm.N + 1) / (float)(tm.N + 2) + 1e-4f;
+                for (size_t q = 0; q + 3 < m.v.size(); q += 4) {
+                    const Vtx &a = m.v[q], &d = m.v[q + 3];
+                    area += (double)(d.x - a.x) * (d.y - a.y);
+                    for (int k = 0; k < 4; k++) uvok = uvok && m.v[q + k].u >= lo && m.v[q + k].u <= hi && m.v[q + k].v >= lo && m.v[q + k].v <= hi;
+                    // the picture is drawn at its true size: the texture span across a cell matches the cell's size over the tile
+                    const float du = (d.u - a.u) * (float)(tm.N + 2) / (float)tm.N, dv = (d.v - a.v) * (float)(tm.N + 2) / (float)tm.N;  // (the border is not part of the span; the span per texel is N/(N+2))
+                    sized = sized && std::fabs(du * tm.tile - (d.x - a.x)) < 0.05f * (float)(tm.N + 2) / (float)tm.N + 0.6f && std::fabs(dv * tm.tile - (d.y - a.y)) < 0.6f;
+                }
+                cover1 = cover1 && std::fabs(area - (double)W * H) < 1.0;
+            }
+            check(cover1, "forest atmosphere: a layer's cells tile the screen exactly (nothing missing, nothing drawn twice)");
+            check(uvok && sized, "forest atmosphere: every cell lies inside one repeat of the picture, drawn at the right size");
+            // ---- one frame of it all
+            auto frame = [&](float tod, float sky, float storm, float damp, float moon, float fk) {
+                Frame f;
+                f.camX = 1376.f; f.camY = 576.f; f.tod = tod; f.day = clamp01(sunHeight(tod) * 3.f + 0.5f); f.skyCover = sky; f.storm = storm; f.damp = damp; f.moon = moon; f.fk = fk;
+                f.timeAcc = 40.f; f.windT = 40.f; f.hunterCanopy = 0.8f;
+                return f;
+            };
+            Layers L1, L2, L3, L4, L5, L6;
+            composeLayers(F, frame(0.25f, 0.05f, 0.f, 0.f, 0.5f, 1.f), L1);   // a clear noon
+            composeLayers(F, frame(0.015f, 0.1f, 0.f, 0.f, 0.5f, 1.f), L2);   // dawn
+            composeLayers(F, frame(0.80f, 0.1f, 0.f, 0.f, 0.f, 1.f), L3);     // a moonless night
+            composeLayers(F, frame(0.80f, 0.05f, 0.f, 0.f, 1.f, 1.f), L4);    // a clear night with a full moon
+            composeLayers(F, frame(0.25f, 0.05f, 0.f, 0.f, 0.5f, 0.f), L5);   // not in the forest at all
+            Frame ff = frame(0.25f, 0.05f, 0.f, 0.f, 0.5f, 1.f);
+            ff.kDapple = 0.f; ff.kShafts = 0.f;
+            composeLayers(F, ff, L6);                                         // the sliders at 0
+            check(!L1.shadeA.idx.empty() && !L1.spotsA.idx.empty() && !L1.beams.idx.empty() && L1.mistA.idx.empty(), "forest atmosphere: a clear noon has dappled light and shafts but no mist");
+            check(!L2.mistA.idx.empty() && !L2.mistB.idx.empty(), "forest atmosphere: dawn has mist");
+            check(L3.shadeA.idx.empty() && L3.beams.idx.empty() && L3.motes.empty(), "forest atmosphere: a moonless night has no dappled light and no shafts");
+            check(!L4.beams.idx.empty() && L4.moonLit && L4.beamRGB[2] > L4.beamRGB[0], "forest atmosphere: a full moon sends pale blue shafts through the crowns");
+            check(L5.shadeA.idx.empty() && L5.mistA.idx.empty() && L5.beams.idx.empty(), "forest atmosphere: nothing is drawn where the ground is not the forest's");
+            check(L6.shadeA.idx.empty() && L6.beams.idx.empty() && L6.vigAlpha == 0.f, "forest atmosphere: each slider at 0 switches its layer off");
+            Layers L7;
+            composeLayers(F, frame(0.25f, 0.05f, 0.f, 0.f, 0.5f, 1.f), L7);
+            check(L7.shadeA.v.size() == L1.shadeA.v.size() && L7.beams.v.size() == L1.beams.v.size() && L7.motes.size() == L1.motes.size(), "forest atmosphere: a frame is made the same way every time");
+        }
+        {   // the forest floor's life, the wood's character, the posterized light, the new sounds (art/forest_ground_art.hpp, world/forest_atmos.hpp, core/audio.hpp)
+            using namespace fgr;
+            // ---- the pictures: one size per kind, never empty, nothing on the canvas edge, and the loops really move
+            struct GA { const char* nm; std::function<Img(int)> mk; int frames; bool moves; };
+            const GA GAS[] = {
+                {"litter gold", [](int f) { return mkLitter(1, f); }, LITTER_VAR, false}, {"litter russet", [](int f) { return mkLitter(2, f); }, LITTER_VAR, false},
+                {"twig", [](int f) { return mkTwig(f); }, TWIG_VAR, false}, {"cone", [](int f) { return mkCone(f); }, CONE_VAR, false}, {"needles", [](int f) { return mkNeedles(f); }, NEEDLE_VAR, false},
+                {"clover", [](int f) { return mkClover(f); }, CLOVER_VAR, false}, {"flower white", [](int f) { return mkFlower(0, f); }, FLOWER_FR, true},
+                {"flower blue", [](int f) { return mkFlower(2, f); }, FLOWER_FR, true}, {"mushrooms", [](int f) { return mkMush(f); }, MUSH_VAR, false},
+                {"fern small", [](int f) { return mkFern(0, f); }, FERN_FR, true}, {"fern large", [](int f) { return mkFern(2, f); }, FERN_FR, true}, {"pebbles", [](int f) { return mkPebble(f); }, PEBBLE_VAR, false},
+                {"reed", [](int f) { return mkReed(0, f); }, REED_FR, true}, {"short reed", [](int f) { return mkReed(2, f); }, REED_FR, true}, {"sedge", [](int f) { return mkSedge(1, f); }, SEDGE_FR, true}};
+            bool gsize = true, gfill = true, gedge = true, gmove = true;
+            std::string gwhy;
+            for (const GA& ga : GAS) {
+                std::vector<Img> F;
+                for (int f = 0; f < ga.frames; f++) F.push_back(ga.mk(f));
+                int far = 0;
+                for (const Img& im : F) {
+                    gsize = gsize && im.w == F[0].w && im.h == F[0].h;
+                    int opaque = 0;
+                    bool onEdge = false;
+                    for (int y = 0; y < im.h; y++) for (int x = 0; x < im.w; x++) {
+                        if (im.get(x, y) >> 24 == 0) continue;
+                        opaque++;
+                        if (x == 0 || y == 0 || x == im.w - 1 || y == im.h - 1) onEdge = true;
+                    }
+                    gfill = gfill && opaque >= 6;
+                    gedge = gedge && !onEdge;
+                    if (opaque < 6 || onEdge) gwhy += std::string(" ") + ga.nm;
+                }
+                for (int f = 1; f < ga.frames; f++) far = std::max(far, diff(F[0], F[f]));
+                if (ga.moves && far < 3) { gmove = false; gwhy += std::string(" (still:") + ga.nm + ")"; }
+            }
+            if (!gwhy.empty()) printf("    (forest floor art problems:%s)\n", gwhy.c_str());
+            check(gsize && gfill, "forest floor: every kind has frames of one size and none is empty");
+            check(gedge, "forest floor: nothing is painted on the outermost row or column of a canvas");
+            check(gmove, "forest floor: the wildflowers, ferns, reeds and sedge really sway between their frames");
+            // ---- the wood's character, from a generated forest
+            World gw;
+            gw.generate(WORLD_SEED, B_HOME);
+            fatmos::Fields GF;
+            fatmos::buildFields(gw, GF);
+            bool sum1 = true;
+            float pineAtNeedles = 0.f, pineAtGrass = 0.f, dellAtMoss = 0.f, dellAtGrass = 0.f, oakAtLeaf = 0.f, oakAtGrass = 0.f;
+            int nN = 0, nG = 0, nM = 0, nL = 0;
+            for (int ty = 6; ty < MH - 6; ty += 2)
+                for (int tx = 6; tx < MW - 6; tx += 2) {
+                    float w[4];
+                    fatmos::regionAt(GF, tx * TS + 8.f, ty * TS + 8.f, w);
+                    sum1 = sum1 && std::fabs(w[0] + w[1] + w[2] + w[3] - 1.f) < 1e-3f && w[0] >= 0.f && w[1] >= 0.f && w[2] >= 0.f && w[3] >= 0.f;
+                    const uint8_t t = gw.tile[ty][tx];
+                    if (t == T_NEEDLES) pineAtNeedles += w[fatmos::REG_PINE], nN++;
+                    if (t == T_GRASS) pineAtGrass += w[fatmos::REG_PINE], dellAtGrass += w[fatmos::REG_DELL], oakAtGrass += w[fatmos::REG_OAK], nG++;
+                    if (t == T_MOSS) dellAtMoss += w[fatmos::REG_DELL], nM++;
+                    if (t == T_LEAF) oakAtLeaf += w[fatmos::REG_OAK], nL++;
+                }
+            check(sum1, "forest character: the four weights are never negative and always add to 1");
+            check(nN > 20 && nG > 20 && pineAtNeedles / nN > pineAtGrass / nG + 0.15f, "forest character: the pine weight is higher over needle floors than over grass");
+            check(nM > 20 && dellAtMoss / nM > dellAtGrass / nG + 0.15f && nL > 20 && oakAtLeaf / nL > oakAtGrass / nG + 0.15f, "forest character: moss floors read as mossy dell and leaf litter as oak wood");
+            // ---- where things lie
+            int counts[GK_COUNT] = {};
+            bool inRange = true, deterministic = true, offFloor = true;
+            for (int i = 0; i < 4000; i++) {
+                const uint32_t h = hash2(i, i * 7 + 3, 9173u);
+                const float wp[4] = {1.f, 0.f, 0.f, 0.f};
+                Placement p = pickFloor(h, T_NEEDLES, wp, 1.f), q = pickFloor(h, T_NEEDLES, wp, 1.f);
+                deterministic = deterministic && p.kind == q.kind && p.variant == q.variant && p.ox == q.ox;
+                if (p.kind >= 0) { counts[p.kind]++; inRange = inRange && p.ox >= 0.f && p.ox <= TS && p.oy >= 0.f && p.oy <= TS + 2.f; }
+                offFloor = offFloor && pickFloor(h, T_COBBLE, wp, 1.f).kind < 0 && pickFloor(h, T_SHALLOW, wp, 1.f).kind < 0 && pickFloor(h, T_DIRT, wp, 1.f).kind < 0;
+            }
+            check(deterministic && inRange, "forest floor: the scatter is the same every time and inside its tile");
+            check(offFloor, "forest floor: nothing is scattered on cobble, water or dirt trails");
+            int mCounts[GK_COUNT] = {}, dCounts[GK_COUNT] = {}, total1 = 0, total15 = 0, total0 = 0;
+            for (int i = 0; i < 6000; i++) {
+                const uint32_t h = hash2(i * 3 + 1, i, 9173u);
+                const float wm[4] = {0.f, 0.f, 0.f, 1.f}, wd[4] = {0.f, 1.f, 0.f, 0.f};
+                Placement a = pickFloor(h, T_GRASS, wm, 1.f), b = pickFloor(h, T_MOSS, wd, 1.f);
+                if (a.kind >= 0) mCounts[a.kind]++;
+                if (b.kind >= 0) dCounts[b.kind]++;
+                total1 += pickFloor(h, T_GRASS, wm, 1.f).kind >= 0;
+                total15 += pickFloor(h, T_GRASS, wm, 1.5f).kind >= 0;
+                total0 += pickFloor(h, T_GRASS, wm, 0.f).kind >= 0;
+            }
+            check(counts[GK_CONE] + counts[GK_NEEDLES] > 3 * (counts[GK_FLOWER] + counts[GK_CLOVER] + 1), "forest character: a pine wood scatters cones and needles, not flowers");
+            check(mCounts[GK_FLOWER] + mCounts[GK_CLOVER] > 3 * (mCounts[GK_CONE] + mCounts[GK_NEEDLES] + 1), "forest character: a meadow scatters clover and wildflowers, not cones");
+            check(dCounts[GK_FERN] + dCounts[GK_MUSH] > 2 * (dCounts[GK_CONE] + dCounts[GK_CLOVER] + dCounts[GK_FLOWER] + dCounts[GK_LITTER] + 1), "forest character: a mossy dell scatters ferns and mushrooms");
+            check(total0 == 0 && total1 > 400 && total15 > total1, "forest floor: the slider scales how much lies there (none at 0, more at 1.5)");
+            int shore = 0, none = 0;
+            float oyN = 0.f, oyS = 0.f;
+            int nN2 = 0, nS2 = 0;
+            for (int i = 0; i < 4000; i++) {
+                const uint32_t h = hash2(i, i * 5 + 1, 4409u);
+                none += pickShore(h, T_GRASS, 0, 1.f).kind >= 0;
+                const Placement a = pickShore(h, T_BANK, 1, 1.f), b = pickShore(h, T_BANK, 4, 1.f);
+                if (a.kind >= 0) shore++, oyN += a.oy, nN2++;
+                if (b.kind >= 0) oyS += b.oy, nS2++;
+            }
+            check(none == 0 && shore > 800, "shores: nothing grows where there is no water beside the tile, and reeds, sedge and pebbles line a shore");
+            check(nN2 > 100 && nS2 > 100 && oyN / nN2 < oyS / nS2 - 2.f, "shores: the plants stand towards the water (north water = high in the tile, south water = low)");
+            // ---- the posterized pictures use few levels, and the character tints the light
+            auto levels = [](const Img& im) { std::set<int> L; for (int y = 1; y <= 128; y++) for (int x = 1; x <= 128; x++) L.insert((int)(im.get(x, y) >> 24)); return (int)L.size(); };
+            check(levels(fatmos::bakeShade(128)) <= 3 && levels(fatmos::bakeSpots(128)) <= 4 && levels(fatmos::bakeMist(128)) <= 5, "forest atmosphere: the shade, coin and mist pictures are posterized (3, 4 and 5 levels)");
+            uint8_t tintPine[3], tintOff[3];
+            float bestPine = -1.f, px = 0.f, py = 0.f;
+            for (int ty = 6; ty < MH - 6; ty += 2) for (int tx = 6; tx < MW - 6; tx += 2) { float w[4]; fatmos::regionAt(GF, tx * TS + 8.f, ty * TS + 8.f, w); if (w[0] > bestPine) bestPine = w[0], px = tx * TS + 8.f, py = ty * TS + 8.f; }
+            fatmos::regionTint(GF, px, py, 0, 1.f, tintPine);
+            fatmos::regionTint(GF, px, py, 0, 0.f, tintOff);
+            check(tintOff[0] == 255 && tintOff[1] == 255 && tintOff[2] == 255 && tintPine[2] > tintPine[0], "forest character: with the slider at 0 the light is untinted, and a pine wood's shade is cooler (blue over red)");
+            {   // a clear noon makes pools of light where the shafts land
+                fatmos::Frame f;
+                f.camX = 1376.f; f.camY = 576.f; f.tod = 0.2f; f.day = 1.f; f.timeAcc = 40.f; f.windT = 40.f;
+                fatmos::Layers L;
+                fatmos::composeLayers(GF, f, L);
+                check(!L.beams.idx.empty() && L.pools.idx.size() * 2 == L.beams.idx.size() * 1 && L.pools.v.size() * 2 == L.beams.v.size(), "forest atmosphere: every shaft has a pool of light where it lands");
+            }
+            // ---- the new sounds (synthesized by the audio object; no device is needed to run them)
+            {
+                Audio au;
+                auto windowRatio = [&](const std::function<float()>& gen) {  // loudest over quietest quarter second in fourteen seconds
+                    float lo = 1e9f, hi = 0.f, rmsAll = 0.f;
+                    for (int w = 0; w < 56; w++) {
+                        double e = 0.0;
+                        for (int i = 0; i < au.rate / 4; i++) { const float v = gen(); e += (double)v * v; if (!(std::fabs(v) < 4.f)) return -1.f; }
+                        const float r = (float)std::sqrt(e / (au.rate / 4));
+                        lo = std::min(lo, r); hi = std::max(hi, r); rmsAll += r;
+                    }
+                    return rmsAll / 56.f < 0.004f ? 0.f : hi / std::max(lo, 1e-4f);
+                };
+                const float lap = windowRatio([&] { return au.lapSample(); }), brook = windowRatio([&] { return au.brookSample(); });
+                check(lap > 0.f && brook > 0.f, "sound: the lake's lap and the brook are audible and stay within range");
+                check(lap > brook * 1.5f, "sound: the lake swells and falls slowly (waves) where the brook is steady");
+                Audio a1, a2;
+                a1.leafGain = 1.f; a2.leafGain = 0.f;
+                double e1 = 0.0, e2 = 0.0;
+                for (int i = 0; i < a1.rate * 6; i++) { const float v1 = a1.dripSample(), v2 = a2.dripSample(); e1 += (double)v1 * v1; e2 += (double)v2 * v2; }
+                check(e1 > 0.0 && e1 > e2 * 2.0, "sound: drops fall from the leaves, and many more of them when the rain is heavy under the canopy");
+                // the birds sit out the rain, and sing more when it has stopped and the wood is wet
+                auto events = [&](float rainG, float damp, int amb) {
+                    Audio a;
+                    a.ambNow = a.ambWant = amb; a.ambGain = 1.f; a.rainGain = rainG; a.dampWant = damp;
+                    std::set<int> kinds;
+                    int started = 0, prev = 99;
+                    for (int i = 0; i < a.rate * 240; i++) { a.ambSample(); if (a.aEvAge <= 1.f && a.aEvKind != prev) { kinds.insert(a.aEvKind); started++; } prev = a.aEvAge <= 1.f ? a.aEvKind : 99; }
+                    return std::make_pair(kinds, started);
+                };
+                const auto dry = events(0.f, 0.f, AMB_DAY), wet = events(0.f, 1.f, AMB_DAY), rain = events(0.8f, 0.f, AMB_DAY), rainNight = events(0.8f, 0.f, AMB_NIGHT);
+                check(dry.first.count(1) && !rain.first.count(1) && !rain.first.count(5) && !rain.first.count(6) && rain.first.count(3), "sound: in the rain the birds go quiet and only a far drip is heard");
+                check(!rainNight.first.count(4), "sound: the owl is silent in the rain");
+                check(wet.second > dry.second * 1.3, "sound: when the rain has stopped and the wood is wet the birds sing more often");
+            }
+        }
+        check(SW_FRAMES >= 8 && SW_FRAMES % 2 == 0, "the swamp's animation loops are at least 8 frames, an even number");
+        check(swFrame(0.f, 0.f) == 0 && swFrame(1.f / SW_FPS, 0.f) == 1 && swFrame(-0.01f, 0.f) >= 0, "swFrame: starts at frame 0, steps one frame in 1/SW_FPS s, never negative");
     }
 }

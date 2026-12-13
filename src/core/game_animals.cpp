@@ -4,6 +4,7 @@
 #include <sstream>
 #include "core/game.hpp"
 #include "core/logic_util.hpp"
+#include "player/xp_tuning.hpp"
 
 // ================================================================= animals
 // ---- the home forest's wildlife: where each species likes to be, and how many of it are about at each hour
@@ -463,6 +464,16 @@ void Game::howl(V2 at, float vol, int kind) {
 //  - cover: each tree, rock or wall between them hides the target (one 60%, two 35%, three or more entirely)
 //  - dusk and night blind the prey; a sleeping animal is slow to notice (it is a light sleeper)
 //  - noise: a sprinting hunter is heard from far off, a hunter standing still is hard to notice; heard-range is a floor the other factors cannot go below
+float Game::hunterNoiseMul() const {
+    if (world.mapId != B_SWAMP || world.tune.swampNoise < 0.01f || interior >= 0 || delve >= 0 || p.dead) return 1.f;
+    if (!p.walking && !p.sprinting) return 1.f;
+    float m = 0.f;
+    if (world.plankAt(p.pos.x, p.pos.y)) m = 0.35f;                          // boards creak
+    else if (world.tileAt(p.pos.x, p.pos.y) == T_MURK) m = 0.5f;            // water slaps and drips
+    if (p.sprinting) m *= 1.6f;
+    return 1.f + m * world.tune.swampNoise;
+}
+
 float Game::sightFactor(const Animal& a, V2 tgt, bool hunterTarget) const {
     const AnimalDef& D = ANIMAL[a.kind];
     const V2 to = tgt - a.pos;
@@ -482,6 +493,7 @@ float Game::sightFactor(const Animal& a, V2 tgt, bool hunterTarget) const {
     if (hunterTarget) {
         if (p.sprinting) { f *= 1.3f; hear = D.aggro ? 0.7f : 0.5f; }
         else if (!p.walking) f *= 0.75f;
+        hear *= hunterNoiseMul();  // (the swamp: wading and boardwalks carry)
         if (!p.sprinting) f *= 1.f - 0.5f * bushCoverAt(tgt);  // standing in a bush: it hides you from an animal's eyes (not from its ears)
     }
     // scent: the wind carries it from the target to the animal. A hunter (or a predator) upwind is smelled well beyond what the animal sees,
@@ -539,6 +551,21 @@ void Game::drawAIDebug() {
             line(a.pos, p.pos, sees ? 0xC0FF4040 : cover ? 0x80FFA040 : 0x6040FF60);
             text((int)sx - 14, (int)sy + 4, "view " + std::to_string((int)lroundf(f * 100)) + "% cover " + std::to_string(cover), sees ? C_RED : C_DIM, 1, true);
         }
+    }
+    {   // the hunter's noise: a ring that grows with it (80 px at the usual footfall) and its factor
+        const float nm = hunterNoiseMul();
+        const float rr = 80.f * nm * (p.sprinting ? 1.5f : 1.f);
+        const int cx = (int)lroundf(p.pos.x - camX), cy = (int)lroundf(p.pos.y - camY);
+        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(ren, 255, 200, 80, nm > 1.01f ? 220 : 110);
+        int px0 = cx + (int)rr, py0 = cy;
+        for (int k = 1; k <= 48; k++) {
+            const float ang = k * 6.2832f / 48.f;
+            const int nx = cx + (int)lroundf(cosf(ang) * rr), ny = cy + (int)lroundf(sinf(ang) * rr);
+            if (k & 1) SDL_RenderDrawLine(ren, px0, py0, nx, ny);
+            px0 = nx; py0 = ny;
+        }
+        text(cx - 16, cy - (int)rr - 8, "noise x" + std::to_string((int)lroundf(nm * 100) / 100) + "." + std::to_string((int)lroundf(nm * 100) % 100 / 10) + std::to_string((int)lroundf(nm * 100) % 10), nm > 1.01f ? C_GOLD : C_DIM, 1, true);
     }
     textC(LW / 2 - 20, 17, "AI DEBUG (F3)", C_GOLD, 1, true);
 }
@@ -905,7 +932,7 @@ void Game::updateAnimals(float dt) {
         const TierDef& T = TIER[a.tier];
         // night hunters (cats, coyotes) are skittish in daylight
         bool agg = D.aggro && (!(D.flags & BH_NIGHT_AGGRO) || night > 0.45f);
-        const bool ambush = (D.flags & BH_HITRUN) != 0;  // (the rattlesnake's hit-and-run ambush; the moccasin and the alligator keep the plain aggressive ways)
+        const bool ambush = (D.flags & BH_HITRUN) != 0 || (a.kind == A_GATOR && !a.boss && world.mapId == B_SWAMP && world.tune.gatorAmbush > 0.5f);  // (the rattlesnake's hit-and-run ambush, and the swamp's alligators lying in wait under the murk; the moccasin keeps the plain aggressive ways)
         float notice = D.notice * T.notice * (D.aggro ? 1.f + 0.3f * night : 1.f);
         a.stT -= dt;
         if (a.calmT > 0) a.calmT -= dt;
@@ -931,7 +958,7 @@ void Game::updateAnimals(float dt) {
                         if (dd < warnR && dd < warnR * sightFactor(a, p.pos, true)) {  // close enough to hear: the rattle warns you before it strikes
                             if (!a.warned) {
                                 a.warned = true;
-                                ftext(a.pos + V2(0, -a.bodyH - 12), "TSSSK", C_GOLD, 0.9f);
+                                ftext(a.pos + V2(0, -a.bodyH - 12), a.kind == A_GATOR ? "HRRSSH" : "TSSSK", C_GOLD, 0.9f);
                                 animalSfx(a, a.kind == A_RATTLER ? S_RATTLE : S_HISS, 0.65f, 1.f);  // (the warning is heard before it is seen)
                                 puff(a.pos + V2(0, -1), 2, HEX(0xcdb98f));
                             }
@@ -1197,7 +1224,7 @@ void Game::updateAnimals(float dt) {
                         stepAnimal(a, to.norm(), flyV * 1.9f, dt);
                         if (dd < D.hitR + 9.f && a.air < 6.f && a.atkCd <= 0) {
                             const bool landed = p.invuln <= 0 && !p.dead;
-                            { const AVoice av = animalVoice(a.kind); a.sfxCd = 0.f; animalSfx(a, av.attack, av.vol, av.pitch * 0.95f); }
+                            { if (a.boss > 0 && a.kind == A_GATOR) audio.play(S_HSLAP, 0.9f); else { const AVoice av = animalVoice(a.kind); a.sfxCd = 0.f; animalSfx(a, av.attack, av.vol, av.pitch * 0.95f); } }
                             hurtPlayer(D.dmg * T.dmg, a.pos, a.kind);
                             if (landed) animalBiteEffect(a);
                             if (const AnimalClips* ac = animClipsFor(a.kind)) a.atkT = ac->clip[AN_ATTACK].total();
@@ -1254,7 +1281,7 @@ void Game::updateAnimals(float dt) {
                 if (dd < D.hitR + 9) {
                     if (a.atkCd <= 0) {
                         const bool landed = p.invuln <= 0 && !p.dead;  // (a bite that is dodged or lands in the hunter's recovery does nothing more)
-                        { const AVoice av = animalVoice(a.kind); a.sfxCd = 0.f; animalSfx(a, av.attack, av.vol, av.pitch * 0.95f); }  // (the cry of the bite, whether it lands or not)
+                        { if (a.boss > 0 && a.kind == A_GATOR) audio.play(S_HSLAP, 0.9f); else { const AVoice av = animalVoice(a.kind); a.sfxCd = 0.f; animalSfx(a, av.attack, av.vol, av.pitch * 0.95f); } }  // (the cry of the bite, whether it lands or not)
                         hurtPlayer(D.dmg * T.dmg, a.pos, a.kind);
                         if (landed) animalBiteEffect(a);
                         if (const AnimalClips* ac = animClipsFor(a.kind)) a.atkT = ac->clip[AN_ATTACK].total();
@@ -1341,6 +1368,7 @@ void Game::updateAnimals(float dt) {
             a.atkCd = std::max(a.atkCd, 0.3f);
             a.pos += a.kb * dt;
             a.kb = a.kb * expf(-9 * dt);
+            if (a.boss > 0 && a.bossAct != BP_IDLE) updateAnimalAnim(a, dt);  // (a boss is 'busy' while it attacks: its body plays the attack, see bossPose)
             continue;
         }
         if (fabsf(a.vel.x) > 2.f && a.st != AS_CHASE) a.face = a.vel.x > 0 ? 1 : -1;
@@ -1395,12 +1423,24 @@ void Game::updateAnimalAnim(Animal& a, float dt) {
     } else if (a.st == AS_FEED && ac->poses[AN_EAT] > 0) st = AN_EAT;
     else if (a.st == AS_REST && ac->poses[AN_REST] > 0) st = AN_REST;
     else st = AN_IDLE;
+    if (a.boss > 0 && a.bossEnr && !a.dead && rng.chance(dt * 6.f)) {  // an enraged boss steams from its nostrils
+        const float dx = a.face8 == F_E ? 1.f : a.face8 == F_W ? -1.f : 0.f;
+        puff(a.pos + V2(dx * 30.f * a.scale * 0.8f, -a.bodyH * 1.6f), 1, HEX(0xdcd8c8));
+    }
+    float scrub = -1.f;
+    if (a.boss > 0) {  // a boss in the middle of an attack: the body plays the attack, held and released by the attack's own phases (it shrugs off a flinch)
+        float fr = 0.f;
+        const int bp = bossPose(a, ac, fr);
+        if (bp >= 0) { st = bp; scrub = fr; }
+    }
     if (!a.dead) {
-        if (a.st == AS_CHASE && dist(a.pos, p.pos) < D.hitR + 30) a.face8 = facingFromDir(p.pos.x - a.pos.x, p.pos.y - a.pos.y, a.face8);
+        if (a.boss > 0 && a.bossAct != BP_IDLE && (a.bossDir.x != 0.f || a.bossDir.y != 0.f)) a.face8 = facingFromDir(a.bossDir.x, a.bossDir.y, a.face8);  // turned to where it aimed
+        else if (a.st == AS_CHASE && dist(a.pos, p.pos) < D.hitR + 30) a.face8 = facingFromDir(p.pos.x - a.pos.x, p.pos.y - a.pos.y, a.face8);
         else if (spd > 1.f) a.face8 = facingFromDir(a.vel.x, a.vel.y, a.face8);
     }
     a.anim.play(st, &ac->clip[st]);
     a.anim.update(dt * rate);
+    if (scrub >= 0.f) a.anim.scrub(scrub);
 }
 
 bool Game::animalSfx(Animal& a, int sfx, float vol, float pitch) {
@@ -1468,6 +1508,11 @@ void Game::biteFx(V2 at, V2 dir, int kind) {
 }
 
 void Game::hitAnimal(Animal& a, float dmg, V2 dir, bool crit, int wpn) {
+    if (a.boss > 0 && a.bossAct != BP_IDLE && a.bossMove == BM_AMBUSH && a.sub >= BOSS_AMBUSH_SINK && a.bossAct != BP_RECOVER) {  // under the murk: the blow finds only water
+        ripples.push_back({a.pos.x, a.pos.y, 0.f, 0.6f, 0.7f, true});
+        ftext(a.pos + V2(0, -a.bodyH - 12), "UNDER WATER", C_DIM, 0.8f);
+        return;
+    }
     int d = std::max(1, (int)roundf(dmg));
     a.hp -= d;
     a.alertT = 0;  // a hit ends any startle: it bolts at once
@@ -1488,7 +1533,9 @@ void Game::hitAnimal(Animal& a, float dmg, V2 dir, bool crit, int wpn) {
     ftext(a.pos + V2(0, -a.bodyH - 10), (crit ? std::string("CRIT ") : std::string()) + S(d), crit ? C_ORANGE : C_TEXT, 0.9f);
     audio.play(crit ? S_CRIT : S_HIT);
     if (crit) hitStop = std::max(hitStop, 0.05f);  // a strong hit stops the world for a moment
-    if (a.hp > 0) { const AVoice av = animalVoice(a.kind); a.sfxCd = 0.f; animalSfx(a, av.hurt, av.vol, av.pitch * 1.12f); }
+    if (a.hp > 0 && a.boss > 0 && a.kind == A_GATOR) {  // the swamp boss grunts when hit (not on every blow)
+        if (a.sfxCd <= 0.f) { audio.playPitch(S_GGRUNT, 0.65f, 0.85f + 0.3f * frng.f()); a.sfxCd = 0.5f; }
+    } else if (a.hp > 0) { const AVoice av = animalVoice(a.kind); a.sfxCd = 0.f; animalSfx(a, av.hurt, av.vol, av.pitch * 1.12f); }
     shakeAmt = std::max(shakeAmt, crit ? 3.f : 1.5f);
     decals.push_back({a.pos + V2(rng.range(-5, 5), rng.range(0, 4)), 0, 0, 40});
     const AnimalDef& D = ANIMAL[a.kind];
@@ -1596,13 +1643,14 @@ void Game::killAnimal(Animal& a, bool byHunter) {
     }
     audio.play(S_KILL);
     hitStop = std::max(hitStop, a.boss ? 0.14f : 0.08f);
-    { const AVoice av = animalVoice(a.kind); a.sfxCd = 0.f; animalSfx(a, av.death, av.vol, av.pitch * 0.85f); }
+    if (a.boss > 0 && a.kind == A_GATOR) audio.play(S_GDEATH, 1.f);  // the death bellow
+    else { const AVoice av = animalVoice(a.kind); a.sfxCd = 0.f; animalSfx(a, av.death, av.vol, av.pitch * 0.85f); }
     shakeAmt = std::max(shakeAmt, 4.f);
     ftext(a.pos + V2(0, -a.bodyH - 18), "HUNTED!", C_GOLD, 1.4f);
     // skill XP for a completed kill (every kill is made with a thrown weapon or a launcher); bigger and rarer game pays more
     const float tierMul = a.tier > 0 ? TIER[a.tier].drops : 1.f;
     const int rec = 5 + (int)(D.hp / 3);  // level at which this animal is no longer a challenge
-    grantXp(SK_HUNTING, std::max(1, (int)lroundf((3 + D.hp / 6.f) * tierMul * xpFalloff(p.sk.level(SK_HUNTING), rec))));
+    grantXp(SK_HUNTING, std::max(1, (int)lroundf((3 + D.hp / 6.f) * tierMul * huntXpMul(world.mapId) * xpFalloff(p.sk.level(SK_HUNTING), rec))));  // (each biome pays its own rate: player/xp_tuning.hpp)
     grantXp(SK_RANGED, std::max(1, (int)lroundf((2 + D.hp / 8.f) * tierMul * xpFalloff(p.sk.level(SK_RANGED), rec))));
 }
 
